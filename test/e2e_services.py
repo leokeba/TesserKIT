@@ -8,8 +8,10 @@ Usage:
 The device runs examples/idf/full (or examples/idf/minimal built with
 -DWITH_ARTNET=1 -DWITH_MQTT=1): Art-Net universe 0, channel 1 mapped to
 /led/brightness and channel 2 gating /led/on; Mqtt publishing /led and
-taking commands. Without --broker only the Art-Net checks run. The broker
-must accept anonymous clients (for instance `uvx --from amqtt amqtt`) and be
+taking commands. Without --broker only the Art-Net checks run; a --broker
+that doesn't answer an MQTT CONNECT skips the MQTT part with a line instead
+of failing it (the same probe hil uses). The broker must accept anonymous
+clients (for instance `uvx --from amqtt amqtt`) and be
 reachable at the same address from this machine and from the device: a
 device not already connected to it (MQTT_URI in the example's secrets.h) is
 pointed at it, and its MQTT settings are put back after - or left off when
@@ -232,8 +234,14 @@ def main():
         test_artnet(dev)
     if args.only in (None, 'mqtt'):
         if args.broker:
-            host, _, port = args.broker.partition(':')
-            test_mqtt(dev, host, int(port or 1883))
+            ok, why = e2e.broker_reachable(args.broker)
+            if not ok:
+                # Without a CONNACK paho would sit in its reconnect loop and
+                # fail every check: skip the part instead.
+                print(f'SKIP mqtt: broker {args.broker} unreachable ({why})')
+            else:
+                host, _, port = args.broker.partition(':')
+                test_mqtt(dev, host, int(port or 1883))
         else:
             print('SKIP mqtt: no --broker')
     print(f'DONE pass={e2e.PASS} fail={e2e.FAIL}')

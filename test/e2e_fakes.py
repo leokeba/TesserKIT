@@ -256,13 +256,18 @@ class DyingServer(http.server.ThreadingHTTPServer):
         self.server_close()
 
 
-def dead_url():
-    """An address where nothing listens: connections are refused at once."""
+def dead_port():
+    """A port where nothing listens: connections are refused at once."""
     s = socket.socket()
     s.bind(('127.0.0.1', 0))
     port = s.getsockname()[1]
     s.close()
-    return f'http://127.0.0.1:{port}'
+    return port
+
+
+def dead_url():
+    """An address where nothing listens: connections are refused at once."""
+    return f'http://127.0.0.1:{dead_port()}'
 
 
 GARBAGE = (200, 'application/json', b'<html>Internal error</html>')

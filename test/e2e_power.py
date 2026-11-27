@@ -8,8 +8,10 @@ Usage:
 The device runs examples/idf/full (Log, Sleep woken by GPIO 0, Mqtt with
 Home Assistant discovery), built with -DBATTERY_GPIO=<n> for the battery
 checks: they run when the device has /sys/battery, and --battery makes its
-absence a failure. The broker must accept anonymous clients (`uvx --from amqtt
-amqtt`); the device is pointed at it for the discovery checks and its MQTT
+absence a failure. A --broker that doesn't answer an MQTT CONNECT skips the
+discovery part with a line instead of failing it (the same probe hil uses).
+The broker must accept anonymous clients (`uvx --from amqtt amqtt`); the
+device is pointed at it for the discovery checks and its MQTT
 settings are put back after - or left off when they were unreadable or an
 interrupted run had already pointed the device here, since the broker is
 gone between runs. The device sleeps once, for a few seconds.
@@ -297,8 +299,14 @@ def main():
         test_log(dev)
     if args.only in (None, 'discovery'):
         if args.broker:
-            host, _, port = args.broker.partition(':')
-            test_discovery(dev, host, int(port or 1883))
+            ok, why = e2e.broker_reachable(args.broker)
+            if not ok:
+                # Without a CONNACK paho would sit in its reconnect loop and
+                # fail every check: skip the part instead.
+                print(f'SKIP mqtt: broker {args.broker} unreachable ({why})')
+            else:
+                host, _, port = args.broker.partition(':')
+                test_discovery(dev, host, int(port or 1883))
         else:
             print('SKIP discovery: no --broker')
     if args.only == 'battery' or (args.only is None and (args.battery or dev.value('/sys/battery'))):

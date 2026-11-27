@@ -10,7 +10,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from e2e_fakes import ArtNetServer, MqttFake, Server, dead_url  # noqa: E402
+from e2e_fakes import ArtNetServer, MqttFake, Server, dead_port, dead_url  # noqa: E402
 import e2e_http  # noqa: E402
 
 
@@ -87,6 +87,22 @@ class Scripts(unittest.TestCase):
             s.stop()
         self.assert_clean_failure(rc, out)
         self.assertIn('DONE pass=0 fail=7', out)
+
+    def test_services_mqtt_broker_down(self):
+        # --broker at an address where nothing listens: the script must not
+        # hand it to paho (which would sit in its reconnect loop and fail
+        # every MQTT check), but skip the part with a line instead.
+        broker = f'127.0.0.1:{dead_port()}'
+        s = Server({'/sys/auth/open': (200, 'application/json', b'true')})
+        try:
+            rc, out = self.run_script('e2e_services.py', s.url, '--only', 'mqtt', '--broker', broker)
+        finally:
+            s.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn(f'SKIP mqtt: broker {broker} unreachable (', out)
+        self.assertNotIn('FAIL ', out)
+        self.assertIn('DONE pass=0 fail=0', out)
 
 
 class MqttCleanup(unittest.TestCase):
