@@ -43,11 +43,12 @@ suite passed and no board fell below the floor.
 """
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
 import urllib.request
+
+from e2e_http import broker_reachable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAILURES = []
@@ -152,53 +153,6 @@ def status(board, timeout=3):
             return json.loads(r.read())
     except Exception:
         return None
-
-
-def _recv_exact(s, n):
-    """n bytes, or None when the connection ends short of them."""
-    buf = b''
-    while len(buf) < n:
-        chunk = s.recv(n - len(buf))
-        if not chunk:
-            return None
-        buf += chunk
-    return buf
-
-
-def broker_reachable(broker, timeout=5):
-    """(ok, why): True only when the broker answers an MQTT CONNECT.
-
-    A TCP connect alone would accept a port held by something else, or a
-    broker that hangs before answering. Stdlib only, so ctest needs no paho."""
-    host, sep, port = broker.rpartition(':')
-    if not sep:
-        host, port = broker, '1883'
-    try:
-        s = socket.create_connection((host, int(port)), timeout=timeout)
-    except (socket.timeout, TimeoutError):
-        return False, f'timed out after {timeout} s'
-    except ValueError as e:
-        return False, f'bad broker address {broker!r}: {e}'
-    except OSError as e:
-        return False, f'{type(e).__name__}: {e}'
-    try:
-        # CONNECT: protocol MQTT 3.1.1, clean session, keepalive 60 s.
-        s.sendall(b'\x10\x19\x00\x04MQTT\x04\x02\x00\x3c\x00\x0dtesserkit-hil')
-        connack = _recv_exact(s, 4)
-    except (socket.timeout, TimeoutError):
-        return False, f'timed out after {timeout} s'
-    except OSError as e:
-        return False, f'{type(e).__name__}: {e}'
-    finally:
-        s.close()
-    if connack is None:
-        return False, 'no CONNACK (the connection ended)'
-    if connack[:2] != b'\x20\x02':
-        return False, f'unexpected reply {connack.hex()}'
-    rc = connack[3]
-    if rc:
-        return False, f'refused (CONNACK code {rc})'
-    return True, ''
 
 
 def wait_up(boards, settle):
