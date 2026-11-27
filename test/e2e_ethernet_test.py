@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Host cases for test/e2e_ethernet.py against a device that isn't there or answers garbage: no board needed."""
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from e2e_fakes import HTML_PAGE, ONLINE, Server, dead_url  # noqa: E402
+
+
+class Scripts(unittest.TestCase):
+    def run_script(self, *args, timeout=120):
+        p = subprocess.run([sys.executable, os.path.join(HERE, args[0])] + list(args[1:]),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
+        return p.returncode, p.stdout
+
+    def assert_survives(self, rc, out, done=False):
+        """Against a broken device the script ends without a traceback, with
+        FAIL lines naming what broke; `done` when it must run to its summary."""
+        self.assertNotIn('Traceback', out)
+        self.assertTrue(any(line.startswith('FAIL ') for line in out.splitlines()), out)
+        if done:
+            self.assertIn('DONE pass=', out)  # it went on to the end
+        self.assertNotEqual(rc, 0, out)
+
+    def test_ethernet_dead_address(self):
+        rc, out = self.run_script('e2e_ethernet.py', dead_url())
+        self.assert_survives(rc, out)
+
+    def test_ethernet_link_local(self):
+        # --link-local against a device on a cable without DHCP, Wi-Fi beside
+        # it: the mode ran to its summary, then died on names it never
+        # imported (PASS, FAIL).
+        eth = json.dumps({'link': True, 'connected': True, 'ip': '169.254.7.9', 'state': 'link-local',
+                          'speed': 100, 'mac': '04:b2:47:84:92:6b'}).encode()
+        s = Server({'/sys/network/ethernet/status': (200, 'application/json', eth),
+                    '/sys/network/wifi/status': (200, 'application/json', b'{"connected": true, "ip": "127.0.0.1"}'),
+                    '/sys/auth/open': (200, 'application/json', b'true'),
+                    '/sys/status/state': ONLINE,
+                    '/sys/status/heap': (200, 'application/json', b'60000'),
+                    '/sys/status/minHeap': (200, 'application/json', b'50000'),
+                    '/sys/network/host': (200, 'application/json', b'"tesserkit-9268"'),
+                    '/sys/network/mdns': (200, 'application/json', b'false'),
+                    '/sys/status/uptime': (200, 'application/json', b'1'),
+                    '/sys/time': (200, 'application/json', b'{"synced": true, "source": "sntp"}')})
+        try:
+            rc, out = self.run_script('e2e_ethernet.py', '--link-local', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        self.assertIn(' passed, 0 failed', out)
+        self.assertEqual(rc, 0, out)
+
+    def test_ethernet_html_replies(self):
+        s = Server({}, HTML_PAGE)
+        try:
+            rc, out = self.run_script('e2e_ethernet.py', s.url)
+        finally:
+            s.stop()
+        self.assert_survives(rc, out)
+
+    def test_ethernet_closed_connections(self):
+        s = Server({}, 'close')
+        try:
+            rc, out = self.run_script('e2e_ethernet.py', s.url)
+        finally:
+            s.stop()
+        self.assert_survives(rc, out)
+
+if __name__ == '__main__':
+    unittest.main()

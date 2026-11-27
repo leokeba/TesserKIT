@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Host cases for test/e2e_udp.py against a device that isn't there or answers garbage: no board needed."""
+import os
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from e2e_fakes import HTML_PAGE, Server, dead_url  # noqa: E402
+
+
+class Scripts(unittest.TestCase):
+    def run_script(self, *args, timeout=120):
+        p = subprocess.run([sys.executable, os.path.join(HERE, args[0])] + list(args[1:]),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
+        return p.returncode, p.stdout
+
+    def assert_failed_cleanly(self, rc, out, path):
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertTrue(any(line.startswith('FAIL http ') and path in line for line in out.splitlines()), out)
+
+    def assert_survives(self, rc, out, done=False):
+        """Against a broken device the script ends without a traceback, with
+        FAIL lines naming what broke; `done` when it must run to its summary."""
+        self.assertNotIn('Traceback', out)
+        self.assertTrue(any(line.startswith('FAIL ') for line in out.splitlines()), out)
+        if done:
+            self.assertIn('DONE pass=', out)  # it went on to the end
+        self.assertNotEqual(rc, 0, out)
+
+    def test_udp_gateway_restarting(self):
+        # The first device answers its status reads, then stops answering
+        # writes (it is restarting): its sends time out.
+        routes = {
+            '/sys/network/host': (200, 'application/json', b'"a"'),
+            '/sys/udp/status': (200, 'application/json', b'{"running": true, "failed": 0}'),
+            '/peers?depth=1': (200, 'application/json', b'{"a": {}, "b": {}}'),
+            '/peers/b/sys/status/state': (200, 'application/json', b'"online"'),
+        }
+        a = Server(routes, default='close')
+        b = Server(dict(routes, **{'/sys/network/host': (200, 'application/json', b'"b"')}), default='close')
+        try:
+            rc, out = self.run_script('e2e_udp.py', a.url, b.url, timeout=300)
+        finally:
+            a.stop()
+            b.stop()
+        self.assert_failed_cleanly(rc, out, '/sys/udp/send')
+        self.assertIn('DONE pass=', out)  # it went on to the end
+
+    # e2e_udp needs two devices: the same broken one twice.
+
+    def test_udp_dead_address(self):
+        d = dead_url()
+        rc, out = self.run_script('e2e_udp.py', d, d, timeout=300)
+        self.assert_survives(rc, out, done=True)
+
+    def test_udp_html_replies(self):
+        # A device whose HTTP server answers HTML on every route: the script
+        # crashed indexing the HTML string as a dict (st['running']).
+        s = Server({}, HTML_PAGE)
+        try:
+            rc, out = self.run_script('e2e_udp.py', s.url, s.url, timeout=300)
+        finally:
+            s.stop()
+        self.assert_survives(rc, out, done=True)
+
+    def test_udp_closed_connections(self):
+        s = Server({}, 'close')
+        try:
+            rc, out = self.run_script('e2e_udp.py', s.url, s.url, timeout=300)
+        finally:
+            s.stop()
+        self.assert_survives(rc, out, done=True)
+
+if __name__ == '__main__':
+    unittest.main()

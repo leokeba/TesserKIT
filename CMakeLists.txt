@@ -211,10 +211,15 @@ if(TESSERKIT_BUILD_TESTS)
     # Checks that the generator runs cleanly; the committed fixtures are
     # regenerated with `./build/tesserkit_fixtures fixtures`.
     add_test(NAME tesserkit_fixtures COMMAND tesserkit_fixtures ${CMAKE_CURRENT_BINARY_DIR}/fixtures)
-    # The e2e scripts' HTTP helpers, against fake devices: no board.
+    # The e2e scripts' HTTP helpers, against fake devices: no board. One test
+    # per module (the fakes live in test/e2e_fakes.py) so each script's cases
+    # are timed on their own.
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME e2e_http COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/e2e_http_test.py)
+        foreach(s device dmx ethernet files github power secure services transfers udp)
+            add_test(NAME e2e_${s} COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/e2e_${s}_test.py)
+        endforeach()
         # hil.py's broker probe and its SKIP lines, against fake brokers: no board.
         add_test(NAME hil COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/hil_test.py)
     endif()
