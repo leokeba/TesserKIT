@@ -10,7 +10,7 @@
 #include <random>
 
 #include "mqtt_cases.h"
-#include "network_cases.h"
+#include "network_rig.h"
 #include "peers_cases.h"
 #include "rig.h"
 

@@ -1,6 +1,8 @@
 // Host test runner: ./tesserkit_tests [-v] [filter] (test/check.h)
 #include "device_cases.h"
-#include "network_cases.h"
+#include "network_ethernet_cases.h"
+#include "network_mesh_cases.h"
+#include "network_wifi_cases.h"
 #include "time_cases.h"
 #include "firmware_cases.h"
 #include "backup_cases.h"
