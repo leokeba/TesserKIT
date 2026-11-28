@@ -19,7 +19,6 @@ printed: nothing is installed.
 import argparse
 import http.server
 import json
-import os
 import socket
 import sys
 import threading
