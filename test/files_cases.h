@@ -19,7 +19,9 @@ struct FilesRig : rig::Rig {
     tesserkit::Files files{dev};
     tesserkit::Backup backup{dev};
     int level = 3;
-    FilesRig() {
+    // `appStorage`: false gives the device its default storage (the
+    // filesystem with Files, else NVS: fake.nvs stands in for it).
+    explicit FilesRig(bool appStorage = true) : rig::Rig(true, appStorage) {
         files.root(fake.fs.dir.c_str());
         dev.api().object("app").value("level", level).range(0, 10).persist();
     }
@@ -78,6 +80,29 @@ TEST(files_unmounted) {
     CHECK_EQ(r.set("/sys/files/mkdir", "\"/logs\"").status, Status::NotAllowed);
     CHECK_EQ(r.put("/a.txt", "hello").status, Status::NotAllowed);
     CHECK_EQ(r.set("/sys/backup/save", "\"x\"").status, Status::NotAllowed);
+}
+
+// A filesystem that fails to mount (a power cut, no memory at boot): the
+// device comes up without Files, says so in /sys/files, and keeps its
+// settings in NVS.
+TEST(files_mount_fails) {
+    FilesRig r(false);  // the device's default storage: fake.nvs stands in for NVS
+    r.fake.fs.unmountable = true;  // present, but its LittleFS won't mount
+    r.fake.nvs.records = {
+        {"@version", std::to_string(tesserkit::Device::kSettingsVersion)},
+        {"app", "{\"level\":9}"},
+    };
+    CHECK(r.dev.begin());
+    CHECK(!r.files.mounted());
+    CHECK_EQ(r.value("/sys/files/mounted"), "false");
+    CHECK_EQ(r.ls("/").status, Status::NotAllowed);
+    CHECK_EQ(r.set("/sys/files/mkdir", "\"/logs\"").status, Status::NotAllowed);
+    CHECK_EQ(r.put("/a.txt", "hello").status, Status::NotAllowed);
+    CHECK_EQ(r.set("/sys/backup/save", "\"x\"").status, Status::NotAllowed);
+    // The settings are kept in NVS: served from there, and the device says so.
+    CHECK_EQ(r.value("/app/level"), "9");
+    CHECK_EQ(r.value("/sys/status/settings"),
+             "\"in NVS: the filesystem didn't mount (its LittleFS didn't mount, left as it is)\"");
 }
 
 // Stateless: every transfer and action names its path, so clients browse
