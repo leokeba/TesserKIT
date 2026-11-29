@@ -325,3 +325,105 @@ class MqttFake(http.server.ThreadingHTTPServer):
             self.wfile.write(payload)
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
+
+
+class UdpFake(http.server.ThreadingHTTPServer):
+    """A Tesser device for host runs of test/e2e_udp.py: its HTTP surface and
+    the UDP semantics behind /sys/udp/send, applied in-process to the peers
+    so every wait_for passes on its first poll.
+
+    Each fake binds its own 127.0.0.x address (the whole 127/8 is loopback),
+    since the script unicasts by `to` = the peer's host. `flaky_led` closes
+    that many /led GETs without a reply: one failed read, as a board's HTTP
+    server occasionally gives."""
+
+    daemon_threads = True
+
+    def __init__(self, ip='127.0.0.1', name='a'):
+        super().__init__((ip, 0), self.Handler)
+        self.ip = ip
+        self.name = name
+        self.peers = []
+        self.lock = threading.Lock()
+        self.on = False
+        self.brightness = 77
+        self.seq_running = False
+        self.flaky_led = 0
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    @property
+    def url(self):
+        return f'http://{self.ip}:{self.server_address[1]}'
+
+    def stop(self):
+        self.shutdown()
+        self.server_close()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *args):
+            pass
+
+        def answer(self):
+            n = int(self.headers.get('Content-Length') or 0)
+            body = self.rfile.read(n) if n else b''
+            path = self.path[len('/api'):] if self.path.startswith('/api') else self.path
+            dev = self.server
+            with dev.lock:
+                flaky = dev.flaky_led > 0 and self.command == 'GET' and path == '/led'
+                if flaky:
+                    dev.flaky_led -= 1
+            if flaky:
+                self.close_connection = True  # a failed read, not a state
+                return
+            status = 200
+            if self.command == 'POST' and path == '/sys/udp/send':
+                req = json.loads(body)
+                to = req.get('to') or ''
+                target = next((p for p in dev.peers if p.ip == to), None)
+                if to and target is None:
+                    payload, status = b'{"error": "bad_address"}', 422
+                elif req.get('path') not in ('/led/on', '/led/brightness',
+                                             '/sequencer/play', '/sequencer/stop'):
+                    payload, status = b'{"error": "not_found"}', 404
+                else:
+                    value = json.loads(req.get('value') or 'null')
+                    for t in (dev.peers if to == '' else [target]):
+                        with t.lock:
+                            if req['path'] == '/led/on':
+                                t.on = value
+                            elif req['path'] == '/led/brightness':
+                                t.brightness = value
+                            elif req['path'] == '/sequencer/play':
+                                t.seq_running = True
+                            else:
+                                t.seq_running = False
+                    payload = json.dumps(value).encode()  # the applied value, as a device answers
+            elif self.command == 'POST' and path == '/led/on':
+                with dev.lock:
+                    dev.on = json.loads(body)
+                payload = b'{}'
+            elif path == '/sys/network/host':
+                payload = json.dumps(dev.name).encode()
+            elif path == '/sys/udp/status':
+                payload = b'{"running": true, "failed": 0}'
+            elif path == '/peers?depth=1':
+                payload = json.dumps({d.name: {} for d in [dev] + dev.peers}).encode()
+            elif path.startswith('/peers/') and path.endswith('/sys/status/state'):
+                payload = b'"online"'
+            elif path == '/led':
+                with dev.lock:
+                    payload = json.dumps({'on': dev.on, 'brightness': dev.brightness}).encode()
+            elif path == '/sequencer/status':
+                with dev.lock:
+                    payload = json.dumps({'running': dev.seq_running}).encode()
+            else:
+                payload, status = b'{"error": "not_found"}', 404
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer

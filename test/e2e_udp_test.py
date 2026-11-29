@@ -7,7 +7,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from e2e_fakes import HTML_PAGE, Server, dead_url  # noqa: E402
+from e2e_fakes import HTML_PAGE, Server, UdpFake, dead_url  # noqa: E402
 
 
 class Scripts(unittest.TestCase):
@@ -48,6 +48,25 @@ class Scripts(unittest.TestCase):
             b.stop()
         self.assert_failed_cleanly(rc, out, '/sys/udp/send')
         self.assertIn('DONE pass=', out)  # it went on to the end
+
+    def test_udp_flaky_led_read(self):
+        # A single failed /led read must not fail a check whose own detail
+        # shows the condition held (soak 2026-11-29, run 18: FAIL
+        # broadcast_not_self with {'on': False}). One closed reply on a's
+        # first /led GET lands exactly on that check's condition read.
+        fakes = []
+        for ip, name in (('127.0.0.1', 'a'), ('127.0.0.2', 'b'), ('127.0.0.3', 'c')):
+            fakes.append(UdpFake(ip, name))
+        for f in fakes:
+            f.peers = [o for o in fakes if o is not f]
+        fakes[0].flaky_led = 1
+        try:
+            rc, out = self.run_script('e2e_udp.py', *(f.url for f in fakes), timeout=300)
+        finally:
+            for f in fakes:
+                f.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('FAIL ', out)
 
     # e2e_udp needs two devices: the same broken one twice.
 

@@ -44,6 +44,19 @@ def _dict(v):
     return v if isinstance(v, dict) else {}
 
 
+def read_led(dev, timeout=0.25):
+    """The device's /led in one retried read: a failed poll (None) is not a
+    state, so the check that uses it can't be contradicted by its own detail
+    (a board's HTTP server occasionally closes a reply; the next read shows
+    the LED as it really is)."""
+    end = time.time() + timeout
+    v = dev.value('/led')
+    while not isinstance(v, dict) and time.time() < end:
+        time.sleep(0.05)
+        v = dev.value('/led')
+    return v
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -89,15 +102,16 @@ def main():
             got = wait_for(lambda: all(_dict(o.value('/led')).get('on') is lit for o in others), 5)
             took = time.time() - t
             check(f'broadcast_applied_{d.name}_{lit}', got, [(o.name, o.value('/led')) for o in others])
-            check(f'broadcast_not_self_{d.name}_{lit}', _dict(d.value('/led')).get('on') is (not lit),
-                  d.value('/led'))
+            led = read_led(d)
+            check(f'broadcast_not_self_{d.name}_{lit}', _dict(led).get('on') is (not lit), led)
             print(f'      every other LED {"on" if lit else "off"} within {took * 1000:.0f} ms (HTTP polling)')
 
     # One node: the write's reply comes back.
     b = devs[1]
     status, body = a.send('/led/brightness', 77, to=b.host)
     check('unicast_reply', status == 200 and body == 77, (status, body))
-    check('unicast_applied', _dict(b.value('/led')).get('brightness') == 77, b.value('/led'))
+    led = read_led(b)
+    check('unicast_applied', _dict(led).get('brightness') == 77, led)
     status, body = a.send('/nope', 1, to=b.host)
     check('unicast_error', status == 404 and body and body.get('error') == 'not_found', (status, body))
     status, body = a.send('/led/on', True, to='not-an-address')
