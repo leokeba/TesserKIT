@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host cases for test/e2e_udp.py against a device that isn't there or answers garbage: no board needed."""
 import os
+import socket
 import subprocess
 import sys
 import unittest
@@ -8,6 +9,20 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from e2e_fakes import HTML_PAGE, Server, UdpFake, dead_url  # noqa: E402
+
+
+def loopback_aliases():
+    """Whether 127.0.0.2 and .3 can be bound: Linux routes all of 127/8,
+    macOS only 127.0.0.1 unless aliases are added."""
+    for ip in ('127.0.0.2', '127.0.0.3'):
+        s = socket.socket()
+        try:
+            s.bind((ip, 0))
+        except OSError:
+            return False
+        finally:
+            s.close()
+    return True
 
 
 class Scripts(unittest.TestCase):
@@ -49,6 +64,7 @@ class Scripts(unittest.TestCase):
         self.assert_failed_cleanly(rc, out, '/sys/udp/send')
         self.assertIn('DONE pass=', out)  # it went on to the end
 
+    @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
     def test_udp_flaky_led_read(self):
         # A single failed /led read must not fail a check whose own detail
         # shows the condition held (soak 2026-11-29, run 18: FAIL
