@@ -355,6 +355,21 @@ TEST(clock_reference_changed_at_runtime_is_reapplied) {
     CHECK_EQ(r.value("/sys/clock/status/isReference"), "true");
 }
 
+// An interval changed through the tree after begin is re-applied by tick():
+// rounds then come at the new pace.
+TEST(clock_interval_changed_at_runtime_is_reapplied) {
+    ClockRig r;
+    PeerClock peer(*r.peer, 3000000, r.fake.core.now, nowtp::TimeRole::Reference);
+    r.online();
+    r.runBoth(peer, 15000);
+    CHECK_EQ(r.value("/sys/clock/status/synced"), "true");
+    uint64_t before = std::stoull(r.value("/sys/clock/status/rounds"));
+    CHECK_EQ(r.set("/sys/clock/interval", "1").status, Status::Ok);  // from the default 5 s
+    r.runBoth(peer, 5000);
+    // At one second a round completes every step; at five seconds at most one fits.
+    CHECK(std::stoull(r.value("/sys/clock/status/rounds")) >= before + 3);
+}
+
 // With a NetworkClock, NowTp serves its core: /sys/nowtp/time goes.
 TEST(clock_takes_nowtps_time_over) {
     struct R : rig::Rig {
