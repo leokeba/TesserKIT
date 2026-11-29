@@ -734,34 +734,45 @@ void NowTp::tick(uint32_t nowMs) {
             refresh();
         }
     }
-    if ((gen = channelNode_->generation()) != channelGen_) {
+    gen = channelNode_->generation();
+    if (gen != channelGen_) {
         channelGen_ = gen;
         if (started_) radio_->channel(channel_);
     }
-    if ((gen = longRangeNode_->generation()) != longRangeGen_) {
+    gen = longRangeNode_->generation();
+    if (gen != longRangeGen_) {
         longRangeGen_ = gen;
         if (started_) radio_->longRange(longRange_);
     }
     // The power and the rates run live: NowTP applies them to the driver.
-    if ((gen = txPowerNode_->generation()) != txPowerGen_) {
+    gen = txPowerNode_->generation();
+    if (gen != txPowerGen_) {
         txPowerGen_ = gen;
         if (started_) radio_->txPower(txPower_);
     }
-    if ((gen = broadcastRateNode_->generation()) != broadcastRateGen_) {
+    gen = broadcastRateNode_->generation();
+    if (gen != broadcastRateGen_) {
         broadcastRateGen_ = gen;
         if (started_) radio_->broadcastRate(broadcastRate_);
     }
-    if ((gen = unicastRateNode_->generation()) != unicastRateGen_) {
+    gen = unicastRateNode_->generation();
+    if (gen != unicastRateGen_) {
         unicastRateGen_ = gen;
         if (started_) radio_->unicastRate(unicastRate_);
     }
-    if (timeReferenceNode_ && (gen = timeReferenceNode_->generation()) != timeReferenceGen_) {
-        timeReferenceGen_ = gen;
-        applyTimeReference();
+    if (timeReferenceNode_) {
+        gen = timeReferenceNode_->generation();
+        if (gen != timeReferenceGen_) {
+            timeReferenceGen_ = gen;
+            applyTimeReference();
+        }
     }
-    if (timeIntervalNode_ && (gen = timeIntervalNode_->generation()) != timeIntervalGen_) {
-        timeIntervalGen_ = gen;
-        if (started_) radio_->timeInterval(timeInterval_ * 1000);
+    if (timeIntervalNode_) {
+        gen = timeIntervalNode_->generation();
+        if (gen != timeIntervalGen_) {
+            timeIntervalGen_ = gen;
+            if (started_) radio_->timeInterval(timeInterval_ * 1000);
+        }
     }
     uint32_t rg = restartGen();
     if (rg != restartGen_) {

@@ -629,7 +629,8 @@ void Peers::tick(uint32_t nowMs) {
         applyDefaultOrder();
         dirty_ = true;
     }
-    if ((gen = settingsNode_->generation()) != settingsGen_) {
+    gen = settingsNode_->generation();
+    if (gen != settingsGen_) {
         settingsGen_ = gen;
         keepDeclared();
         if (!group_.empty()) {
@@ -637,7 +638,8 @@ void Peers::tick(uint32_t nowMs) {
         }
         dirty_ = true;
     }
-    if ((gen = accountNode_->generation()) != accountGen_) {
+    gen = accountNode_->generation();
+    if (gen != accountGen_) {
         accountGen_ = gen;
         dirty_ = true;
     }

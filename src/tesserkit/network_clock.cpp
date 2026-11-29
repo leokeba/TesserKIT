@@ -530,11 +530,13 @@ void NetworkClock::tick(uint32_t nowMs) {
         referenceGen_ = gen;
         applyReference();
     }
-    if ((gen = carriersNode_->generation()) != carriersGen_) {
+    gen = carriersNode_->generation();
+    if (gen != carriersGen_) {
         carriersGen_ = gen;
         applyCarriers();
     }
-    if ((gen = intervalNode_->generation()) != intervalGen_) {
+    gen = intervalNode_->generation();
+    if (gen != intervalGen_) {
         intervalGen_ = gen;
 #if defined(TESSERKIT_NETWORK_CLOCK)
         impl_->core->setInterval(interval_ * 1000);

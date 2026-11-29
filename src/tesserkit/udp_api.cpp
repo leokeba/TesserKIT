@@ -214,7 +214,8 @@ void UdpApi::tick(uint32_t nowMs) {
             end();
         }
     }
-    if ((gen = portNode_->generation()) != portGen_) {
+    gen = portNode_->generation();
+    if (gen != portGen_) {
         portGen_ = gen;
         if (running_) {
             end();
@@ -224,21 +225,24 @@ void UdpApi::tick(uint32_t nowMs) {
     // Kept to one interface, the socket is bound to it at begin(), if it is
     // up then: an address that changes (it came up, or another) binds again.
     bool single = interfaces_ == 1 || interfaces_ == 2 || interfaces_ == 4;
-    if ((gen = interfacesNode_->generation()) != interfacesGen_ || (single && running_ && dev_.address() != address_)) {
+    gen = interfacesNode_->generation();
+    if (gen != interfacesGen_ || (single && running_ && dev_.address() != address_)) {
         interfacesGen_ = gen;
         if (running_) {
             end();
             begin();
         }
     }
-    if ((gen = accessNode_->generation()) != accessGen_ || dev_.secureGeneration() != secureGen_) {
+    gen = accessNode_->generation();
+    if (gen != accessGen_ || dev_.secureGeneration() != secureGen_) {
         accessGen_ = gen;
         secureGen_ = dev_.secureGeneration();
         if (tesser::UdpLink* link = transport_ ? transport_->link() : nullptr) {
             link->endpoint().setPeerAccess(effectiveAccess());
         }
     }
-    if ((gen = mountNode_->generation()) != mountGen_) {
+    gen = mountNode_->generation();
+    if (gen != mountGen_) {
         mountGen_ = gen;
         if (!restart_) {
             restart_ = true;

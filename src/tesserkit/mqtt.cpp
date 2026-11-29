@@ -359,7 +359,8 @@ void Mqtt::connect() {
         setError("not enough free memory for TLS now (about 52 KB needed)");
         return;
     }
-    if (!memory && !(memory = tesser::reserveBytes(kSessionBytes))) {
+    if (!memory) memory = tesser::reserveBytes(kSessionBytes);
+    if (!memory) {
         setError("not enough free memory for MQTT now (about 20 KB needed)");
         return;
     }
