@@ -120,6 +120,27 @@ TEST(clock_carriers_left_out_are_not_used) {
     CHECK_EQ(r.value("/sys/clock/status/source"), "\"10:52:1c:75:f3:7c\"");
 }
 
+// Writes to /sys/clock/reference through the tree: "auto", "this" and a MAC
+// are accepted; anything else is refused by checkReference with its message.
+TEST(clock_reference_refuses_bad_values) {
+    ClockRig r;
+    r.online();
+    CHECK_EQ(r.set("/sys/clock/reference", "\"auto\"").status, Status::Ok);
+    CHECK_EQ(r.value("/sys/clock/reference"), "\"auto\"");
+    CHECK_EQ(r.set("/sys/clock/reference", "\"this\"").status, Status::Ok);
+    CHECK_EQ(r.value("/sys/clock/reference"), "\"this\"");
+    CHECK_EQ(r.set("/sys/clock/reference", "\"10:52:1c:75:f3:7c\"").status, Status::Ok);
+    CHECK_EQ(r.value("/sys/clock/reference"), "\"10:52:1c:75:f3:7c\"");
+    const char* message = "auto, this, or a device's MAC (aa:bb:cc:dd:ee:ff)";
+    auto bad = r.set("/sys/clock/reference", "\"AA:bb\"");
+    CHECK_EQ(bad.status, Status::InvalidValue);
+    CHECK(bad.body.find(message) != std::string::npos);
+    bad = r.set("/sys/clock/reference", "\"nobody\"");
+    CHECK_EQ(bad.status, Status::InvalidValue);
+    CHECK(bad.body.find(message) != std::string::npos);
+    CHECK_EQ(r.value("/sys/clock/reference"), "\"10:52:1c:75:f3:7c\"");  // unchanged
+}
+
 // A device that is its own reference: synchronized at once, its network
 // time its own clock.
 struct TimedRig : rig::Rig {
