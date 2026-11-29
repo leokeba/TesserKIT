@@ -340,6 +340,21 @@ TEST(clock_reference_accepts_uppercase_mac) {
     CHECK_EQ(r.value("/sys/clock/status/source"), "\"10:52:1c:75:f3:7c\"");
 }
 
+// A reference changed through the tree after begin is re-applied by tick():
+// a follower that becomes "this" turns into the acting reference.
+TEST(clock_reference_changed_at_runtime_is_reapplied) {
+    ClockRig r;
+    PeerClock peer(*r.peer, 3000000, r.fake.core.now, nowtp::TimeRole::Reference);
+    r.online();
+    r.runBoth(peer, 15000);
+    CHECK_EQ(r.value("/sys/clock/status/synced"), "true");
+    CHECK_EQ(r.value("/sys/clock/status/isReference"), "false");
+    CHECK_EQ(r.set("/sys/clock/reference", "\"this\"").status, Status::Ok);
+    // tick() re-applies the new reference; the status node refreshes at most a second later.
+    r.runBoth(peer, 1500);
+    CHECK_EQ(r.value("/sys/clock/status/isReference"), "true");
+}
+
 // With a NetworkClock, NowTp serves its core: /sys/nowtp/time goes.
 TEST(clock_takes_nowtps_time_over) {
     struct R : rig::Rig {
