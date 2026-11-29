@@ -299,6 +299,35 @@ TEST(clock_queue_bounds_payload_independently_of_entry_layout) {
     CHECK_EQ(r.clock.writes().busy, 1u);
 }
 
+// A timed write whose value is valid when queued but can no longer be
+// applied at its time (the setter refuses) fails and is counted in
+// /sys/clock/writes/failed; the queue moves on to later writes.
+TEST(clock_counts_timed_writes_that_cant_apply) {
+    TimedRig r;
+    int dim = 0;
+    bool refuse = false;
+    r.dev.api().object("lamp").value("dim", [&dim] { return dim; }, [&dim, &refuse](int v) -> Status {
+        if (refuse) return Status::Busy;
+        dim = v;
+        return Status::Ok;
+    });
+    r.begin();
+    uint64_t now = r.clock.networkTimeUs();
+    CHECK_EQ(r.timedSet("/lamp/dim", "40", now + 200000), Status::Ok);  // valid when queued
+    refuse = true;  // by the time it is due, it can no longer be applied
+    r.run(300);
+    CHECK_EQ(r.value("/sys/clock/writes/failed"), "1");
+    CHECK_EQ(r.value("/sys/clock/writes/applied"), "0");
+    CHECK_EQ(r.value("/sys/clock/writes/queued"), "0");
+    // The queue moves on: a later write still applies.
+    refuse = false;
+    now = r.clock.networkTimeUs();
+    CHECK_EQ(r.timedSet("/lamp/on", "true", now + 200000), Status::Ok);
+    r.run(300);
+    CHECK(r.lamp);
+    CHECK_EQ(r.value("/sys/clock/writes/applied"), "1");
+}
+
 // With a NetworkClock, NowTp serves its core: /sys/nowtp/time goes.
 TEST(clock_takes_nowtps_time_over) {
     struct R : rig::Rig {
