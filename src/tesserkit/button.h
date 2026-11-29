@@ -37,7 +37,7 @@ public:
     // button pulls the pin to ground, against the chip's pull-up; else to
     // the supply, against its pull-down. Before Device::begin(); false if
     // the pin can't be an input.
-    bool attach(Device& dev, int8_t pin, bool activeLow, std::function<void(Press)> fn);
+    bool attach(Device& dev, int8_t pin, bool activeLow, const std::function<void(Press)>& fn);
 
     // The button's level now (true: pressed): the press it completes, if
     // any. A short press is told on release; a long one once, when held

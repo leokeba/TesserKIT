@@ -156,14 +156,14 @@ void Sequencer::describe(tesser::Object& o) {
         })
         .ui("placeholder", "/led/on");
     f.value("value", finallyValue_).validate(jsonOk).ui("placeholder", "false");
-    o.action("play", [this](std::string step) {
+    o.action("play", [this](const std::string& step) {
          Status s = request(step, Mode::Chain);
          return s == Status::Ok ? Check::ok() : Check::fail(s, "no such step");
      })
         .label("Play")
         .doc("From a step (a name or an index; empty: the first), following next")
         .writeAccess(Access::User);
-    o.action("execute", [this](std::string step) {
+    o.action("execute", [this](const std::string& step) {
          Status s = request(step, Mode::Single);
          return s == Status::Ok ? Check::ok() : Check::fail(s, "no such step");
      })
