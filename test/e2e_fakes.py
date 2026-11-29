@@ -280,14 +280,17 @@ HTML_PAGE = (200, 'text/html', b'<html>Internal error</html>')
 class MqttFake(http.server.ThreadingHTTPServer):
     """A device's /sys/mqtt with mutable settings, for mqtt_begin/mqtt_end:
     GET answers the current settings (or fails when `read_ok` is false),
-    PATCH merges its body into them."""
+    PATCH merges its body into them. `routes` are fixed (status, content-type,
+    payload) replies for other paths (a log endpoint, say); every reply closes
+    the connection, so a ?sub stream that reads until EOF ends at once."""
 
     daemon_threads = True
 
-    def __init__(self, settings=None, read_ok=True):
+    def __init__(self, settings=None, read_ok=True, routes=None):
         super().__init__(('127.0.0.1', 0), self.Handler)
         self.settings = dict(settings or {})
         self.read_ok = read_ok
+        self.routes = dict(routes or {})
         self.lock = threading.Lock()
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -313,16 +316,19 @@ class MqttFake(http.server.ThreadingHTTPServer):
             with dev.lock:
                 if path == '/sys/mqtt' and self.command == 'PATCH':
                     dev.settings.update(json.loads(body))
-                    payload, status = b'{}', 200
+                    payload, status, ctype = b'{}', 200, 'application/json'
                 elif path == '/sys/mqtt' and not dev.read_ok:
-                    payload, status = b'', 500
+                    payload, status, ctype = b'', 500, 'application/json'
+                elif path in dev.routes:
+                    status, ctype, payload = dev.routes[path]
                 else:
-                    payload, status = json.dumps(dev.settings).encode(), 200
+                    payload, status, ctype = json.dumps(dev.settings).encode(), 200, 'application/json'
             self.send_response(status)
-            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Type', ctype)
             self.send_header('Content-Length', str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
+            self.close_connection = True
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
 

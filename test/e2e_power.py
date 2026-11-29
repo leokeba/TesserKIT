@@ -11,7 +11,7 @@ checks: they run when the device has /sys/battery, and --battery makes its
 absence a failure. A --broker that doesn't answer an MQTT CONNECT skips the
 discovery part with a line instead of failing it (the same probe hil uses).
 The broker must accept anonymous clients (`uvx --from amqtt amqtt`); the
-device is pointed at it for the discovery checks and its MQTT
+device is pointed at it for the log and discovery checks and its MQTT
 settings are put back after - or left off when they were unreadable or an
 interrupted run had already pointed the device here, since the broker is
 gone between runs. The device sleeps once, for a few seconds.
@@ -130,17 +130,19 @@ def test_log(dev):
     check('log_level_back', dev.set('/sys/log/level', field(log, 'level') or 'warn') == 200)
 
     # Lines as events: an MQTT broker that can't be resolved logs errors.
-    mqtt = dev.value('/sys/mqtt')
-    mqtt = mqtt if isinstance(mqtt, dict) else {}
+    # The switch and the put-back go through mqtt_begin/mqtt_end, like
+    # discovery's: unreadable settings, or a run left pointing here, mean
+    # off at the end; found uri, enabled and prefix come back.
     s = Stream(dev, '/sys/log')
     time.sleep(0.5)
-    dev.request('PATCH', '/sys/mqtt', {'uri': 'mqtt://nowhere.invalid:1883', 'enabled': True})
+    token = mqtt_begin(dev, 'mqtt://nowhere.invalid:1883',
+                       ours=('mqtt://nowhere.invalid:1883', 'mqtt://nowhere.invalid'), name='log')
     got = wait_for(lambda: [e for e in s.take() if isinstance(e, str)] or None, timeout=20)
     check('log_lines_as_events', got and any('mqtt' in e.lower() or 'tls' in e.lower() for e in got), got)
     check('log_event_shape', got and got[0][:3] in ('E (', 'W (', 'I (') and not got[0].endswith('\n'),
           got[0] if got else None)
     s.close()
-    dev.request('PATCH', '/sys/mqtt', {'uri': mqtt.get('uri', ''), 'enabled': mqtt.get('enabled', False)})
+    mqtt_end(dev, token, name='log')
     dropped = dev.value('/sys/log/dropped')
     check('log_nothing_dropped', dropped == 0, dropped)  # None (no /sys/log, or no answer) fails
 

@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from e2e_fakes import DyingServer, JSON, MqttFake, Server, dead_port, dead_url  # noqa: E402
 import e2e_http  # noqa: E402
+import e2e_power  # noqa: E402
 
 
 class Scripts(unittest.TestCase):
@@ -143,6 +144,17 @@ class MqttCleanup(unittest.TestCase):
 
     URI = 'mqtt://127.0.0.1:1883'
     OURS = (URI,)
+    # The log endpoints test_log reads and streams, as fixed replies: the
+    # stream answers one event line and closes (MqttFake closes every reply).
+    LOG_ROUTES = {
+        '/sys/log': (200, 'application/json', b'{"level": "info"}'),
+        '/sys/log/recent': (200, 'text/plain', b'I (1) boot\nI (2) ready\n'),
+        '/sys/log/level': (200, 'application/json', b'"error"'),
+        '/sys/log/dropped': (200, 'application/json', b'0'),
+        # Stream() requests exactly this path with query.
+        '/sys/log?sub&changes=false&snapshot=false&interval=60000':
+            (200, 'application/json', b'{"op": "event", "body": "E (mqtt) connect failed"}\n'),
+    }
 
     def setUp(self):
         e2e_http.PASS = e2e_http.FAIL = 0
@@ -179,6 +191,22 @@ class MqttCleanup(unittest.TestCase):
             e2e_http.mqtt_end(dev, token, name='discovery')
         for k, v in found.items():
             self.assertEqual(s.settings.get(k), v, (k, s.settings))
+        self.assertEqual(e2e_http.FAIL, 0, self.lines())
+
+    def test_log_mqtt_left_off_when_ours(self):
+        # An interrupted run of test_log left the device enabled pointing at
+        # its broker (mqtt://nowhere.invalid:1883; prefix '' is what
+        # mqtt_begin leaves); test_log must end with MQTT off, not put that
+        # state back, and the found prefix and homeAssistant come back
+        # unchanged.
+        found = {'uri': 'mqtt://nowhere.invalid:1883', 'enabled': True, 'prefix': '', 'homeAssistant': True}
+        s = self.fake(settings=dict(found), routes=self.LOG_ROUTES)
+        dev = e2e_http.Device(s.url)
+        with contextlib.redirect_stdout(self.out):
+            e2e_power.test_log(dev)
+        self.assertFalse(s.settings.get('enabled'), s.settings)
+        for k in ('prefix', 'homeAssistant'):
+            self.assertEqual(s.settings.get(k), found[k], (k, s.settings))
         self.assertEqual(e2e_http.FAIL, 0, self.lines())
 
 if __name__ == '__main__':
