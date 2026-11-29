@@ -23,6 +23,7 @@ void copyName(uint8_t* dst, const char* src, size_t cap) {
     size_t n = strlen(src);
     if (n > cap - 1) n = cap - 1;
     memcpy(dst, src, n);
+    dst[n] = 0;  // the field is read as a C string by controllers and by the tests
 }
 
 }  // namespace
