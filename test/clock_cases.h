@@ -183,6 +183,34 @@ TEST(clock_builder_setters_show_in_the_tree) {
     CHECK_EQ(r.value("/sys/clock/late"), std::to_string(tesserkit::NetworkClock::kMaxLateMs));
 }
 
+// A reference 3 s ahead: network time converts to local through the offset,
+// and back (advancing this clock advances the network time). Before begin()
+// there is no core yet: the conversions are the identity.
+TEST(clock_converts_network_time_to_local_and_back) {
+    // No core yet (before begin): the conversions are the identity, and the
+    // network time is the device's own uptime.
+    TimedRig unsynced;
+    CHECK_EQ(unsynced.clock.localTimeUs(1234567), static_cast<int64_t>(1234567));
+    CHECK_EQ(unsynced.clock.networkTimeUs(), unsynced.dev.core().uptimeMs() * 1000);
+
+    ClockRig r;
+    PeerClock peer(*r.peer, 3000000, r.fake.core.now, nowtp::TimeRole::Reference);
+    r.online();
+    r.runBoth(peer, 15000);
+    CHECK(r.clock.timeSynced());
+    // The peer is 3 s ahead: converting the current network time to local
+    // lands on the device's own time scale (an identity conversion would be
+    // off by the whole skew).
+    uint64_t net = r.clock.networkTimeUs();
+    int64_t local = r.clock.localTimeUs(net);
+    int64_t nowUs = static_cast<int64_t>(r.fake.core.now) * 1000;
+    CHECK(local > nowUs - 100000 && local < nowUs + 100000);
+    // And back: advancing this clock advances the network time with it.
+    r.run(100);
+    int64_t advanced = static_cast<int64_t>(r.clock.networkTimeUs()) - static_cast<int64_t>(net);
+    CHECK(advanced > 50000 && advanced < 150000);
+}
+
 TEST(clock_applies_timed_writes_at_their_time) {
     TimedRig r;
     r.begin();
