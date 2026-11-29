@@ -328,6 +328,18 @@ TEST(clock_counts_timed_writes_that_cant_apply) {
     CHECK_EQ(r.value("/sys/clock/writes/applied"), "1");
 }
 
+// The reference validator parses MACs case-insensitively: an uppercase one
+// is accepted and followed like its lowercase spelling.
+TEST(clock_reference_accepts_uppercase_mac) {
+    ClockRig r;
+    PeerClock peer(*r.peer, 3000000, r.fake.core.now, nowtp::TimeRole::Reference);
+    r.online();
+    CHECK_EQ(r.set("/sys/clock/reference", "\"10:52:1C:75:F3:7C\"").status, Status::Ok);
+    r.runBoth(peer, 15000);
+    CHECK_EQ(r.value("/sys/clock/status/synced"), "true");
+    CHECK_EQ(r.value("/sys/clock/status/source"), "\"10:52:1c:75:f3:7c\"");
+}
+
 // With a NetworkClock, NowTp serves its core: /sys/nowtp/time goes.
 TEST(clock_takes_nowtps_time_over) {
     struct R : rig::Rig {
