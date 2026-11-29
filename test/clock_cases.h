@@ -172,6 +172,17 @@ struct TimedRig : rig::Rig {
     }
 };
 
+// The builder's setters reach the tree as the nodes' values: interval used
+// as given, late clamped to kMaxLateMs.
+TEST(clock_builder_setters_show_in_the_tree) {
+    TimedRig r;
+    r.clock.interval(30);
+    r.clock.late(tesserkit::NetworkClock::kMaxLateMs + 500);
+    r.begin();
+    CHECK_EQ(r.value("/sys/clock/interval"), "30");
+    CHECK_EQ(r.value("/sys/clock/late"), std::to_string(tesserkit::NetworkClock::kMaxLateMs));
+}
+
 TEST(clock_applies_timed_writes_at_their_time) {
     TimedRig r;
     r.begin();
