@@ -236,6 +236,26 @@ TEST(udp_send_is_checked) {
     CHECK_EQ(r.call("/sys/udp/send", R"({"path":"/lamp/on","value":"true"})").status, Status::NotAllowed);
 }
 
+// The endpoint refuses a request (its calls are all in flight): /sys/udp/send
+// answers Busy "not sent" to the client, and the callback-less form of
+// UdpApi::send reports the same refusal.
+TEST(udp_send_refused_by_endpoint) {
+    UdpRig r;
+    r.udp.maxCalls(1);  // one in-flight call at a time, before the first start
+    r.online();
+    rig::Reply first = r.request(r.admin, Op::Set, "/sys/udp/send",
+                                 R"({"path":"/lamp/on","value":"true","to":"192.168.1.200"})");
+    CHECK(!first.done);  // accepted; the node never answers, so it stays in flight
+    rig::Reply second = r.call("/sys/udp/send", R"({"path":"/lamp/on","value":"true","to":"192.168.1.97"})");
+    CHECK_EQ(second.status, Status::Busy);
+    JsonDocument doc;
+    deserializeJson(doc, second.body);
+    CHECK_EQ(doc["message"].as<std::string>(), "not sent");
+    tesser::Check c = r.udp.send("/lamp/on", "true", "192.168.1.97");  // the callback-less form
+    CHECK_EQ(c.status, Status::Busy);
+    CHECK_EQ(std::string(c.message), "not sent");
+}
+
 TEST(udp_settings_apply) {
     UdpRig r;
     r.online();
