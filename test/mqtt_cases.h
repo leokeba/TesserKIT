@@ -252,6 +252,66 @@ TEST(mqtt_follows_a_rename) {
     CHECK_EQ(at(sw, "command_topic"), "\"tesser/kitchen/led/on/set\"");
 }
 
+TEST(mqtt_follows_a_network_hostname_rename) {
+    // A rename through /sys/network/hostname (the other documented rename path,
+    // besides /sys/name) while the session is active, with the prefix and the
+    // client ID at their defaults: the session must restart under the new
+    // name, the will and the "/set" subscriptions must follow it, and
+    // Home Assistant's discovery topics and retained messages must move to the
+    // new hostname.
+    struct Renamed : MqttRig {
+        tesserkit::Network net{dev};
+        tesserkit::System sys{dev};
+        Renamed() { mqtt.homeAssistant(true); }
+        void air() {
+            fake::Air a;
+            a.ssid = "Home";
+            a.password = "password1";
+            a.rssi = -60;
+            a.channel = 6;
+            fake.wifi.air.push_back(a);
+        }
+        // Online on "Home": the session starts, then the broker accepts.
+        void online() {
+            air();
+            net.defaultNetwork("Home", "password1");
+            CHECK(dev.begin());
+            settle();
+            CHECK(net.connected());
+            fake.mqtt.connect();
+            settle();
+        }
+    } r;
+    r.online();
+    r.run(200);
+    std::string oldPre = r.pre(), oldHost = r.dev.hostname();
+    std::string oldConfig = "homeassistant/switch/" + oldHost + "/led_on/config";
+    CHECK(!r.fake.mqtt.retained[oldConfig].payload.empty());
+    CHECK_EQ(r.set("/sys/network/hostname", "\"kitchen\"").status, Status::Ok);
+    CHECK_EQ(r.dev.hostname(), "kitchen");
+    r.run(1100);  // the settings settle
+    // The session restarted under the new defaults: the will and the "/set"
+    // subscriptions follow the new name.
+    CHECK_EQ(r.fake.mqtt.sessions, 2);
+    CHECK_EQ(r.fake.mqtt.retained[oldPre + "/status"].payload, "offline");  // the old session's will
+    CHECK_EQ(r.fake.mqtt.config.clientId, "kitchen");
+    CHECK_EQ(r.fake.mqtt.config.willTopic, "tesser/kitchen/status");
+    CHECK_EQ(r.fake.mqtt.config.subscriptions[0], "tesser/kitchen/+/set");
+    r.fake.mqtt.connect();
+    r.settle();
+    r.fake.mqtt.message("tesser/kitchen/led/on/set", "true");
+    r.settle();
+    CHECK(r.on);
+    CHECK_EQ(r.fake.mqtt.last("tesser/kitchen/led/on/result"), "{\"status\":\"ok\",\"body\":true}");
+    CHECK_EQ(r.fake.mqtt.retained["tesser/kitchen/led/on"].payload, "true");
+    // Home Assistant's configs followed the new hostname: the old one is
+    // emptied, the new one carries the new unique id and command topic.
+    CHECK_EQ(r.fake.mqtt.retained[oldConfig].payload, "");  // emptied: removed from Home Assistant
+    std::string sw = r.fake.mqtt.retained["homeassistant/switch/kitchen/led_on/config"].payload;
+    CHECK_EQ(at(sw, "unique_id"), "\"kitchen_led_on\"");
+    CHECK_EQ(at(sw, "command_topic"), "\"tesser/kitchen/led/on/set\"");
+}
+
 TEST(mqtt_rename_with_its_own_prefix) {
     // With a prefix and a client ID of its own, the session stays: only
     // discovery, whose topics and ids have the hostname, moves.
