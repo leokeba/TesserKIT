@@ -232,6 +232,19 @@ TEST(battery_charging_pin) {
     CHECK_EQ(r.value("/sys/battery/charging"), "true");
 }
 
+// A charge pin the build can't read (no digital pins): the service starts
+// without it, and the tree keeps its defaults.
+TEST(battery_charge_pin_unreadable) {
+    BatteryRig r;
+    r.battery.chargingPin(4);
+    r.dev.platform().pins = nullptr;  // a build without digital pins
+    CHECK(r.dev.begin());
+    r.step();
+    CHECK_EQ(r.value("/sys/battery/charging"), "false");  // the node stays, nothing reads it
+    CHECK_EQ(r.value("/sys/battery/soc"), "0");
+    CHECK_EQ(r.value("/sys/battery/voltage"), "0");
+}
+
 TEST(battery_from_the_application_and_low_warning) {
     BatteryRig r;
     r.battery.lowAt(20);
