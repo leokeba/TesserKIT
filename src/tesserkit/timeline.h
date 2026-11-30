@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include <string>
 #include <vector>
@@ -10,9 +11,10 @@ namespace tesserkit {
 
 // The reader of a timeline part (docs/DESIGN.md section 5.27): a file of
 // timed writes, one per line, "<ms> <path> <json>", sorted by time.
-// It reads block at a time through stdio into a fixed buffer, never the
+// It reads a line at a time through stdio into a fixed buffer, never the
 // whole file, so a part of any length fits in a small heap; lines are
-// handed out one at a time, without an allocation per line.
+// handed out one at a time, pointing into that buffer (each line's JSON is
+// parsed once to check it, which takes a document's worth of heap).
 class TimelineReader {
 public:
     // The buffer's length in bytes: a line (its text and its newline) that
@@ -49,8 +51,9 @@ public:
     // through to the end; 0 until then, or for an empty part.
     uint32_t length() const { return atEnd_ ? lastMs_ : 0; }
 
-    // Repositions to the first line at or after ms (the end, if none): a
-    // healthy reader scans from the start of the file; a faulted one keeps
+    // Repositions to the first line at or after ms (the end, if none). It
+    // scans from the start of the file, or, once the part is read through,
+    // from the sparse index's last line before ms. A faulted reader keeps
     // its error until close or open.
     void seek(uint32_t ms);
 

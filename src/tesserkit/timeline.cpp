@@ -40,21 +40,23 @@ bool TimelineReader::next(Line& out) {
 void TimelineReader::seek(uint32_t ms) {
     if (!file_ || !error_.empty()) return;
     // From the start of the file, or, once it is read through, from the
-    // index's last line at or before ms.
-    size_t start = 0;
-    if (atEnd_ && !index_.empty()) {
-        size_t lo = 0, hi = index_.size();
-        while (lo < hi) {
-            size_t mid = (lo + hi) / 2;
-            if (index_[mid].ms <= ms) lo = mid + 1;
+    // index's last line before ms: every line before that one is earlier
+    // than ms too, while lines at ms (a time several lines share) all come
+    // after it.
+    size_t k = 0;  // index entries before ms
+    if (atEnd_) {
+        size_t hi = index_.size();
+        while (k < hi) {
+            size_t mid = (k + hi) / 2;
+            if (index_[mid].ms < ms) k = mid + 1;
             else hi = mid;
         }
-        start = lo == 0 ? 0 : lo - 1;
     }
-    fseek(file_, start ? index_[start - 1].offset : 0, SEEK_SET);
-    lines_ = static_cast<unsigned>(start * kIndexLines);
-    lastMs_ = start ? index_[start - 1].ms : 0;
-    haveLast_ = start != 0;
+    // Entry k - 1 is the start of line k * kIndexLines (lines count from 1).
+    fseek(file_, k ? index_[k - 1].offset : 0, SEEK_SET);
+    lines_ = k ? static_cast<unsigned>(k * kIndexLines - 1) : 0;
+    lastMs_ = k ? index_[k - 1].ms : 0;
+    haveLast_ = k != 0;
     unsigned before = 0;
     uint32_t beforeMs = 0;
     bool beforeHave = false;

@@ -402,4 +402,29 @@ TEST(timeline_seek_with_and_without_the_index) {
     }
 }
 
+// A time that more lines share than the index's step: an indexed seek to it
+// still lands on the first of them, not on an indexed line among them.
+TEST(timeline_indexed_seek_to_a_time_many_lines_share) {
+    fake::Filesystem fs;
+    std::string text = "0 /start {}\n";
+    for (int i = 0; i < 200; i++) text += "100 /same" + std::to_string(i) + " {}\n";
+    text += "200 /end {}\n";
+    std::string p = part(fs, "part.tl", text);
+    tesserkit::TimelineReader r;
+    CHECK(r.open(p.c_str()));
+    tesserkit::TimelineReader::Line l;
+    while (r.next(l)) {
+    }
+    CHECK_EQ(r.length(), 200u);
+    r.seek(100);
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 100u);
+    CHECK_EQ(std::string(l.path), "/same0");
+    int count = 1;
+    while (r.next(l) && l.ms == 100) count++;
+    CHECK_EQ(count, 200);
+    CHECK_EQ(std::string(l.path), "/end");
+    CHECK(r.error().empty());
+}
+
 }  // namespace timeline_cases
