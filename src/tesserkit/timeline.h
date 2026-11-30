@@ -50,6 +50,8 @@ private:
     FILE* file_ = nullptr;
     char buf_[kLineBytes];
     unsigned lines_ = 0;  // the lines handed out
+    uint32_t lastMs_ = 0;  // the last line's time: the part goes back if one is less
+    bool haveLast_ = false;
     std::string error_;
 };
 

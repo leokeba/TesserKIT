@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "tesser/json_writer.h"
+
 namespace tesserkit {
 
 TimelineReader::~TimelineReader() { close(); }
@@ -11,6 +13,8 @@ void TimelineReader::close() {
     if (file_) fclose(file_);
     file_ = nullptr;
     lines_ = 0;
+    lastMs_ = 0;
+    haveLast_ = false;
     error_.clear();
 }
 
@@ -42,6 +46,11 @@ bool TimelineReader::next(Line& out) {
             fail("too long");
             return false;
         }
+    }
+
+    if (n == 0) {
+        fail("empty");
+        return false;
     }
 
     char* sp1 = strchr(got, ' ');
@@ -86,9 +95,22 @@ bool TimelineReader::next(Line& out) {
         return false;
     }
 
+    // The part's times never go back (the same time is sorted too).
+    if (haveLast_ && ms < lastMs_) {
+        fail("time goes back");
+        return false;
+    }
+    JsonDocument doc;
+    if (tesser::parseJson(doc, jsonText)) {
+        fail("not JSON");
+        return false;
+    }
+
     out.ms = ms;
     out.path = pathText;
     out.json = jsonText;
+    lastMs_ = ms;
+    haveLast_ = true;
     lines_++;
     return true;
 }
