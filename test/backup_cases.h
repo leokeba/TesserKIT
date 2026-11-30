@@ -123,4 +123,14 @@ TEST(backup_round_trip) {
     CHECK_EQ(r.fake.wifi.ap.password, "apsecret1");  // the AP restarted with it
 }
 
+// A firmware without Files can't store a copy of the settings: save() has
+// nowhere to put it, and says so.
+TEST(backup_save_without_a_filesystem) {
+    BackupRig r;
+    CHECK(r.dev.begin());
+    tesser::Check c = r.backup.save("kept");
+    CHECK_EQ(c.status, Status::NotAllowed);
+    CHECK_EQ(std::string(c.message), "no filesystem");
+}
+
 }  // namespace backup_cases
