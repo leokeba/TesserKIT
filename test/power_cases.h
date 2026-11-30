@@ -125,6 +125,66 @@ TEST(log_default_level_and_dropped) {
     CHECK(!ev.take().empty());
 }
 
+// The recent lines' download is refused when the heap can't hold a copy of
+// them, and its source reports how many bytes it will send.
+TEST(log_download_refused_when_the_heap_is_short) {
+    LogRig r;
+    CHECK(r.dev.begin());
+    for (int i = 0; i < 40; i++) {
+        r.fake.log.write("I (" + std::to_string(i) + ") app: a line of some length");
+        if (i % 5 == 4) r.step();
+    }
+    rig::Reply d = r.download("/sys/log/recent");
+    CHECK_EQ(d.status, Status::Ok);
+    CHECK(!d.body.empty());
+    {
+        // Its source reports the size it will send.
+        tesser::FileTransfer t(r.dev.api());
+        tesser::Client c;
+        c.authenticated = true;
+        tesser::StringReply reply;
+        CHECK(t.openDownload("/sys/log/recent", c, reply) == tesser::FileTransfer::Open::Ok);
+        CHECK_EQ(t.size(), static_cast<int64_t>(d.body.size()));
+    }
+    {
+        rig::BudgetLimit low(d.body.size() / 2);  // less than the copy
+        rig::Reply refused = r.download("/sys/log/recent");
+        CHECK_EQ(refused.status, Status::Busy);
+        JsonDocument doc;
+        deserializeJson(doc, refused.body);
+        CHECK_EQ(doc["message"].as<std::string>(), "not enough free memory for the log now");
+    }
+    // The heap is back: the next download goes.
+    CHECK_EQ(r.download("/sys/log/recent").status, Status::Ok);
+}
+
+// Without a log output in the build, or when the ring can't be captured,
+// the service starts without keeping lines: writes are lost, nothing to
+// download.
+TEST(log_start_without_output_or_memory) {
+    // A build without a log output (espLog() is null on the host too).
+    {
+        LogRig r;
+        r.dev.platform().log = nullptr;
+        CHECK(r.dev.begin());
+        CHECK(!r.fake.log.began);
+        CHECK_EQ(r.log.recent(), std::string());
+        rig::Reply d = r.download("/sys/log/recent");
+        CHECK_EQ(d.status, Status::Ok);
+        CHECK_EQ(d.body, std::string());  // nothing was kept
+    }
+    // An output that can't capture (no memory for the ring): same.
+    {
+        LogRig r;
+        r.fake.log.failBegin = true;
+        CHECK(r.dev.begin());
+        CHECK(!r.fake.log.began);
+        r.fake.log.write("W (1) app: a line");
+        CHECK(r.fake.log.lost > 0);
+        CHECK_EQ(r.log.recent(), std::string());
+    }
+}
+
 // Battery.
 
 struct BatteryRig : rig::Rig {

@@ -795,6 +795,7 @@ struct Filesystem : tesserkit::Filesystem {
 // as ESP-IDF's (tesserkit::LogRing).
 struct Log : tesserkit::LogOutput {
     bool began = false;
+    bool failBegin = false;  // as on an exhausted heap
     size_t capacity = 0;
     uint8_t lvl = 2, max = 5;
     std::vector<char> buf;
@@ -804,6 +805,7 @@ struct Log : tesserkit::LogOutput {
     int mutedLines = 0;  // written while muted: not captured
 
     bool begin(size_t b) override {
+        if (failBegin) return false;
         if (began) return true;
         began = true;
         capacity = b;
