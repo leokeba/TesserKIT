@@ -25,6 +25,7 @@ set(TESSERKIT_CORE_SRCS
     src/tesserkit/udp_api.cpp
     src/tesserkit/peers.cpp
     src/tesserkit/network_clock.cpp
+    src/tesserkit/timeline.cpp
     src/tesserkit/pwm.cpp
     src/tesserkit/pulses.cpp
     src/tesserkit/board.cpp
