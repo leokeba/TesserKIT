@@ -17,6 +17,7 @@ void TimelineReader::close() {
     haveLast_ = false;
     atEnd_ = false;
     lineOffset_ = 0;
+    index_.clear();
     error_.clear();
 }
 
@@ -38,10 +39,22 @@ bool TimelineReader::next(Line& out) {
 
 void TimelineReader::seek(uint32_t ms) {
     if (!file_ || !error_.empty()) return;
-    fseek(file_, 0, SEEK_SET);
-    lines_ = 0;
-    lastMs_ = 0;
-    haveLast_ = false;
+    // From the start of the file, or, once it is read through, from the
+    // index's last line at or before ms.
+    size_t start = 0;
+    if (atEnd_ && !index_.empty()) {
+        size_t lo = 0, hi = index_.size();
+        while (lo < hi) {
+            size_t mid = (lo + hi) / 2;
+            if (index_[mid].ms <= ms) lo = mid + 1;
+            else hi = mid;
+        }
+        start = lo == 0 ? 0 : lo - 1;
+    }
+    fseek(file_, start ? index_[start - 1].offset : 0, SEEK_SET);
+    lines_ = static_cast<unsigned>(start * kIndexLines);
+    lastMs_ = start ? index_[start - 1].ms : 0;
+    haveLast_ = start != 0;
     unsigned before = 0;
     uint32_t beforeMs = 0;
     bool beforeHave = false;
@@ -151,6 +164,11 @@ bool TimelineReader::readLine(Line& out) {
     lastMs_ = ms;
     haveLast_ = true;
     lines_++;
+    // The sparse index: line kIndexLines, 2*kIndexLines, ... (a pass always
+    // starts at the file's start, so lines_ is the file's line number).
+    if (lines_ % kIndexLines == 0 && lines_ / kIndexLines > index_.size()) {
+        index_.push_back({ms, lineOffset_});
+    }
     return true;
 }
 

@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include <string>
+#include <vector>
 
 namespace tesserkit {
 
@@ -17,6 +18,9 @@ public:
     // The buffer's length in bytes: a line (its text and its newline) that
     // needs more is the file's "too long" error.
     static constexpr size_t kLineBytes = 256;
+    // The sparse index's step: every kIndexLines-th line's time and offset,
+    // so a seek after a read-through starts near its target.
+    static constexpr unsigned kIndexLines = 64;
 
     // One write of the part: its time from the start, the node to set, and
     // its JSON value. The pointers are into the reader's buffer: valid
@@ -54,6 +58,12 @@ public:
     const std::string& error() const { return error_; }
 
 private:
+    // A line of the sparse index: its time and file offset.
+    struct IndexEntry {
+        uint32_t ms = 0;
+        long offset = 0;
+    };
+
     void fail(const char* what);
     bool readLine(Line& out);
 
@@ -64,6 +74,7 @@ private:
     bool haveLast_ = false;
     bool atEnd_ = false;  // read through to the end: length() is known from then on
     long lineOffset_ = 0;  // the file offset of the line being read
+    std::vector<IndexEntry> index_;  // the sparse index, built as lines are read
     std::string error_;
 };
 

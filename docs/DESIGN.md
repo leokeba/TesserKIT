@@ -1412,7 +1412,7 @@ Writes applied at a network time rather than when they arrive (2026-11-13, balle
   Whatever holds the lock for long delays them all: an application's save (ballet-photophonique's recorder) copies under the lock and writes outside it.
 - **The master's own outputs** go through the same queue (a timed set from a `LocalClient`), so they play with the nodes.
 
-### 5.27 Timelines *(later)*
+### 5.27 Timelines *(the reader; playing later)*
 
 A node's own part, played on network time (2026-11-13, ballet-photophonique's DESIGN §5.8 mode 3, and ballet-motophonique's motor speeds): a file of timed writes, started at a network time, played by each node on its own clock, so a lost datagram can't delay a note and no crystal drifts.
 `Timeline part(dev, "part")`, one per subject, as `Sequencer` (§5.13), mounted at `/<name>`:
@@ -1429,8 +1429,11 @@ A node's own part, played on network time (2026-11-13, ballet-photophonique's DE
   error                 why it can't play: no such file, line 12: not JSON, clock not synchronized
 ```
 
-- **The file:** one write per line, `<ms> <path> <json>` (`120 /outputs/3 {"on":true,"duty":78}`), sorted by time, uploaded through Files (`/sys/files`) by the master, which renders each node's part (the rendering is the application's).
-  Read a block at a time while playing, never whole; seeking reads it from the start, or from a sparse index (a line's offset every 64 lines) built when the file is first played.
+- **The file:** one write per line, `<ms> <path> <json>` (`120 /outputs/3 {"on":true,"duty":78}`), sorted by time (the same time allowed), uploaded through Files (`/sys/files`) by the master, which renders each node's part (the rendering is the application's).
+  The reader (`TimelineReader`, host-tested) takes a line at a time from stdio into a fixed 256-byte buffer, never the whole file, and hands out its time, path and JSON value without an allocation per line.
+  A fault stops the read until the part is closed or reopened, and `error()` names it with its line number: `line N: empty`, `line N: not a time`, `line N: missing path`, `line N: missing json`, `line N: too long` (a line, text and newline, longer than the buffer), `line N: time goes back` (a time less than the one before) or `line N: not JSON`; an unreadable file is `no such file`.
+  The part's length is its last line's time, known once it is read through to the end.
+  A seek repositions to the first line at or after its time (the end, if none): before a read-through it scans from the start of the file; after one it starts from the sparse index — the time and offset of every 64th line, built as the lines are read — so a long part's seek skips the lines behind its target.
 - **Starting together:** the master sends every node a timed `play` (§5.26: `at` in the envelope), or `play {at}` ahead of time; each starts at T on its own clock.
   A node that hears it after T, or that comes back while playing (`startedAt` is kept across a restart, and it waits for its clock to synchronize), joins at the position network time gives: the lines it skipped are folded into their last value per path, applied at once (`missed` counts them), so its outputs are as the part has them by then.
 - **Its writes** are queued as timed writes at their network time, unsaved (`persist` false, as the Sequencer's), as the client that started it, so TesserAPI's writer tracking releases them when that device is lost (`api.writerLost()`); the timeline stops then too.

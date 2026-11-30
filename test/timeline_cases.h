@@ -351,4 +351,55 @@ TEST(timeline_a_fault_after_a_seek) {
     CHECK_EQ(r.error(), "line 3: not JSON");
 }
 
+// A seek with the index (after a read-through) and without it (before any
+// read) hand out the same lines.
+TEST(timeline_seek_with_and_without_the_index) {
+    fake::Filesystem fs;
+    // A few hundred lines, 7 ms apart.
+    std::string text;
+    for (int i = 0; i < 300; i++) {
+        char line[32];
+        snprintf(line, sizeof line, "%d /n%d {}\n", i * 7, i);
+        text += line;
+    }
+    std::string p = part(fs, "part.tl", text);
+
+    // Before any line, between lines, on a line, on the last, after it.
+    const uint32_t targets[] = {3u, 100u, 140u, 2093u, 5000u};
+    constexpr size_t kTargets = sizeof targets / sizeof targets[0];
+
+    // Without the index: a fresh reader seeks before it has read through.
+    std::vector<std::vector<std::string>> plain(kTargets);
+    for (size_t i = 0; i < kTargets; i++) {
+        tesserkit::TimelineReader r;
+        CHECK(r.open(p.c_str()));
+        r.seek(targets[i]);
+        tesserkit::TimelineReader::Line l;
+        while (r.next(l)) plain[i].push_back(std::to_string(l.ms) + " " + l.path);
+    }
+
+    // With it: one reader reads through, then seeks the same times.
+    std::vector<std::vector<std::string>> indexed(kTargets);
+    tesserkit::TimelineReader r;
+    CHECK(r.open(p.c_str()));
+    {
+        tesserkit::TimelineReader::Line l;
+        while (r.next(l)) {
+        }
+        CHECK_EQ(r.length(), 299 * 7u);
+    }
+    for (size_t i = 0; i < kTargets; i++) {
+        r.seek(targets[i]);
+        tesserkit::TimelineReader::Line l;
+        while (r.next(l)) indexed[i].push_back(std::to_string(l.ms) + " " + l.path);
+    }
+
+    for (size_t i = 0; i < kTargets; i++) {
+        CHECK_EQ(plain[i].size(), indexed[i].size());
+        for (size_t j = 0; j < plain[i].size(); j++) {
+            CHECK_EQ(plain[i][j], indexed[i][j]);
+        }
+    }
+}
+
 }  // namespace timeline_cases
