@@ -209,5 +209,17 @@ class MqttCleanup(unittest.TestCase):
             self.assertEqual(s.settings.get(k), found[k], (k, s.settings))
         self.assertEqual(e2e_http.FAIL, 0, self.lines())
 
+    def test_log_mqtt_settings_restored(self):
+        # A device pointed somewhere else keeps its settings through
+        # test_log: uri, enabled, prefix and homeAssistant all come back.
+        found = {'uri': 'mqtt://mine.example:1883', 'enabled': True, 'prefix': 'my/prefix', 'homeAssistant': True}
+        s = self.fake(settings=dict(found), routes=self.LOG_ROUTES)
+        dev = e2e_http.Device(s.url)
+        with contextlib.redirect_stdout(self.out):
+            e2e_power.test_log(dev)
+        for k, v in found.items():
+            self.assertEqual(s.settings.get(k), v, (k, s.settings))
+        self.assertEqual(e2e_http.FAIL, 0, self.lines())
+
 if __name__ == '__main__':
     unittest.main()
