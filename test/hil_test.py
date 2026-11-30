@@ -7,6 +7,7 @@ No board, no paho: the probe speaks MQTT CONNECT/CONNACK on a raw socket.
   python3 test/hil_test.py [-v]
 """
 import contextlib
+import http.server
 import io
 import json
 import os
@@ -260,6 +261,210 @@ class HilMain(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn('--broker', by_name['services'])
         self.assertIn('no "broker" in the boards file', out)
+
+
+class StationFake(http.server.ThreadingHTTPServer):
+    """A board's station: /sys/network/wifi/status answers its access point,
+    and POST .../networks/<ssid>/bssid pins the network, after which it
+    reconnects there `reconnect_s` later (never, when None). The password is
+    never part of it."""
+
+    daemon_threads = True
+
+    def __init__(self, ssid='LE SAMPLE', bssid='44:d1:fa:9d:d4:b1', reconnect_s=0.5, http_ok=True,
+                 mac='aa:bb:cc:00:00:01'):
+        super().__init__(('127.0.0.1', 0), self.Handler)
+        self.ssid, self.bssid, self.reconnect_s = ssid, bssid, reconnect_s
+        self.http_ok, self.mac = http_ok, mac  # http_ok False: a backhaul that froze
+        self.pins = []  # (path, body) of each pin, over HTTP or the line
+        self.lock = threading.Lock()
+        threading.Thread(target=self.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
+
+    @property
+    def board(self):
+        return {'name': f'fake-{self.server_address[1]}', 'url': f'http://127.0.0.1:{self.server_address[1]}'}
+
+    def pinned(self, bssid):
+        with self.lock:
+            self.bssid = None  # away while it reconnects
+        if self.reconnect_s is not None:
+            def back():
+                time.sleep(self.reconnect_s)
+                with self.lock:
+                    self.bssid = bssid
+            threading.Thread(target=back, daemon=True).start()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            dev = self.server
+            if not dev.http_ok:
+                self.reply(503, {'error': 'busy'})
+            elif self.path == '/api/sys/network/wifi/status':
+                with dev.lock:
+                    st = {'connected': bool(dev.ssid), 'ssid': dev.ssid, 'bssid': dev.bssid} if dev.ssid else \
+                        {'connected': False}
+                self.reply(200, st)
+            else:
+                self.reply(404, {'error': 'not_found'})
+
+        def do_POST(self):
+            dev = self.server
+            body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'null')
+            prefix = '/api/sys/network/wifi/networks/'
+            if self.path.startswith(prefix) and self.path.endswith('/bssid'):
+                dev.pins.append((self.path, body))
+                self.reply(200, body)
+                dev.pinned(body)
+            else:
+                self.reply(404, {'error': 'not_found'})
+
+        def reply(self, status, body):
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+
+class FakeLine:
+    """hil.Line's envelopes, answered by a StationFake's state."""
+
+    def __init__(self, dev):
+        self.dev, self.closed = dev, False
+
+    def call(self, fields, timeout=5):
+        dev, path = self.dev, fields.get('path')
+        if fields.get('op') == 'get' and path == '/sys/status/mac':
+            return 'ok', dev.mac
+        if fields.get('op') == 'get' and path == '/sys/network/wifi/status':
+            with dev.lock:
+                return 'ok', ({'connected': True, 'ssid': dev.ssid, 'bssid': dev.bssid or ''} if dev.ssid else
+                              {'connected': False, 'ssid': '', 'bssid': ''})
+        if fields.get('op') == 'set' and path.startswith('/sys/network/wifi/networks/') and path.endswith('/bssid'):
+            dev.pins.append((path, fields['body']))
+            dev.pinned(fields['body'])
+            return 'ok', fields['body']
+        return 'not_found', None
+
+    def close(self):
+        self.closed = True
+
+
+class JoinNode(unittest.TestCase):
+    """hil.join_node(): every board on the boards file's access point."""
+
+    NODE = '44:d1:fa:9d:d7:f3'
+
+    def setUp(self):
+        self.fakes = []
+        self.lines = {}  # port -> FakeLine
+        self.waited = []
+        self.poll, hil.JOIN_POLL_S = hil.JOIN_POLL_S, 0.1
+        self.saved = hil.open_line, hil.wait_up
+        hil.open_line = lambda port: self.lines[port]
+        hil.wait_up = lambda boards, settle: self.waited.append([b['name'] for b in boards])
+
+    def tearDown(self):
+        hil.JOIN_POLL_S = self.poll
+        hil.open_line, hil.wait_up = self.saved
+        for f in self.fakes:
+            f.shutdown()
+            f.server_close()
+
+    def fake(self, **kw):
+        f = StationFake(**kw)
+        self.fakes.append(f)
+        return f
+
+    def with_port(self, f, mac=None):
+        """f's board with a serial port (a FakeLine) and the MAC the boards file expects."""
+        port = f'/dev/fake{len(self.lines)}'
+        self.lines[port] = FakeLine(f)
+        return dict(f.board, port=port, mac=mac or f.mac)
+
+    def join(self, boards, **kw):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            moved = hil.join_node(boards, **kw)
+        return moved, out.getvalue()
+
+    def test_already_there_is_left_alone(self):
+        f = self.fake(bssid=self.NODE)
+        moved, out = self.join([f.board], bssid=self.NODE.upper())  # case doesn't matter
+        self.assertEqual(moved, 0)
+        self.assertEqual(f.pins, [])
+        self.assertIn(f'on {self.NODE}', out)
+
+    def test_elsewhere_is_pinned_and_waited_for(self):
+        here, there = self.fake(bssid=self.NODE), self.fake()
+        moved, out = self.join([here.board, there.board], bssid=self.NODE)
+        self.assertEqual(moved, 1)
+        self.assertEqual(here.pins, [])
+        # The network it is on, by its SSID (quoted), its BSSID only.
+        self.assertEqual(there.pins, [('/api/sys/network/wifi/networks/LE%20SAMPLE/bssid', self.NODE)])
+        self.assertEqual(there.bssid, self.NODE)
+        self.assertIn('pinned to', out)
+
+    def test_one_that_never_gets_there_stops_the_run(self):
+        f = self.fake(reconnect_s=None)
+        t0 = time.time()
+        with self.assertRaises(SystemExit) as e:
+            self.join([f.board], bssid=self.NODE, wait=1)
+        self.assertIn(f.board['name'], str(e.exception.code))
+        self.assertLess(time.time() - t0, 5)  # bounded by `wait`
+
+    def test_no_station_is_not_checked(self):
+        f = self.fake(ssid='')
+        moved, out = self.join([f.board], bssid=self.NODE)
+        self.assertEqual(moved, 0)
+        self.assertEqual(f.pins, [])
+        self.assertIn('not checked', out)
+
+    def test_quiet_says_only_what_it_moved(self):
+        here, there = self.fake(bssid=self.NODE), self.fake()
+        moved, out = self.join([here.board, there.board], bssid=self.NODE, quiet=True)
+        self.assertEqual(moved, 1)
+        self.assertNotIn(here.board['name'], out)
+        self.assertIn(there.board['name'], out)
+
+
+    def test_with_a_port_the_pin_goes_over_serial(self):
+        f = self.fake()
+        b = self.with_port(f)
+        moved, out = self.join([b], bssid=self.NODE)
+        self.assertEqual(moved, 1)
+        # The keyed path as is: an envelope carries it in JSON, not in a URL.
+        self.assertEqual(f.pins, [('/sys/network/wifi/networks/LE SAMPLE/bssid', self.NODE)])
+        self.assertTrue(self.lines[b['port']].closed)
+        self.assertEqual(self.waited, [[b['name']]])  # then back on HTTP, after the port's restart
+        self.assertIn(f"over {b['port']}", out)
+
+    def test_not_answering_over_http_is_reached_over_serial(self):
+        # A freeze: three HTTP tries fail, the line still answers (it was there already).
+        f = self.fake(bssid=self.NODE, http_ok=False)
+        b = self.with_port(f)
+        moved, out = self.join([b], bssid=self.NODE)
+        self.assertEqual(moved, 0)
+        self.assertEqual(f.pins, [])
+        self.assertIn(f'on {self.NODE}', out)
+
+    def test_not_answering_without_a_port_stops_the_run(self):
+        f = self.fake(http_ok=False)
+        with self.assertRaises(SystemExit) as e:
+            self.join([f.board], bssid=self.NODE)
+        self.assertIn('no serial port', str(e.exception.code))
+
+    def test_a_port_with_another_board_on_it_stops_the_run(self):
+        f = self.fake()
+        b = self.with_port(f, mac='aa:bb:cc:00:00:99')
+        with self.assertRaises(SystemExit) as e:
+            self.join([b], bssid=self.NODE)
+        self.assertIn('aa:bb:cc:00:00:01', str(e.exception.code))
+        self.assertEqual(f.pins, [])  # nothing written to the wrong board
 
 
 if __name__ == '__main__':

@@ -38,6 +38,15 @@ to each other, or to a computer) is "linkLocal" on the ethernet board: true,
 or the name of the board at the cable's other end, whose Ethernet is then
 checked with it (test/e2e_ethernet.py --link-local --peer). Its "url" is
 then the station's address: this machine reaches it over Wi-Fi.
+"bssid" names the access point every board's station must be on: on a mesh,
+the node this machine uses. Each request to a board on another node crosses
+the mesh's backhaul, which froze 2-5 s at a time on the bench (2026-11-30:
+three nights of failed reads). Once the boards are up, and again after each
+suite (one may restore settings or reset a board), a board joined elsewhere
+gets its saved network pinned to it (`networks/<ssid>/bssid`, the password
+untouched) over its serial port ("port": no Wi-Fi in the way; opening it may
+restart the board), or over HTTP without one, and is waited for; one that
+doesn't get there stops the run.
 Waits are bounded; every step prints what it saw. Exit status: 0 when every
 suite passed and no board fell below the floor.
 """
@@ -46,12 +55,16 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 from e2e_http import broker_reachable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAILURES = []
+NODE = None  # the boards file's "bssid", checked after each suite too
+JOIN_POLL_S = 3  # how often a moved board is asked where it is
 
 
 def log(msg):
@@ -177,6 +190,173 @@ def wait_up(boards, settle):
     time.sleep(settle)
 
 
+def wifi_status(board, timeout=5, tries=1):
+    """The board's /sys/network/wifi/status over HTTP, None without one;
+    `tries` rides out a backhaul freeze (2-5 s on the bench)."""
+    for _ in range(tries):
+        try:
+            with urllib.request.urlopen(board['url'] + '/api/sys/network/wifi/status', timeout=timeout) as r:
+                st = json.loads(r.read())
+                return st if isinstance(st, dict) else None
+        except Exception:
+            pass
+    return None
+
+
+def post(url, value, timeout=10):
+    """The HTTP status of POST `url` with `value` as JSON (None without one)."""
+    req = urllib.request.Request(url, data=json.dumps(value).encode(), method='POST',
+                                 headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception:
+        return None
+
+
+class Line:
+    """TesserAPI's envelopes on a board's serial port: a JSON line each way,
+    matched by id. It doesn't go through Wi-Fi, so neither a freeze nor the
+    board's own reconnection loses a reply. Opening a CH340 or CP2102 port
+    may restart the board."""
+
+    def __init__(self, port):
+        import serial
+        self.s = serial.Serial()
+        self.s.port = port
+        self.s.baudrate = 115200
+        self.s.timeout = 0.1
+        self.s.dtr = False
+        self.s.rts = False
+        self.s.open()
+        time.sleep(2)  # a restart's boot messages, then a clean line
+        self.s.reset_input_buffer()
+        self.s.write(b'\n')
+        self.buf = b''
+        self.next_id = 1
+
+    def call(self, fields, timeout=5):
+        """(status, body) of one envelope; ('no_reply', None) after `timeout`."""
+        rid = self.next_id
+        self.next_id += 1
+        self.s.write(json.dumps({'id': rid, **fields}).encode() + b'\n')
+        end = time.time() + timeout
+        while time.time() < end:
+            self.buf += self.s.read(max(1, self.s.in_waiting))
+            while b'\n' in self.buf:
+                line, self.buf = self.buf.split(b'\n', 1)
+                text = line.decode('utf-8', 'replace')
+                at = text.find('{"')
+                if at < 0:
+                    continue
+                try:
+                    msg = json.loads(text[at:])
+                except ValueError:
+                    continue
+                if isinstance(msg, dict) and msg.get('id') == rid:
+                    return msg.get('status'), msg.get('body')
+        return 'no_reply', None
+
+    def close(self):
+        self.s.close()
+
+
+open_line = Line  # the host tests put a fake board here
+
+
+def serial_pin(b, bssid, wait):
+    """Over board b's serial port: check its MAC, wait for its station
+    (opening the port may have restarted it), pin its network to `bssid` if
+    it is elsewhere and wait for it there. True when it was moved."""
+    line = open_line(b['port'])
+    try:
+        start = time.time()
+        mac = None
+        while mac is None and time.time() - start < 60:
+            status, body = line.call({'op': 'get', 'path': '/sys/status/mac'}, timeout=3)
+            mac = body if status == 'ok' and isinstance(body, str) else None
+        if mac is None:
+            sys.exit(f"{b['name']}: no answer on {b['port']}")
+        if b.get('mac') and mac.lower() != b['mac'].lower():
+            sys.exit(f"{b['name']}: {b['port']} is {mac}, not {b['mac']}")
+        st = None
+        while time.time() - start < 90:
+            status, st = line.call({'op': 'get', 'path': '/sys/network/wifi/status'})
+            if status == 'ok' and isinstance(st, dict) and st.get('ssid'):
+                break
+            time.sleep(JOIN_POLL_S)
+        if not (isinstance(st, dict) and st.get('ssid')):
+            log(f"  {b['name']}: no joined station: not checked")
+            return False
+        now = (st.get('bssid') or '').lower()
+        if now == bssid:
+            log(f"  {b['name']}: on {bssid}")
+            return False
+        status, body = line.call({'op': 'set', 'path': f"/sys/network/wifi/networks/{st['ssid']}/bssid",
+                                  'body': bssid})
+        if status != 'ok':
+            sys.exit(f"{b['name']}: can't pin {st['ssid']!r} to {bssid} ({status}: {body})")
+        log(f"  {b['name']}: on {now or 'no access point'}, pinned to {bssid} over {b['port']}: it reconnects")
+        moved_at = time.time()
+        while time.time() - moved_at < wait:
+            time.sleep(JOIN_POLL_S)
+            status, st = line.call({'op': 'get', 'path': '/sys/network/wifi/status'})
+            if status == 'ok' and isinstance(st, dict) and (st.get('bssid') or '').lower() == bssid:
+                log(f"  {b['name']}: on {bssid} after {time.time() - moved_at:.0f} s")
+                return True
+        sys.exit(f"{b['name']}: not on {bssid} after {wait} s")
+    finally:
+        line.close()
+
+
+def join_node(boards, bssid, wait=120, quiet=False):
+    """Every board's station on the access point `bssid`. Each is asked over
+    HTTP first (no restart); one elsewhere, or not answering, is pinned over
+    its serial port ("port") and waited for there, then for HTTP again (the
+    port may have restarted it). One without a port is pinned over HTTP. One
+    that isn't there after `wait` s stops the run; one without a joined
+    station (on Ethernet alone) isn't checked. Returns how many were moved."""
+    bssid = bssid.lower()
+    moved, moving, opened = 0, [], []
+    for b in boards:
+        st = wifi_status(b, tries=3)
+        if st and not st.get('ssid'):
+            if not quiet:
+                log(f"  {b['name']}: no joined station: not checked")
+            continue
+        now = ((st or {}).get('bssid') or '').lower()
+        if st and now == bssid:
+            if not quiet:
+                log(f"  {b['name']}: on {bssid}")
+            continue
+        if b.get('port'):
+            moved += serial_pin(b, bssid, wait)
+            opened.append(b)
+            continue
+        if not st:
+            sys.exit(f"{b['name']}: not answering over HTTP, and no serial port to reach it by")
+        code = post(b['url'] + '/api/sys/network/wifi/networks/' + urllib.parse.quote(st['ssid'], safe='') + '/bssid',
+                    bssid)
+        if code != 200:
+            sys.exit(f"{b['name']}: can't pin {st['ssid']!r} to {bssid} (HTTP {code})")
+        log(f"  {b['name']}: on {now or 'no access point'}, pinned to {bssid}: it reconnects")
+        moving.append(b)
+    moved += len(moving)
+    start = time.time()
+    while moving:
+        time.sleep(JOIN_POLL_S)
+        for b in [b for b in moving if ((wifi_status(b) or {}).get('bssid') or '').lower() == bssid]:
+            log(f"  {b['name']}: on {bssid} after {time.time() - start:.0f} s")
+            moving.remove(b)
+        if moving and time.time() - start > wait:
+            sys.exit(f'not on {bssid} after {wait} s: {", ".join(b["name"] for b in moving)}')
+    if opened:
+        wait_up(opened, 0)  # back on HTTP after the port's restart
+    return moved
+
+
 def check_heap(boards, floors, after):
     for b in boards:
         floor = floors(b)
@@ -216,6 +396,8 @@ def suite(name, cmd, boards, floors, work):
     if rc:
         FAILURES.append(f'{name}: exit {rc}')
     check_heap(boards, floors, name)
+    if NODE and join_node(boards, NODE, quiet=True):
+        time.sleep(15)  # the moved boards' routes and peers settle
 
 
 def main():
@@ -259,6 +441,12 @@ def main():
             flash(b, image)
     log('== boards')
     wait_up(boards, cfg.get('settle', 60))
+    global NODE
+    NODE = cfg.get('bssid')
+    if NODE:
+        log(f'== access point {NODE}')
+        if join_node(boards, NODE):
+            time.sleep(15)  # the moved boards' routes and peers settle
     check_heap(boards, floors, 'boot')
 
     def want(n):
