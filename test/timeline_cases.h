@@ -224,4 +224,131 @@ TEST(timeline_a_time_that_is_not_a_time) {
     CHECK_EQ(r3.error(), "line 1: not a time");
 }
 
+// The part's length: its last line's time, known once it is read through;
+// an empty part's is 0.
+TEST(timeline_the_part_length) {
+    fake::Filesystem fs;
+    std::string p = part(fs, "part.tl", "0 /a {}\n120 /b {}\n900 /c {}\n");
+    tesserkit::TimelineReader r;
+    CHECK(r.open(p.c_str()));
+    CHECK_EQ(r.length(), 0u);
+    tesserkit::TimelineReader::Line l;
+    CHECK(r.next(l));
+    CHECK_EQ(r.length(), 0u);  // not read through yet
+    CHECK(r.next(l));
+    CHECK(r.next(l));
+    CHECK(!r.next(l));
+    CHECK_EQ(r.length(), 900u);
+
+    std::string q = part(fs, "empty.tl", "");
+    tesserkit::TimelineReader r2;
+    CHECK(r2.open(q.c_str()));
+    CHECK(!r2.next(l));
+    CHECK_EQ(r2.length(), 0u);
+}
+
+// A seek lands on the first line at or after its time: before the first
+// line, between lines, on a line, and after the last (the end).
+TEST(timeline_seek_to_a_time) {
+    fake::Filesystem fs;
+    std::string p = part(fs, "part.tl", "100 /a {}\n200 /b {}\n300 /c {}\n");
+    tesserkit::TimelineReader r;
+    CHECK(r.open(p.c_str()));
+    tesserkit::TimelineReader::Line l;
+
+    // Before the first line: from it.
+    r.seek(50);
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 100u);
+    CHECK_EQ(l.path, "/a");
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 200u);
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 300u);
+    CHECK(!r.next(l));
+    CHECK_EQ(r.error(), "");
+
+    // Between lines: the next one.
+    r.seek(150);
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 200u);
+    CHECK_EQ(l.path, "/b");
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 300u);
+    CHECK(!r.next(l));
+
+    // On a line: it.
+    r.seek(200);
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 200u);
+    CHECK_EQ(l.path, "/b");
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 300u);
+    CHECK(!r.next(l));
+
+    // After the last line: the end, no error.
+    r.seek(400);
+    CHECK(!r.next(l));
+    CHECK_EQ(r.error(), "");
+}
+
+// A seek to a time that several lines share lands on the first of them.
+TEST(timeline_seek_to_a_shared_time) {
+    fake::Filesystem fs;
+    std::string p = part(fs, "part.tl", "100 /a {}\n100 /b {}\n200 /c {}\n");
+    tesserkit::TimelineReader r;
+    CHECK(r.open(p.c_str()));
+    tesserkit::TimelineReader::Line l;
+    r.seek(100);
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 100u);
+    CHECK_EQ(l.path, "/a");
+    CHECK(r.next(l));
+    CHECK_EQ(l.path, "/b");
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 200u);
+    CHECK(!r.next(l));
+}
+
+// A seek back to an earlier time, after the part was read through.
+TEST(timeline_seek_backwards) {
+    fake::Filesystem fs;
+    std::string p = part(fs, "part.tl", "0 /a {}\n500 /b {}\n900 /c {}\n");
+    tesserkit::TimelineReader r;
+    CHECK(r.open(p.c_str()));
+    tesserkit::TimelineReader::Line l;
+    CHECK(r.next(l));
+    CHECK(r.next(l));
+    CHECK(r.next(l));
+    CHECK(!r.next(l));
+    CHECK_EQ(r.length(), 900u);
+
+    r.seek(100);
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 500u);
+    CHECK_EQ(l.path, "/b");
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 900u);
+    CHECK(!r.next(l));
+
+    r.seek(0);
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 0u);
+    CHECK_EQ(l.path, "/a");
+}
+
+// A fault after a seek still names the file's line.
+TEST(timeline_a_fault_after_a_seek) {
+    fake::Filesystem fs;
+    std::string p = part(fs, "part.tl", "0 /a {}\n100 /b {}\n200 /c not json\n");
+    tesserkit::TimelineReader r;
+    CHECK(r.open(p.c_str()));
+    tesserkit::TimelineReader::Line l;
+    r.seek(50);
+    CHECK(r.next(l));
+    CHECK_EQ(l.ms, 100u);
+    CHECK(!r.next(l));
+    CHECK_EQ(r.error(), "line 3: not JSON");
+}
+
 }  // namespace timeline_cases

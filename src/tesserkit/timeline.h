@@ -41,17 +41,29 @@ public:
     // part. A malformed file stops here: error() names its first fault.
     bool next(Line& out);
 
+    // The part's length (its last line's time), known once it is read
+    // through to the end; 0 until then, or for an empty part.
+    uint32_t length() const { return atEnd_ ? lastMs_ : 0; }
+
+    // Repositions to the first line at or after ms (the end, if none): a
+    // healthy reader scans from the start of the file; a faulted one keeps
+    // its error until close or open.
+    void seek(uint32_t ms);
+
     // What stopped it, or "" while it reads.
     const std::string& error() const { return error_; }
 
 private:
     void fail(const char* what);
+    bool readLine(Line& out);
 
     FILE* file_ = nullptr;
     char buf_[kLineBytes];
-    unsigned lines_ = 0;  // the lines handed out
+    unsigned lines_ = 0;  // the file's lines read on this pass (the errors' numbers)
     uint32_t lastMs_ = 0;  // the last line's time: the part goes back if one is less
     bool haveLast_ = false;
+    bool atEnd_ = false;  // read through to the end: length() is known from then on
+    long lineOffset_ = 0;  // the file offset of the line being read
     std::string error_;
 };
 

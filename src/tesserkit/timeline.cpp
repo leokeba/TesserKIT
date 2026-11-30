@@ -15,6 +15,8 @@ void TimelineReader::close() {
     lines_ = 0;
     lastMs_ = 0;
     haveLast_ = false;
+    atEnd_ = false;
+    lineOffset_ = 0;
     error_.clear();
 }
 
@@ -31,9 +33,46 @@ void TimelineReader::fail(const char* what) {
 
 bool TimelineReader::next(Line& out) {
     if (!error_.empty() || !file_) return false;
+    return readLine(out);
+}
 
+void TimelineReader::seek(uint32_t ms) {
+    if (!file_ || !error_.empty()) return;
+    fseek(file_, 0, SEEK_SET);
+    lines_ = 0;
+    lastMs_ = 0;
+    haveLast_ = false;
+    unsigned before = 0;
+    uint32_t beforeMs = 0;
+    bool beforeHave = false;
+    Line skip;
+    bool found = false;
+    while (true) {
+        before = lines_;
+        beforeMs = lastMs_;
+        beforeHave = haveLast_;
+        if (!readLine(skip)) break;
+        if (skip.ms >= ms) {
+            found = true;
+            break;
+        }
+    }
+    if (found) {
+        // Back to the target's start, as if not yet read.
+        fseek(file_, lineOffset_, SEEK_SET);
+        lines_ = before;
+        lastMs_ = beforeMs;
+        haveLast_ = beforeHave;
+    }
+}
+
+bool TimelineReader::readLine(Line& out) {
+    lineOffset_ = ftell(file_);
     char* got = fgets(buf_, sizeof buf_, file_);
-    if (!got) return false;  // the end of the part
+    if (!got) {
+        atEnd_ = true;
+        return false;  // the end of the part
+    }
 
     size_t n = strlen(got);
     bool newline = n > 0 && got[n - 1] == '\n';
