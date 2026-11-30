@@ -275,6 +275,42 @@ TEST(mqtt_rename_with_its_own_prefix) {
     CHECK_EQ(at(sw, "command_topic"), "\"home/lamp/led/on/set\"");
 }
 
+TEST(mqtt_rename_with_own_prefix_and_default_client_id) {
+    // Its own prefix, but the default client ID (the hostname's): DESIGN §5.8
+    // restarts the session on a rename while "prefix or clientId is empty",
+    // so this one must restart even though its topics keep the old prefix:
+    // the new session's client ID is the new hostname, the will and the "/set"
+    // subscriptions stay under the own prefix, and discovery moves to the new
+    // hostname.
+    struct Renamed : MqttRig {
+        tesserkit::System sys{dev};
+        Renamed() { mqtt.homeAssistant(true).prefix("home/lamp"); }
+    } r;
+    r.online();
+    std::string oldHost = r.dev.hostname();
+    std::string oldConfig = "homeassistant/switch/" + oldHost + "/led_on/config";
+    CHECK(!r.fake.mqtt.retained[oldConfig].payload.empty());
+    CHECK_EQ(r.set("/sys/name", "\"Kitchen\"").status, Status::Ok);
+    r.run(1100);  // the settings settle
+    CHECK_EQ(r.fake.mqtt.sessions, 2);  // restarted: the client ID follows the hostname
+    CHECK_EQ(r.fake.mqtt.retained["home/lamp/status"].payload, "offline");  // the old session's will
+    CHECK_EQ(r.fake.mqtt.config.clientId, "kitchen");
+    CHECK_EQ(r.fake.mqtt.config.willTopic, "home/lamp/status");  // the own prefix stays
+    CHECK_EQ(r.fake.mqtt.config.subscriptions[0], "home/lamp/+/set");
+    r.fake.mqtt.connect();
+    r.settle();
+    CHECK_EQ(r.fake.mqtt.retained["home/lamp/status"].payload, "online");
+    r.fake.mqtt.message("home/lamp/led/on/set", "true");
+    r.settle();
+    CHECK(r.on);
+    CHECK_EQ(r.fake.mqtt.last("home/lamp/led/on/result"), "{\"status\":\"ok\",\"body\":true}");
+    CHECK_EQ(r.fake.mqtt.retained["home/lamp/led/on"].payload, "true");
+    CHECK_EQ(r.fake.mqtt.retained[oldConfig].payload, "");  // emptied: removed from Home Assistant
+    std::string sw = r.fake.mqtt.retained["homeassistant/switch/kitchen/led_on/config"].payload;
+    CHECK_EQ(at(sw, "unique_id"), "\"kitchen_led_on\"");
+    CHECK_EQ(at(sw, "command_topic"), "\"home/lamp/led/on/set\"");
+}
+
 TEST(mqtt_ignores_an_old_session) {
     MqttRig r;
     CHECK(r.dev.begin());
