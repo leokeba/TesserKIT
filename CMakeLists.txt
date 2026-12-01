@@ -225,3 +225,8 @@ if(TESSERKIT_BUILD_TESTS)
         add_test(NAME hil COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/hil_test.py)
     endif()
 endif()
+
+option(TESSERKIT_FUZZ "Build the libFuzzer harnesses (test/fuzz/README.md)" OFF)
+if(TESSERKIT_FUZZ)
+    add_subdirectory(test/fuzz)
+endif()
