@@ -292,6 +292,37 @@ class HilMain(unittest.TestCase):
         self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
         self.assertEqual(self.suites, [])
 
+    def test_missing_port_is_a_boards_file_error(self):
+        # A board without a "port": hil can't read its MAC before flashing,
+        # pin its network over serial, or reset it when it is off the
+        # network, so the boards file is wrong before any build. main() must
+        # print one line naming the board and the missing key and exit 2,
+        # before fetch_siblings or any build.
+        cfg = {
+            'work': self.tmp.name,
+            'builds': {'full': []},
+            'boards': [{'name': 'B', 'role': 'gateway',
+                        'mac': 'aa:bb:cc:dd:ee:ff', 'url': 'http://127.0.0.1:9',
+                        'hostname': 'tesserkit-eeff', 'build': 'full'}],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as e:
+                    hil.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(e.exception.code, 2)  # a boards file error, not a suite failure
+        out = out.getvalue()
+        self.assertIn('B: missing "port"', out)
+        self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
+        self.assertEqual(self.suites, [])
+
 
 class StationFake(http.server.ThreadingHTTPServer):
     """A board's station: /sys/network/wifi/status answers its access point,

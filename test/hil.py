@@ -415,6 +415,8 @@ def validate_boards(cfg):
         name = b.get('name') or f'boards[{i}]'
         if not b.get('mac'):
             problems.append(f'{name}: missing "mac"')
+        if not b.get('port'):
+            problems.append(f'{name}: missing "port"')
     return problems
 
 
