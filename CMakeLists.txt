@@ -223,6 +223,24 @@ if(TESSERKIT_BUILD_TESTS)
         endforeach()
         # hil.py's broker probe and its SKIP lines, against fake brokers: no board.
         add_test(NAME hil COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/hil_test.py)
+        # Every e2e script answers --help without a board and without the
+        # optional modules (paho-mqtt, websocket-client, pyserial, bleak):
+        # usage on stdout, exit 0. Runs under the plain Python3 CMake found,
+        # so no pip package is assumed; an import-time optional import or a
+        # --help that reaches a device fails it.
+        add_test(NAME e2e_scripts_help COMMAND ${Python3_EXECUTABLE} -c "
+import subprocess, sys
+base = '${CMAKE_CURRENT_SOURCE_DIR}/test'
+for name in ('e2e_device', 'e2e_dmx', 'e2e_ethernet', 'e2e_files', 'e2e_github',
+             'e2e_power', 'e2e_secure', 'e2e_services', 'e2e_transfers', 'e2e_udp',
+             'bench', 'hil'):
+    r = subprocess.run([sys.executable, base + '/' + name + '.py', '--help'],
+                       capture_output=True, text=True)
+    if r.returncode != 0 or not r.stdout.strip():
+        print('test/' + name + '.py --help: rc=' + str(r.returncode) +
+              ' stdout=' + repr(r.stdout) + ' stderr=' + repr(r.stderr))
+        sys.exit(1)
+")
     endif()
 endif()
 
