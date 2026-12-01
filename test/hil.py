@@ -400,12 +400,35 @@ def suite(name, cmd, boards, floors, work):
         time.sleep(15)  # the moved boards' routes and peers settle
 
 
+def validate_boards(cfg):
+    """The boards file's mistakes, one line each (empty when sound). Checked
+    before any build: a missing MAC or port would show up after a 10-minute
+    build, or as a KeyError in the middle of a suite."""
+    problems = []
+    boards = cfg.get('boards')
+    if not isinstance(boards, list):
+        return ['"boards" is not a list of boards']
+    for i, b in enumerate(boards):
+        if not isinstance(b, dict):
+            problems.append(f'boards[{i}]: not an object')
+            continue
+        name = b.get('name') or f'boards[{i}]'
+        if not b.get('mac'):
+            problems.append(f'{name}: missing "mac"')
+    return problems
+
+
 def main():
     args = sys.argv[1:]
     if not args:
         sys.exit(__doc__)
     with open(args[0]) as f:
         cfg = json.load(f)
+    problems = validate_boards(cfg)
+    if problems:
+        for problem in problems:
+            log(problem)
+        sys.exit(2)
     only = set(args[args.index('--only') + 1].split(',')) if '--only' in args else None
     work = os.path.expanduser(cfg.get('work', '/tmp/tesserkit-hil'))
     # A profile's floor: the classic one, without Bluetooth, keeps far more
