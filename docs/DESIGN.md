@@ -1088,7 +1088,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
   status/               running; sent, received, retransmits, failed (advanced)
 ```
 
-- **Transport:** TesserAPI's `UdpTransport` (its §10.7) on the local networks the device is on, Ethernet, the station and the access point: the API's envelopes in datagrams, delivered reliably, so remote nodes, forwarding, subscriptions, file transfers and the `*` fan-out work as over NowTP (§5.11).
+- **Transport:** TesserAPI's `UdpTransport` (TesserAPI §10.7) on the local networks the device is on, Ethernet, the station and the access point: the API's envelopes in datagrams, delivered reliably, so remote nodes, forwarding, subscriptions, file transfers and the `*` fan-out work as over NowTP (§5.11).
   It starts once the device has an address (Network's), or 20 s after boot without one, advertises the hostname, and answers queries, so the nodes on the network find each other within a second.
 - **Nodes:** the TesserAPI nodes advertising on the network are mounted under `/peers` beside NowTP's, each with its page.
   A device both transports reach is mounted once, by the first to announce it (TesserAPI's §14.1: NowTP knows it by its MAC, UDP by the station MAC it advertises).
@@ -1102,7 +1102,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
 - **Access:** datagrams prove nothing about their sender.
   A node is at `peerAccess`, or at its token's level if it sends one (an `auth` envelope); while the device is open (no admin account, §5.7) every node is Admin, as every other client is.
   `send` itself is Admin.
-- **Interfaces:** `interfaces` keeps UDP to some of the device's networks (TesserAPI 1cf73f9, its §10.7): nothing is served, advertised, broadcast or reached on the others.
+- **Interfaces:** `interfaces` keeps UDP to some of the device's networks (TesserAPI 1cf73f9, TesserAPI §10.7): nothing is served, advertised, broadcast or reached on the others.
   Ethernet alone keeps a show network's traffic off Wi-Fi entirely.
   With one interface the socket is bound to it, which needs the interface up: the transport starts again when the device's address changes (the interface came up, or got another address).
 - **Runtime:** `enabled`, `port` and `interfaces` apply at once (the transport says goodbye, closes its socket and opens the new one), `peerAccess` too; `mountPeers` at the next restart.
@@ -1585,13 +1585,13 @@ Nothing is TesserKIT-specific in the bundle:
   An application's service under `/sys` without a group comes where TesserUI puts ungrouped entries.
 - **Summaries** (`ui.summary`, the index's second line for each service): Status `state`, Network `connection` ("Ethernet, 192.168.1.30", "Wi-Fi Home, 192.168.1.50", "Access point, 192.168.4.1", "Offline"), Time `now`, Firmware `version`, Files `used`, MQTT `status/connected`, Art-Net, sACN, NowTP, UDP and Bluetooth `enabled`, Log `level`, Battery `soc`.
 - **Node menu:** `/sys/restart` and `/sys/board/identify` have `ui.placement "node"`: TesserUI lists them in a menu reached from every page, not only beside `/sys`'s title.
-- **This node's own:** `ui.perNode` marks what TesserUI's apply to all (§6.6 there) leaves out: the hostname, the access point's name, the static addresses (Ethernet's, and each saved network's), MQTT's client ID and topic prefix (a broker drops a client whose ID another takes).
+- **This node's own:** `ui.perNode` marks what TesserUI's apply to all (TesserUI §6.6) leaves out: the hostname, the access point's name, the static addresses (Ethernet's, and each saved network's), MQTT's client ID and topic prefix (a broker drops a client whose ID another takes).
   `/sys/name` has it through `ui.nodeName`.
   Art-Net's universe and mappings don't: a show's nodes may share them.
 - **Services' pages** are their trees with hints: labels, units, `confirm` on destructive actions, `style danger`, `advanced` on rarely used settings, `form` where several fields must change together (the access point), `visibleWhen` for conditional fields (static IP) and for status rows that mean nothing at the moment (Wi-Fi's network, address, signal and channel while the station isn't joined; Ethernet's address and speed without a lease or link; the access point's address and clients while it's down), `chart` on heap and RSSI.
   Where a `state` says it in words, its flags (Ethernet's `link` and `connected`, Wi-Fi's `connected`) are `advanced`.
   Numbers that aren't amounts (GPIOs, DMX universes, the access point's channel) are number entries, not sliders; epoch times (a file's `modified`, a stored backup's `saved`) have `ui.format "datetime"`.
-- **The application's pages** are its tree, plus TesserUI views (§8 there) for dashboards and custom elements (§9.8 there) for what generic widgets can't draw.
+- **The application's pages** are its tree, plus TesserUI views (TesserUI §8) for dashboards and custom elements (TesserUI §9.8) for what generic widgets can't draw.
 - **Notifications:** what happens in the background, after any reply, is an event with `ui.toast` (TesserUI §7.8) and `ui.hidden`: a toast, not an events log on the service's page.
   Network's `joined`, Firmware's `updateFailed` and `newRelease`, `timerFailed`, Mqtt's `lost`, ArtNet's `refused`, the Sequencer's `failed`, Battery's `lowBattery`, Board's `pressed`, and Peers' `lost` and `reached`.
   TesserUI shows them on any page, as "<parent's label> › <label>: <payload>" ("Wi-Fi › Joined: 192.168.1.50 on Workshop"), so their labels don't repeat their parent's.
@@ -1985,7 +1985,7 @@ Done as of 2026-10-11, or on the date given, except what is marked *(later)*.
 
 Done 2026-10-12, for Files (TesserAPI 0a44fdf): file nodes in list elements transfer (`/sys/files/entries/<name>/content`), and an upload carries the client's file name (`?filename=`, `FileRequest::filename`).
 
-Done 2026-10-12, for the Sequencer (§5.13), in TesserAPI 9c07af2 (its §6.5): a `*` path segment in set, matching every child of an object or element of a list or array, the set applied to each match (remote nodes forwarded in parallel, offline ones failing at once, matches without the rest of the path skipped), and a reply with each match's result, or `"<n> of <total> failed: <name>: <message>"` and each failure.
+Done 2026-10-12, for the Sequencer (§5.13), in TesserAPI 9c07af2 (TesserAPI §6.5): a `*` path segment in set, matching every child of an object or element of a list or array, the set applied to each match (remote nodes forwarded in parallel, offline ones failing at once, matches without the rest of the path skipped), and a reply with each match's result, or `"<n> of <total> failed: <name>: <message>"` and each failure.
 
 Done as of 2026-10-11 too, for Bluetooth and NowTp: an `auth` envelope presenting a token on a line, an unauthenticated line or untrusted NowTP peer taking the level of the empty token, `BleTransport` controlled at runtime (`start()`, `stop()`, `setName()`, `peerAddress()`), read-only lists.
 
