@@ -225,6 +225,11 @@ Check Files::storeBeforeUpdate(tesser::Storage& settings, uint32_t version) {
         if (!c->backedUp()) continue;
         std::string data;
         if (!settings.load(c->name(), data) || data == "null") continue;
+        // A record that carries its own version was rewritten by a migration
+        // cut short at an earlier boot (TesserAPI stamps them until the
+        // storage's version is written): these aren't the records as they
+        // were, and that boot kept those already.
+        if (data.compare(0, 12, "{\"@version\":") == 0) return Check::ok();
         w.key(c->name());
         w.raw(data);
         any = true;

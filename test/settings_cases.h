@@ -627,4 +627,28 @@ TEST(settings_kept_before_an_update) {
     CHECK(!fresh.onDisk("backups/before-update.json"));
 }
 
+// A migration cut short at the update's first boot (the partition refused
+// a record) is finished at a later one, the stored version still the old
+// one. The records it rewrote carry the new version: they aren't the
+// records as they were, so the backup the first boot kept stays.
+TEST(settings_kept_before_an_update_not_twice) {
+    SettingsRig r;
+    r.fake.nvs.records = {
+        {"@version", "2"},
+        {"sys", "{\"@version\":" + std::to_string(tesserkit::Device::kSettingsVersion) +
+                    ",\"@value\":{\"time\":{\"tz\":\"EST5EDT\"}}}"},
+        {"app", "{\"level\":4}"},
+    };
+    const std::string first = "{\"@version\":2,\"sys\":{\"time\":{\"tz\":\"EST5EDT\"}},\"app\":{\"level\":4}}";
+    mkdir(r.path("backups").c_str(), 0755);
+    if (FILE* f = fopen(r.path("backups/before-update.json").c_str(), "wb")) {
+        fwrite(first.data(), 1, first.size(), f);
+        fclose(f);
+    }
+    CHECK(r.dev.begin());
+    CHECK_EQ(r.file("backups/before-update.json"), first);
+    CHECK_EQ(r.value("/sys/time/tz"), "\"EST5EDT\"");  // read through its stamp
+    CHECK_EQ(r.value("/app/level"), "4");
+}
+
 }  // namespace settings_cases

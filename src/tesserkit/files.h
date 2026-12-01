@@ -150,7 +150,9 @@ public:
     // `version`, the settings version they were stored under: at boot,
     // before TesserAPI migrates and rewrites them. Each record as stored,
     // what backups leave out (the token key) included, which a restore
-    // skips. Nothing stored: nothing to keep.
+    // skips. Nothing stored: nothing to keep. A migration cut short at an
+    // earlier boot (a record stamped with its version): the backup that
+    // boot kept stays.
     virtual tesser::Check storeBeforeUpdate(tesser::Storage& settings, uint32_t version);
 
 protected:

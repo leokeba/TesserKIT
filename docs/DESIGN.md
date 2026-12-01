@@ -1524,6 +1524,7 @@ Versions tell those values apart from a user's choice:
   Leaving them out would take ArduinoJson's parser in that file: 1.8 KB of flash, measured on the full example (2026-10-27).
   The older firmware restores it as it was; the newer one migrates it like any older backup.
   A short heap skips it with a warning rather than aborting the boot.
+  A migration cut short (a full partition refused a record) is finished at a later boot, the stored version still the old one: the records it rewrote carry their new version until the storage's is written (TesserAPI's stamps, its DESIGN §12), so they aren't the records as they were, and `before-update` keeps the copy the first boot made.
   Holding the rewrite itself until the image is confirmed would need TesserAPI to load without saving: not done.
 - **A newer version** (a rollback, or an older firmware installed): TesserAPI calls the migration for any stored version that differs, newer included.
   TesserKIT's services' `migrate()` runs only for an older TesserKIT version, so after a downgrade nothing of `/sys` is migrated: the records load leniently (a key the older tree lacks is skipped with a warning), and are rewritten under the running version, which the newer firmware migrates again when it comes back.
