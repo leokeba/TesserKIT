@@ -400,6 +400,58 @@ ONLINE = (200, 'application/json', b'"online"')
 HTML_PAGE = (200, 'text/html', b'<html>Internal error</html>')
 
 
+class GarblingServer(http.server.ThreadingHTTPServer):
+    """Answers its `routes` for the first `warm` requests, then `garbled` on
+    every later one: a device whose HTTP server starts failing mid-run, so a
+    read that was healthy comes back as HTML on the next ask (DyingServer dies
+    after one reply; this one garbles)."""
+
+    daemon_threads = True
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *args):
+            pass
+
+        def answer(self):
+            n = int(self.headers.get('Content-Length') or 0)
+            if n:
+                self.rfile.read(n)
+            path = self.path[len('/api'):] if self.path.startswith('/api') else self.path
+            dev = self.server
+            with dev.lock:
+                dev.count += 1
+                route = dev.routes.get(path, (200, 'application/json', b'null')) if dev.count <= dev.warm \
+                    else dev.garbled
+            status, ctype, body = route
+            self.send_response(status)
+            if ctype:
+                self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
+
+    def __init__(self, routes=None, warm=1, garbled=HTML_PAGE):
+        super().__init__(('127.0.0.1', 0), self.Handler)
+        self.routes = dict(routes or {})
+        self.warm = warm
+        self.garbled = garbled
+        self.count = 0
+        self.lock = threading.Lock()
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    @property
+    def url(self):
+        return f'http://127.0.0.1:{self.server_address[1]}'
+
+    def stop(self):
+        self.shutdown()
+        self.server_close()
+
+
 class MqttFake(http.server.ThreadingHTTPServer):
     """A device's /sys/mqtt with mutable settings, for mqtt_begin/mqtt_end:
     GET answers the current settings (or fails when `read_ok` is false),

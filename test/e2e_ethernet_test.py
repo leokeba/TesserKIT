@@ -8,7 +8,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from e2e_fakes import HTML_PAGE, ONLINE, Server, dead_url  # noqa: E402
+from e2e_fakes import GarblingServer, HTML_PAGE, ONLINE, Server, dead_url  # noqa: E402
 
 
 class Scripts(unittest.TestCase):
@@ -53,6 +53,39 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn(' passed, 0 failed', out)
         self.assertEqual(rc, 0, out)
+
+    def test_ethernet_link_local_garbled(self):
+        # The device's HTTP server starts failing mid-run: HTML on the wifi
+        # status and (after its first two reads) on everything the peer
+        # answers. The garbled reads must fail their checks, not crash the
+        # script: it still runs to its summary.
+        eth = json.dumps({'link': True, 'connected': True, 'ip': '169.254.7.9', 'state': 'link-local',
+                          'speed': 100, 'mac': '04:b2:47:84:92:6b'}).encode()
+        primary = Server({'/sys/network/ethernet/status': (200, 'application/json', eth),
+                          '/sys/network/wifi/status': HTML_PAGE,
+                          '/led': HTML_PAGE,
+                          '/sys/auth/open': (200, 'application/json', b'true'),
+                          '/sys/status/state': ONLINE,
+                          '/sys/status/heap': (200, 'application/json', b'60000'),
+                          '/sys/status/minHeap': (200, 'application/json', b'50000'),
+                          '/sys/network/host': (200, 'application/json', b'"tesserkit-9268"'),
+                          '/sys/network/mdns': (200, 'application/json', b'false'),
+                          '/sys/status/uptime': (200, 'application/json', b'1'),
+                          '/sys/time': (200, 'application/json', b'{"synced": true, "source": "sntp"}')})
+        # warm=2: the peer answers its auth and ethernet status once, then
+        # garbles, so the cable checks read it after it started failing.
+        peer = GarblingServer({'/sys/auth/open': (200, 'application/json', b'true'),
+                               '/sys/network/ethernet/status': (200, 'application/json', eth),
+                               '/sys/network/host': (200, 'application/json', b'"tesserkit-9268"')}, warm=2)
+        try:
+            rc, out = self.run_script('e2e_ethernet.py', '--link-local', primary.url, '--peer', peer.url)
+        finally:
+            primary.stop()
+            peer.stop()
+        self.assertNotIn('Traceback', out)
+        self.assertIn('FAIL station_beside', out)  # the HTML wifi status
+        self.assertRegex(out, r'\d+ passed, [1-9]\d* failed')  # the summary, with failures
+        self.assertNotEqual(rc, 0, out)
 
     def test_ethernet_html_replies(self):
         s = Server({}, HTML_PAGE)

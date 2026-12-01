@@ -97,8 +97,8 @@ def cable_writes(a, b):
     """a writes b's LED brightness at b's 169.254 address over UDP; b's own
     value (read over Wi-Fi) shows the write arrived. Left as it was."""
     a_name, b_name = a.value('/sys/network/host'), b.value('/sys/network/host')
-    b_ip = (b.value('/sys/network/ethernet/status') or {}).get('ip')
-    before = (b.value('/led') or {}).get('brightness')
+    b_ip = e2e.field(b.value('/sys/network/ethernet/status'), 'ip')
+    before = e2e.field(b.value('/led'), 'brightness')
     if not check(f'peer_led_{b_name}', isinstance(before, int), b.value('/led')):
         return
     want = 77 if before != 77 else 78
@@ -111,15 +111,16 @@ def cable_writes(a, b):
     took = (time.time() - t) * 1000
     check(f'cable_write_{a_name}_to_{b_name}', status == 200 and body == want, (b_ip, status, body))
     print(f'  {a_name} -> {b_name} at {b_ip}: {took:.0f} ms')
-    got = (b.value('/led') or {}).get('brightness')
+    got = e2e.field(b.value('/led'), 'brightness')
     check(f'cable_write_applied_{b_name}', got == want, got)
     b.set('/led/brightness', before)
-    got = (b.value('/led') or {}).get('brightness')
+    got = e2e.field(b.value('/led'), 'brightness')
     check(f'peer_led_restored_{b_name}', got == before, (before, got))
     # The node under /peers by the cable (TesserAPI's route names: the
     # interface whose subnet holds the node's address).
     def route():
-        for n in a.value('/sys/peers/status') or []:
+        peers = a.value('/sys/peers/status')
+        for n in peers if isinstance(peers, list) else []:
             if n.get('name') == b_name and 'udp/ethernet' in (n.get('routes') or ''):
                 return n
         return None
@@ -142,7 +143,7 @@ def run_link_local(d, args):
     check('speed', st.get('speed') in (10, 100), st)
     check('mac', len(st.get('mac', '')) == 17, st)
     wifi = d.value('/sys/network/wifi/status')
-    check('station_beside', wifi is not None and wifi.get('connected') is True and wifi.get('ip') == st_ip, wifi)
+    check('station_beside', e2e.field(wifi, 'connected') is True and e2e.field(wifi, 'ip') == st_ip, wifi)
     check('online', d.value('/sys/status/state') == 'online')
     heap = d.value('/sys/status/heap')
     print(f'  free heap: {heap} B, lowest: {d.value("/sys/status/minHeap")} B')
@@ -158,13 +159,14 @@ def run_link_local(d, args):
             status, body = peer.request('POST', '/sys/auth/login', {'name': args.user, 'password': args.password})
             if not check('peer_login', status == 200, body):
                 return
-            peer.token = body['token']
+            peer.token = e2e.field(body, 'token')
         pst = wait_for('the peer\'s link-local address', lambda: (lambda s: s if eth_status_ok(s) else None)(
             peer.value('/sys/network/ethernet/status')), timeout=30)
         check('peer_link_local_address', pst, peer.value('/sys/network/ethernet/status'))
         if pst:
             cabled = True
-            check('distinct_addresses', pst['ip'] != st.get('ip'), (st.get('ip'), pst['ip']))
+            p_ip = e2e.field(pst, 'ip')
+            check('distinct_addresses', p_ip != st.get('ip'), (st.get('ip'), p_ip))
             cable_writes(d, peer)
             cable_writes(peer, d)
     else:
@@ -190,7 +192,7 @@ def run_link_local(d, args):
     print(f'  reachable {since:.1f} s after the restart request; uptime {uptime} s')
     check('restarted', isinstance(uptime, int) and uptime <= since, (uptime, since))
     wifi = d.value('/sys/network/wifi/status')
-    check('station_beside_after_boot', wifi is not None and wifi.get('connected') is True, wifi)
+    check('station_beside_after_boot', e2e.field(wifi, 'connected') is True, wifi)
     tm = wait_for('the clock from SNTP', lambda: (lambda t: t if t and t.get('synced') and t.get('source') == 'sntp'
                                                    else None)(d.value('/sys/time')), timeout=60, step=2)
     check('internet_beside_cable', tm, d.value('/sys/time'))
@@ -220,7 +222,7 @@ def main():
         status, body = d.request('POST', '/sys/auth/login', {'name': args.user, 'password': args.password})
         if not check('login', status == 200, body):
             return 1
-        d.token = body['token']
+        d.token = e2e.field(body, 'token')
 
     if args.link_local:
         run_link_local(d, args)
