@@ -417,6 +417,37 @@ class HilMain(unittest.TestCase):
         self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
         self.assertEqual(self.suites, [])
 
+    def test_linklocal_naming_no_board_is_an_error(self):
+        # A "linkLocal" naming a board that is not in the boards file: the
+        # ethernet suite would look it up by name and die with a
+        # StopIteration mid-run, so it is a boards file error before any
+        # build. It must exit 2 like the other kinds, not a string exit.
+        cfg = {
+            'work': self.tmp.name,
+            'builds': {'full': []},
+            'boards': [{'name': 'B', 'role': 'ethernet', 'mac': 'aa:bb:cc:dd:ee:ff',
+                        'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                        'hostname': 'tesserkit-eeff', 'build': 'full',
+                        'linkLocal': 'R1'}],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as e:
+                    hil.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(e.exception.code, 2)  # a boards file error, not a string exit
+        out = out.getvalue()
+        self.assertIn("B: linkLocal names 'R1', not another board of the boards file", out)
+        self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
+        self.assertEqual(self.suites, [])
+
 
 class StationFake(http.server.ThreadingHTTPServer):
     """A board's station: /sys/network/wifi/status answers its access point,

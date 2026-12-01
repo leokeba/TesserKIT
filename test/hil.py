@@ -433,6 +433,10 @@ def validate_boards(cfg):
         build = b.get('build')
         if build is not None and builds and build not in builds:
             problems.append(f'{name}: build {build!r} names no profile in the boards file\'s "builds"')
+        ll = b.get('linkLocal')
+        if isinstance(ll, str) and not any(o.get('name') == ll and o is not b for o in boards
+                                           if isinstance(o, dict)):
+            problems.append(f'{name}: linkLocal names {ll!r}, not another board of the boards file')
     return problems
 
 
@@ -458,10 +462,6 @@ def main():
     # A board may hold several roles ("role": ["gateway", "ethernet"]) when
     # fewer boards are plugged in.
     by_role = {r: b for b in boards for r in ([b['role']] if isinstance(b['role'], str) else b['role'])}
-    for b in boards:
-        ll = b.get('linkLocal')
-        if isinstance(ll, str) and not any(o['name'] == ll and o is not b for o in boards):
-            sys.exit(f"{b['name']}: linkLocal names {ll!r}, not another board of the boards file")
 
     log('== siblings (deps.lock)')
     siblings = fetch_siblings(work)
