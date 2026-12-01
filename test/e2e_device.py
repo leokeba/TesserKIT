@@ -391,6 +391,9 @@ def test_crash_rollback(d, image):
 
 def main():
     args = sys.argv[1:]
+    if '--help' in args:
+        print(__doc__)
+        return 0
     image = crash = None
     if '--image' in args:
         image = args[args.index('--image') + 1]
