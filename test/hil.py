@@ -447,6 +447,9 @@ def main():
     args = sys.argv[1:]
     if not args:
         sys.exit(__doc__)
+    if '--help' in args:
+        print(__doc__)
+        return 0
     with open(args[0]) as f:
         cfg = json.load(f)
     problems = validate_boards(cfg)
