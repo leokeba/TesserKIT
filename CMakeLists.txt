@@ -223,6 +223,9 @@ if(TESSERKIT_BUILD_TESTS)
         endforeach()
         # hil.py's broker probe and its SKIP lines, against fake brokers: no board.
         add_test(NAME hil COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/hil_test.py)
+        # DESIGN.md's section references (§5.2, DESIGN §11, DESIGN 5.9), so a
+        # renumbered section doesn't leave a reference pointing at nothing.
+        add_test(NAME spec_refs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/spec_refs.py)
         # Every e2e script answers --help without a board and without the
         # optional modules (paho-mqtt, websocket-client, pyserial, bleak):
         # usage on stdout, exit 0. Runs under the plain Python3 CMake found,
