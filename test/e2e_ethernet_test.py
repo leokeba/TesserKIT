@@ -87,6 +87,32 @@ class Scripts(unittest.TestCase):
         self.assertRegex(out, r'\d+ passed, [1-9]\d* failed')  # the summary, with failures
         self.assertNotEqual(rc, 0, out)
 
+    def test_ethernet_link_local_ported_url(self):
+        # A URL with an explicit port: d.host keeps the address without it, so
+        # station_beside compares the wifi's ip against the bare host. The
+        # state is garbled on purpose: that check fails and the run still
+        # reaches its summary.
+        eth = json.dumps({'link': True, 'connected': True, 'ip': '169.254.7.9', 'state': 'link-local',
+                          'speed': 100, 'mac': '04:b2:47:84:92:6b'}).encode()
+        s = Server({'/sys/network/ethernet/status': (200, 'application/json', eth),
+                    '/sys/network/wifi/status': (200, 'application/json', b'{"connected": true, "ip": "127.0.0.1"}'),
+                    '/sys/auth/open': (200, 'application/json', b'true'),
+                    '/sys/status/state': HTML_PAGE,
+                    '/sys/status/heap': (200, 'application/json', b'60000'),
+                    '/sys/status/minHeap': (200, 'application/json', b'50000'),
+                    '/sys/network/host': (200, 'application/json', b'"tesserkit-9268"'),
+                    '/sys/network/mdns': (200, 'application/json', b'false'),
+                    '/sys/status/uptime': (200, 'application/json', b'1'),
+                    '/sys/time': (200, 'application/json', b'{"synced": true, "source": "sntp"}')})
+        try:
+            rc, out = self.run_script('e2e_ethernet.py', '--link-local', s.url)
+        finally:
+            s.stop()
+        self.assertIn('PASS station_beside', out)  # the ip against the host, no port
+        self.assertIn('FAIL online', out)  # the garbled state
+        self.assertRegex(out, r'\d+ passed, [1-9]\d* failed')
+        self.assertNotEqual(rc, 0, out)
+
     def test_ethernet_html_replies(self):
         s = Server({}, HTML_PAGE)
         try:

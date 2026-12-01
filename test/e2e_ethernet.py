@@ -130,7 +130,7 @@ def cable_writes(a, b):
 
 def run_link_local(d, args):
     """The cable without a DHCP server: see the module's docstring."""
-    st_ip = d.base.split('://', 1)[-1].split('/')[0].split(':')[0]
+    st_ip = d.host
     st = wait_for('a link-local address', lambda: (lambda s: s if eth_status_ok(s) else None)(
         d.value('/sys/network/ethernet/status')), timeout=30)
     st = st or d.value('/sys/network/ethernet/status')
@@ -216,7 +216,7 @@ def main():
     if args.peer and not args.link_local:
         ap.error('--peer goes with --link-local')
     d = (OverWifi if args.link_local else Device)(args.url)
-    eth_ip = args.url.split('://', 1)[-1].split('/')[0].split(':')[0]
+    eth_ip = d.host
 
     if d.value('/sys/auth/open') is False:
         status, body = d.request('POST', '/sys/auth/login', {'name': args.user, 'password': args.password})
