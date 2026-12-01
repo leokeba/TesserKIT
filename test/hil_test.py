@@ -448,6 +448,44 @@ class HilMain(unittest.TestCase):
         self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
         self.assertEqual(self.suites, [])
 
+    def test_several_problems_get_one_line_each(self):
+        # One file with several mistakes must report every one, not stop at
+        # the first: each problem gets its own line and main() still exits
+        # 2, so the file can be fixed in one pass.
+        cfg = {
+            'work': self.tmp.name,
+            'builds': {'full': []},
+            'boards': [
+                {'name': 'A', 'role': 'gateway',
+                 'url': 'http://127.0.0.1:9', 'hostname': 'tesserkit-eeff', 'build': 'full'},
+                {'name': 'B', 'role': 'gatewy', 'mac': 'aa:bb:cc:dd:ee:00',
+                 'port': '/dev/null2', 'url': 'http://127.0.0.1:10',
+                 'hostname': 'tesserkit-ee00', 'build': 'full'},
+            ],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as e:
+                    hil.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(e.exception.code, 2)  # a boards file error, not a suite failure
+        out = out.getvalue()
+        for line in ('A: missing "mac"', 'A: missing "port"',
+                     "B: role 'gatewy' is not one of gateway, peer, ethernet, power"):
+            self.assertIn(line, out)
+        # Exactly the three problems and nothing else: no build was started.
+        self.assertEqual([l for l in out.splitlines() if l],
+                         ['A: missing "mac"', 'A: missing "port"',
+                          "B: role 'gatewy' is not one of gateway, peer, ethernet, power"])
+        self.assertEqual(self.suites, [])
+
 
 class StationFake(http.server.ThreadingHTTPServer):
     """A board's station: /sys/network/wifi/status answers its access point,
