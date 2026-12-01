@@ -1,4 +1,6 @@
 build/
+build-fuzz/
+build-gcc14/
 .pio/
 .vscode/
 .cache/
