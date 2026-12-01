@@ -486,6 +486,26 @@ class HilMain(unittest.TestCase):
                           "B: role 'gatewy' is not one of gateway, peer, ethernet, power"])
         self.assertEqual(self.suites, [])
 
+    def test_example_file_passes_validation(self):
+        # The example boards file is the documented contract for the keys:
+        # it must pass validation cleanly and main() must proceed to the
+        # run (rc 0 with every board step stubbed out).
+        path = os.path.join(HERE, 'hil_boards.example.json')
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                rc = hil.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(rc, 0, out)  # no boards file error, no suite failure
+        out = out.getvalue()
+        for fragment in ('missing', 'duplicate board name', 'is not one of',
+                         'names no profile', 'linkLocal names'):
+            self.assertNotIn(fragment, out)
+        self.assertGreaterEqual(len(self.suites), 5)  # it reached the run (device, files, ...)
+
 
 class StationFake(http.server.ThreadingHTTPServer):
     """A board's station: /sys/network/wifi/status answers its access point,
