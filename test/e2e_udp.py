@@ -58,6 +58,9 @@ def read_led(dev, timeout=0.25):
 
 
 def main():
+    if '--help' in sys.argv[1:]:
+        print(__doc__)
+        sys.exit(0)
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     devs = [Device(u) for u in sys.argv[1:]]
