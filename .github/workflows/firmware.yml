@@ -160,7 +160,7 @@ jobs:
               # trailer in any commit since the last tag raises it (the
               # largest wins), so one in a push whose CI failed still counts.
               bump=patch
-              for kind in $(git log "v$last..HEAD" --format='%(trailers:key=Release,valueonly)' | tr 'A-Z' 'a-z'); do
+              for kind in $(git log "v$last..HEAD" --format='%(trailers:key=Release,valueonly)' | tr '[:upper:]' '[:lower:]'); do
                 case "$kind" in
                   major) bump=major ;;
                   minor) [ "$bump" = major ] || bump=minor ;;
