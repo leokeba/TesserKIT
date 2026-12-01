@@ -457,6 +457,9 @@ def load_boards(path):
 
 
 def main():
+    if '--help' in sys.argv[1:]:
+        print(__doc__)
+        return
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     boards = load_boards(sys.argv[1])
