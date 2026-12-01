@@ -65,6 +65,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAILURES = []
 NODE = None  # the boards file's "bssid", checked after each suite too
 JOIN_POLL_S = 3  # how often a moved board is asked where it is
+ROLES = ('gateway', 'peer', 'ethernet', 'power')  # main()'s by_role picks these
 
 
 def log(msg):
@@ -417,6 +418,11 @@ def validate_boards(cfg):
             problems.append(f'{name}: missing "mac"')
         if not b.get('port'):
             problems.append(f'{name}: missing "port"')
+        role = b.get('role')
+        roles = [role] if isinstance(role, str) else (role if isinstance(role, list) else [])
+        for r in roles:
+            if r not in ROLES:
+                problems.append(f'{name}: role {r!r} is not one of ' + ', '.join(ROLES))
     return problems
 
 

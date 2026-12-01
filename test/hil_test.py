@@ -323,6 +323,36 @@ class HilMain(unittest.TestCase):
         self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
         self.assertEqual(self.suites, [])
 
+    def test_wrong_role_is_a_boards_file_error(self):
+        # A role spelled wrong is silently ignored by main()'s by_role: the
+        # gateway/peer/ethernet/power pick finds nothing and suites are
+        # skipped or die later, so the misspelling is a boards file error.
+        # The list form (one board, several roles) must be checked too.
+        cfg = {
+            'work': self.tmp.name,
+            'builds': {'full': []},
+            'boards': [{'name': 'B', 'role': ['gateway', 'gatewy'], 'mac': 'aa:bb:cc:dd:ee:ff',
+                        'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                        'hostname': 'tesserkit-eeff', 'build': 'full'}],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as e:
+                    hil.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(e.exception.code, 2)  # a boards file error, not a suite failure
+        out = out.getvalue()
+        self.assertIn("B: role 'gatewy' is not one of gateway, peer, ethernet, power", out)
+        self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
+        self.assertEqual(self.suites, [])
+
 
 class StationFake(http.server.ThreadingHTTPServer):
     """A board's station: /sys/network/wifi/status answers its access point,
