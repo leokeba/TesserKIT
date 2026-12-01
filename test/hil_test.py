@@ -388,6 +388,35 @@ class HilMain(unittest.TestCase):
         self.assertNotIn('missing', out)  # nothing else in this file is wrong
         self.assertEqual(self.suites, [])
 
+    def test_build_not_in_builds_is_a_boards_file_error(self):
+        # A "build" naming no profile of the boards file's "builds": hil
+        # would build it with empty args (the wrong image) and flash that,
+        # so the misspelling is a boards file error before any build.
+        cfg = {
+            'work': self.tmp.name,
+            'builds': {'full': [], 'classic': ['-DPROFILE=classic']},
+            'boards': [{'name': 'B', 'role': 'gateway', 'mac': 'aa:bb:cc:dd:ee:ff',
+                        'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                        'hostname': 'tesserkit-eeff', 'build': 'clas'}],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as e:
+                    hil.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(e.exception.code, 2)  # a boards file error, not a suite failure
+        out = out.getvalue()
+        self.assertIn('B: build \'clas\' names no profile in the boards file\'s "builds"', out)
+        self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
+        self.assertEqual(self.suites, [])
+
 
 class StationFake(http.server.ThreadingHTTPServer):
     """A board's station: /sys/network/wifi/status answers its access point,

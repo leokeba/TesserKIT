@@ -409,6 +409,7 @@ def validate_boards(cfg):
     boards = cfg.get('boards')
     if not isinstance(boards, list):
         return ['"boards" is not a list of boards']
+    builds = cfg.get('builds', {})
     seen = set()
     for i, b in enumerate(boards):
         if not isinstance(b, dict):
@@ -429,6 +430,9 @@ def validate_boards(cfg):
         for r in roles:
             if r not in ROLES:
                 problems.append(f'{name}: role {r!r} is not one of ' + ', '.join(ROLES))
+        build = b.get('build')
+        if build is not None and builds and build not in builds:
+            problems.append(f'{name}: build {build!r} names no profile in the boards file\'s "builds"')
     return problems
 
 
