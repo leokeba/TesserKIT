@@ -47,8 +47,11 @@ gets its saved network pinned to it (`networks/<ssid>/bssid`, the password
 untouched) over its serial port ("port": no Wi-Fi in the way; opening it may
 restart the board), or over HTTP without one, and is waited for; one that
 doesn't get there stops the run.
-Waits are bounded; every step prints what it saw. Exit status: 0 when every
-suite passed and no board fell below the floor.
+Waits are bounded; every step prints what it saw. A boards file that fails
+validation (a missing mac or port, a role main() does not know, two boards
+with one name, a build naming no profile of its "builds", a linkLocal
+naming no board) exits 2 with one line per problem, before any build.
+Exit status: 0 when every suite passed and no board fell below the floor.
 """
 import json
 import os
