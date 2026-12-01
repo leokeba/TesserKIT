@@ -98,6 +98,9 @@ def token(status, text):
 
 
 def main():
+    if '--help' in sys.argv[1:]:
+        print(__doc__)
+        return 0
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     d = Device(sys.argv[1])
