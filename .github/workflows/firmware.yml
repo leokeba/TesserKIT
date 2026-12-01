@@ -159,7 +159,9 @@ jobs:
               # Patch by default; a "Release: minor" or "Release: major"
               # trailer in any commit since the last tag raises it (the
               # largest wins), so one in a push whose CI failed still counts.
-              bump=patch
+              # The quotes are inert; they stop 0.11's SC2209 false positive on
+              # an unquoted value that is a command name (bump=patch).
+              bump="patch"
               for kind in $(git log "v$last..HEAD" --format='%(trailers:key=Release,valueonly)' | tr '[:upper:]' '[:lower:]'); do
                 case "$kind" in
                   major) bump=major ;;
