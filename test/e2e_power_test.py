@@ -9,7 +9,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from e2e_fakes import DyingServer, JSON, MqttFake, Server, dead_port, dead_url  # noqa: E402
+from e2e_fakes import DyingServer, HTML_PAGE, JSON, MqttFake, Server, dead_port, dead_url  # noqa: E402
 import e2e_http  # noqa: E402
 import e2e_power  # noqa: E402
 
@@ -110,6 +110,23 @@ class Scripts(unittest.TestCase):
         self.assertIn('FAIL log_level', out)
         self.assertIn('FAIL sleep_reset_reason', out)  # it went on past test_log
         self.assertIn('DONE pass=', out)
+
+    def test_power_log_html(self):
+        # The log part alone, against a device that answers HTML on every
+        # route it reads (/sys/status, /sys/log, /sys/log/recent, the ?sub
+        # stream, /sys/mqtt, /sys/log/dropped): decode() hands each check a
+        # string body, and each check that used one must fail -- not pass,
+        # not crash. log_event_shape indexes the first streamed line after a
+        # truthiness test on the list of lines.
+        s = Server({}, HTML_PAGE)
+        try:
+            rc, out = self.run_script('e2e_power.py', s.url, '--only', 'log')
+        finally:
+            s.stop()
+        self.assert_clean_failure(rc, out)
+        self.assertIn('FAIL log_event_shape', out)  # it failed on the HTML, not passed or crashed
+        self.assertNotIn('PASS log_event_shape', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
 
     def test_power_close(self):
         s = Server(default='close')

@@ -139,8 +139,9 @@ def test_log(dev):
                        ours=('mqtt://nowhere.invalid:1883', 'mqtt://nowhere.invalid'), name='log')
     got = wait_for(lambda: [e for e in s.take() if isinstance(e, str)] or None, timeout=20)
     check('log_lines_as_events', got and any('mqtt' in e.lower() or 'tls' in e.lower() for e in got), got)
-    check('log_event_shape', got and got[0][:3] in ('E (', 'W (', 'I (') and not got[0].endswith('\n'),
-          got[0] if got else None)
+    first = got[0] if got else None
+    check('log_event_shape', first is not None and first[:3] in ('E (', 'W (', 'I (') and not first.endswith('\n'),
+          first)
     s.close()
     mqtt_end(dev, token, name='log')
     dropped = dev.value('/sys/log/dropped')
