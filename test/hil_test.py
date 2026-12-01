@@ -353,6 +353,41 @@ class HilMain(unittest.TestCase):
         self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
         self.assertEqual(self.suites, [])
 
+    def test_duplicate_name_is_a_boards_file_error(self):
+        # Two boards with one name: a "linkLocal" naming it is ambiguous and
+        # hil's own lines can't say which board they mean, so the boards
+        # file is wrong before any build. One line for the extra board.
+        cfg = {
+            'work': self.tmp.name,
+            'builds': {'full': []},
+            'boards': [
+                {'name': 'B', 'role': 'gateway', 'mac': 'aa:bb:cc:dd:ee:ff',
+                 'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                 'hostname': 'tesserkit-eeff', 'build': 'full'},
+                {'name': 'B', 'role': 'peer', 'mac': 'aa:bb:cc:dd:ee:00',
+                 'port': '/dev/null2', 'url': 'http://127.0.0.1:10',
+                 'hostname': 'tesserkit-ee00', 'build': 'full'},
+            ],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as e:
+                    hil.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(e.exception.code, 2)  # a boards file error, not a suite failure
+        out = out.getvalue()
+        self.assertIn("duplicate board name 'B'", out)
+        self.assertEqual(out.count("duplicate board name 'B'"), 1)  # one line for the extra board
+        self.assertNotIn('missing', out)  # nothing else in this file is wrong
+        self.assertEqual(self.suites, [])
+
 
 class StationFake(http.server.ThreadingHTTPServer):
     """A board's station: /sys/network/wifi/status answers its access point,

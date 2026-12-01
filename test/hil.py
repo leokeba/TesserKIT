@@ -409,11 +409,17 @@ def validate_boards(cfg):
     boards = cfg.get('boards')
     if not isinstance(boards, list):
         return ['"boards" is not a list of boards']
+    seen = set()
     for i, b in enumerate(boards):
         if not isinstance(b, dict):
             problems.append(f'boards[{i}]: not an object')
             continue
         name = b.get('name') or f'boards[{i}]'
+        if b.get('name'):
+            if b['name'] in seen:
+                problems.append(f'duplicate board name {b["name"]!r}')
+            else:
+                seen.add(b['name'])
         if not b.get('mac'):
             problems.append(f'{name}: missing "mac"')
         if not b.get('port'):
