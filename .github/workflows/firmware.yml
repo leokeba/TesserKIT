@@ -269,8 +269,8 @@ jobs:
           MIN_FREE: ${{ inputs.min-free }}
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
-          # BUILD_ARGS is split into words on purpose.
           set -o pipefail
+          # shellcheck disable=SC2086  # BUILD_ARGS is split into words on purpose.
           idf.py -B build -DPROJECT_VER="$VERSION" $BUILD_ARGS set-target "$TARGET" build 2>&1 | tee build.log
           # Room left in the app partition: the next update must fit it.
           # ESP-IDF's size line is the only source: if a new ESP-IDF words
