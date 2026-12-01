@@ -91,5 +91,41 @@ class Scripts(unittest.TestCase):
         self.assertIn('FAIL http POST /sys/firmware/github/check', out)
         self.assertIn('FAIL check answers', out)
 
+    def test_github_install_garbled_github(self):
+        # The --image path against a device that answers the check POST (200 +
+        # the tag) but garbles /sys/firmware/github: value() gives None for
+        # the garbled body, and the script indexed g['status'] and g['latest']
+        # on it.  It must fail its own checks ('release offered', 'up to date
+        # afterwards') and go on to the summary, no Traceback.  state answers
+        # "failed" and version the new one so the two waits (120 s, 60 s) end
+        # at once instead of running out their timeouts.
+        probe = socket.socket()
+        try:
+            probe.bind(('127.0.0.1', 8765))
+        except OSError:
+            self.skipTest('port 8765 is in use')
+        finally:
+            probe.close()
+        routes = {
+            '/sys/firmware': (200, 'application/json', b'{"version": "9.9.8", "github": {"repo": "x/y"}}'),
+            '/sys/firmware/github/check': (200, 'application/json', b'"v9.9.9"'),
+            '/sys/firmware/github': GARBAGE,
+            '/sys/firmware/state': (200, 'application/json', b'"failed"'),
+            '/sys/firmware/version': (200, 'application/json', b'"9.9.9"'),
+        }
+        s = Server(routes)
+        with tempfile.TemporaryDirectory(prefix='e2e-github-') as tmp:
+            image = os.path.join(tmp, 'fw.bin')
+            with open(image, 'wb') as f:
+                f.write(b'\x00' * 16)
+            try:
+                rc, out = self.run_script('e2e_github.py', s.url, '--image', image)
+            finally:
+                s.stop()
+        self.assert_github_clean(rc, out)
+        self.assertIn('PASS check finds the release', out)  # it answered the check POST
+        self.assertIn('FAIL release offered', out)
+        self.assertIn('FAIL up to date afterwards', out)
+
 if __name__ == '__main__':
     unittest.main()

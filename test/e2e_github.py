@@ -147,7 +147,9 @@ def main():
         check('check finds the release', status == 200 and body == args.tag, (status, body))
         print(f'  check took {took:.1f} s')
         g = dev.value('/sys/firmware/github')
-        check('release offered', g['status'] == 'available' and g['latest'] == args.tag, g)
+        if not isinstance(g, dict):
+            g = {}
+        check('release offered', g.get('status') == 'available' and g.get('latest') == args.tag, g)
         check('one request to the endpoint', hits['latest'] == 1, hits)
 
         status, body = dev.request('POST', '/sys/firmware/github/update')
@@ -175,7 +177,9 @@ def main():
             dev.sign_in(args.user, args.password)
         status, body, _ = check_now(dev)
         g = dev.value('/sys/firmware/github')
-        check('up to date afterwards', status == 200 and g['status'] == 'current', (status, body, g))
+        if not isinstance(g, dict):
+            g = {}
+        check('up to date afterwards', status == 200 and g.get('status') == 'current', (status, body, g))
         check('update not offered', dev.request('POST', '/sys/firmware/github/update')[0] == 405,
               dev.request('POST', '/sys/firmware/github/update'))
     finally:
