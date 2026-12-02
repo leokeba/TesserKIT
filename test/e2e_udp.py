@@ -57,6 +57,16 @@ def read_led(dev, timeout=0.25):
     return v
 
 
+def preset(dev, want):
+    """dev's LED set to `want` and read back. The reply of a set only says it
+    was sent: a device that restarts after answering (its /led/on isn't
+    persisted) leaves the LED stale, and an unchecked pre-set would let
+    broadcast_applied pass on that state even though the broadcast never
+    reached the device."""
+    dev.set('/led/on', want)
+    return read_led(dev)
+
+
 def main():
     if '--help' in sys.argv[1:]:
         print(__doc__)
@@ -96,9 +106,11 @@ def main():
     for d in devs:
         others = [o for o in devs if o is not d]
         for lit in (True, False):
-            d.set('/led/on', not lit)
+            led = preset(d, not lit)
+            check(f'preset_{d.name}_{not lit}', _dict(led).get('on') is not lit, led)
             for o in others:
-                o.set('/led/on', not lit)
+                led = preset(o, not lit)
+                check(f'preset_{o.name}_{not lit}', _dict(led).get('on') is not lit, led)
             t = time.time()
             status, body = d.send('/led/on', lit)
             check(f'broadcast_sent_{d.name}_{lit}', status == 200, (status, body))

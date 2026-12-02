@@ -84,6 +84,30 @@ class Scripts(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn('FAIL ', out)
 
+    @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
+    def test_udp_lost_led_preset(self):
+        # b's LED is already on (stale from a previous iteration) and its
+        # pre-set to off answers 200 but doesn't apply: the broadcast then
+        # reaches every peer, so broadcast_applied passes even though b was
+        # never set. Without checking each pre-set, that loss is silent;
+        # the script must report the failed one as a FAIL line.
+        fakes = []
+        for ip, name in (('127.0.0.1', 'a'), ('127.0.0.2', 'b'), ('127.0.0.3', 'c')):
+            fakes.append(UdpFake(ip, name))
+        for f in fakes:
+            f.peers = [o for o in fakes if o is not f]
+        with fakes[1].lock:
+            fakes[1].on = True  # stale from a previous iteration
+        fakes[1].lost_led_sets = 1
+        try:
+            rc, out = self.run_script('e2e_udp.py', *(f.url for f in fakes), timeout=300)
+        finally:
+            for f in fakes:
+                f.stop()
+        self.assertNotIn('Traceback', out)
+        self.assertTrue(any(line.startswith('FAIL preset_b') for line in out.splitlines()), out)
+        self.assertNotEqual(rc, 0, out)
+
     # e2e_udp needs two devices: the same broken one twice.
 
     def test_udp_dead_address(self):
