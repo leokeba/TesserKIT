@@ -280,10 +280,14 @@ def test_serial(line, dev, image):
     status, body, times = upload(line.envelope, '/sys/firmware/image', data, label='serial firmware',
                                  progress=t0)
     took = time.time() - t0
-    worst = max(times, key=lambda t: t[1]) if times else (0, 0)
-    check(f'serial: firmware uploaded, {len(data)} bytes in {took:.0f} s ({len(data) / 1024 / took:.1f} KB/s), '
-          f'slowest chunk {worst[1] * 1000:.0f} ms at {worst[0]}, last {times[-1][1] * 1000:.0f} ms',
-          status == 'ok', (status, body))
+    # No chunk times when the upload failed on its first send: the check fails
+    # on (status, body), and the message only carries what was measured.
+    name = f'serial: firmware uploaded, {len(data)} bytes in {took:.0f} s ({len(data) / 1024 / took:.1f} KB/s)'
+    if times:
+        worst = max(times, key=lambda t: t[1])
+        name += (f', slowest chunk {worst[1] * 1000:.0f} ms at {worst[0]}, '
+                 f'last {times[-1][1] * 1000:.0f} ms')
+    check(name, status == 'ok', (status, body))
     came_back = dev.wait(lambda: dev.get('/sys/firmware/slot') not in (None, slot), 90, 'the device on its new slot')
     check(f'serial: the device boots the other slot ({dev.get("/sys/firmware/slot")})', came_back)
     reason = dev.get('/sys/status/resetReason')
@@ -308,11 +312,13 @@ def test_relay(dev, host, port, peer, image):
     status, body, times = upload(ws.envelope, base + '/sys/firmware/image', data, label='relayed firmware',
                                  progress=t0)
     took = time.time() - t0
-    worst = max(times, key=lambda t: t[1]) if times else (0, 0)
-    over = sum(1 for _, t in times if t > 3)
-    check(f'relay: firmware uploaded, {len(data)} bytes in {took:.0f} s ({len(data) / 1024 / took:.1f} KB/s), '
-          f'slowest chunk {worst[1] * 1000:.0f} ms at {worst[0]}, last {times[-1][1] * 1000:.0f} ms, '
-          f'{over} over 3 s', status == 'ok', (status, body))
+    name = f'relay: firmware uploaded, {len(data)} bytes in {took:.0f} s ({len(data) / 1024 / took:.1f} KB/s)'
+    if times:
+        worst = max(times, key=lambda t: t[1])
+        over = sum(1 for _, t in times if t > 3)
+        name += (f', slowest chunk {worst[1] * 1000:.0f} ms at {worst[0]}, '
+                 f'last {times[-1][1] * 1000:.0f} ms, {over} over 3 s')
+    check(name, status == 'ok', (status, body))
     came_back = dev.wait(lambda: dev.get(base + '/sys/firmware/slot') not in (None, slot), 120,
                          'the peer on its new slot')
     check(f'relay: the peer boots the other slot ({dev.get(base + "/sys/firmware/slot")})', came_back)

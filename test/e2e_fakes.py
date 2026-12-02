@@ -2,6 +2,8 @@
 there, one that answers garbage, and the reply constants they share.
 Used by test/e2e_http_test.py and the per-script test/e2e_*_test.py modules.
 """
+import base64
+import hashlib
 import http.server
 import json
 import socket
@@ -12,8 +14,9 @@ import time
 
 class Handler(http.server.BaseHTTPRequestHandler):
     """Answers from the server's `routes`: path -> (status, content type, body),
-    or 'hang' (never answers), or 'close' (closes without a reply).
-    Anything else gets its `default`."""
+    a list of them (served in order, the last repeated), 'hang' (never
+    answers), or 'close' (closes without a reply). Anything else gets its
+    `default`."""
 
     protocol_version = 'HTTP/1.1'
 
@@ -26,6 +29,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.rfile.read(n)
         path = self.path[len('/api'):] if self.path.startswith('/api') else self.path
         route = self.server.routes.get(path, self.server.default)
+        if isinstance(route, list):
+            # A sequence of replies for one path, served in order and the
+            # last one repeated: a device whose answer changes after the
+            # first read (a slot that flips while a wait polls it).
+            with self.server.lock:
+                i = self.server.counts.get(path, 0)
+                self.server.counts[path] = i + 1
+            route = route[min(i, len(route) - 1)]
         if route == 'hang':
             self.server.release.wait(10)
             self.close_connection = True
@@ -51,6 +62,109 @@ class Server(http.server.ThreadingHTTPServer):
         super().__init__(('127.0.0.1', 0), Handler)
         self.routes = dict(routes or {})
         self.default = default
+        self.lock = threading.Lock()
+        self.counts = {}
+        self.release = threading.Event()
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    @property
+    def url(self):
+        return f'http://127.0.0.1:{self.server_address[1]}'
+
+    def stop(self):
+        self.release.set()
+        self.shutdown()
+        self.server_close()
+
+
+class WsHandler(Handler):
+    """Answers HTTP like Handler, and upgrades a WebSocket request to a fake
+    gateway line that half-answers every envelope (its id only, no status or
+    body), so the script's checks fail at once against a device past the
+    handshake."""
+
+    def answer(self):
+        if (self.headers.get('Upgrade') or '').lower() == 'websocket':
+            self.handle_ws()
+            self.close_connection = True
+            return
+        super().answer()
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
+
+    def handle_ws(self):
+        key = self.headers.get('Sec-WebSocket-Key', '')
+        accept = base64.b64encode(
+            hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()
+        ).decode()
+        self.send_response_only(101, 'Switching Protocols')
+        self.send_header('Upgrade', 'websocket')
+        self.send_header('Connection', 'Upgrade')
+        self.send_header('Sec-WebSocket-Accept', accept)
+        self.end_headers()
+        while True:
+            try:
+                opcode, data = self.recv_frame()
+            except (OSError, ConnectionError):
+                return
+            if opcode in (0x8, 0x9, 0xA):  # close, ping, pong: the line is done
+                return
+            try:
+                rid = json.loads(data).get('id')
+            except ValueError:
+                continue
+            self.send_frame(json.dumps({'id': rid}).encode())
+
+    def _read_exact(self, n):
+        data = b''
+        while len(data) < n:
+            chunk = self.rfile.read(n - len(data))
+            if not chunk:
+                raise ConnectionError('closed')
+            data += chunk
+        return data
+
+    def recv_frame(self):
+        """(opcode, payload) of the next client frame, unmasked."""
+        b0, b1 = self._read_exact(2)
+        masked = bool(b1 & 0x80)
+        n = b1 & 0x7f
+        if n == 126:
+            n = struct.unpack('>H', self._read_exact(2))[0]
+        elif n == 127:
+            n = struct.unpack('>Q', self._read_exact(8))[0]
+        mask = self._read_exact(4) if masked else b''
+        data = self._read_exact(n)
+        if masked:
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        return b0 & 0x0f, data
+
+    def send_frame(self, data):
+        n = len(data)
+        if n < 126:
+            header = bytes([0x81, n])
+        elif n < 65536:
+            header = bytes([0x81, 126]) + struct.pack('>H', n)
+        else:
+            header = bytes([0x81, 127]) + struct.pack('>Q', n)
+        self.wfile.write(header + data)
+        self.wfile.flush()
+
+
+class WsServer(http.server.ThreadingHTTPServer):
+    """A fake gateway for host runs of test/e2e_transfers.py's relay checks:
+    answers HTTP from `routes` like Server, and upgrades /ws (the device's
+    WebSocket listens on its HTTP address) to a line that then half-answers
+    every envelope."""
+
+    daemon_threads = True
+
+    def __init__(self, routes=None, default=(200, 'application/json', b'null')):
+        super().__init__(('127.0.0.1', 0), WsHandler)
+        self.routes = dict(routes or {})
+        self.default = default
+        self.lock = threading.Lock()
+        self.counts = {}
         self.release = threading.Event()
         threading.Thread(target=self.serve_forever, daemon=True).start()
 

@@ -3,11 +3,12 @@
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from e2e_fakes import GARBAGE, JSON, Server, dead_url  # noqa: E402
+from e2e_fakes import GARBAGE, JSON, Server, WsServer, dead_url  # noqa: E402
 
 
 class Scripts(unittest.TestCase):
@@ -59,6 +60,31 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
         self.assertIn('FAIL relay: websocket', out)
+
+    def test_transfers_relay_ws_partial(self):
+        # The relay against a gateway that answers the WebSocket handshake and
+        # then half-answers every envelope (its id only, no status or body):
+        # every check must fail with a FAIL line through to the summary.  The
+        # firmware upload's first send fails, so upload() returns empty times:
+        # before the fix the check's message indexed times[-1] and the run
+        # died with an IndexError.  The slot route answers a new value after
+        # the first read so the wait for the other slot ends at once instead
+        # of running out its 120 s.
+        slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
+        s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot})
+        with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
+            image = os.path.join(tmp, 'fw.bin')
+            with open(image, 'wb') as f:
+                f.write(b'\x00' * 16)
+            try:
+                rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x', '--image', image)
+            finally:
+                s.stop()
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)  # it went on to the end
+        self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
+        self.assertIn('FAIL relay: firmware uploaded', out)
 
 if __name__ == '__main__':
     unittest.main()
