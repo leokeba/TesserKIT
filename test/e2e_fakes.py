@@ -464,7 +464,10 @@ class UdpFake(http.server.ThreadingHTTPServer):
     Each fake binds its own 127.0.0.x address (the whole 127/8 is loopback),
     since the script unicasts by `to` = the peer's host. `flaky_led` closes
     that many /led GETs without a reply: one failed read, as a board's HTTP
-    server occasionally gives."""
+    server occasionally gives. `lost_led_sets` answers that many POST /led/on
+    with 200 without applying them: a set undone by a restart before the
+    script read it back (/led/on isn't persisted, so the LED comes back as
+    it was)."""
 
     daemon_threads = True
 
@@ -478,6 +481,7 @@ class UdpFake(http.server.ThreadingHTTPServer):
         self.brightness = 77
         self.seq_running = False
         self.flaky_led = 0
+        self.lost_led_sets = 0
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     @property
@@ -531,7 +535,10 @@ class UdpFake(http.server.ThreadingHTTPServer):
                     payload = json.dumps(value).encode()  # the applied value, as a device answers
             elif self.command == 'POST' and path == '/led/on':
                 with dev.lock:
-                    dev.on = json.loads(body)
+                    if dev.lost_led_sets > 0:
+                        dev.lost_led_sets -= 1
+                    else:
+                        dev.on = json.loads(body)
                 payload = b'{}'
             elif path == '/sys/network/host':
                 payload = json.dumps(dev.name).encode()
