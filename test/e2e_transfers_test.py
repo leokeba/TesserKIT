@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Host cases for test/e2e_transfers.py against a device that isn't there or answers garbage: no board needed."""
+import importlib.util
 import os
 import subprocess
 import sys
@@ -8,7 +9,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from e2e_fakes import GARBAGE, JSON, Server, WsServer, dead_url  # noqa: E402
+from e2e_fakes import GARBAGE, JSON, ONLINE, PtyLine, Server, WsServer, dead_url  # noqa: E402
 
 
 class Scripts(unittest.TestCase):
@@ -85,6 +86,36 @@ class Scripts(unittest.TestCase):
         self.assertIn('E2E pass=', out)  # it went on to the end
         self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
         self.assertIn('FAIL relay: firmware uploaded', out)
+
+    def test_transfers_serial_pty_partial(self):
+        # The serial line against a device that half-answers every envelope
+        # (its id only, no status or body), over a pty: every check must fail
+        # with a FAIL line through to the summary.  The put-back of
+        # restartAfter is read from the HTTP routes, which answer null here:
+        # before the fix the check compared None == None and passed although
+        # the envelope that was supposed to apply it never was.  The slot
+        # route answers a new value after the first read so the wait for the
+        # other slot ends at once instead of running out its 90 s.
+        if importlib.util.find_spec('serial') is None:
+            self.skipTest('pyserial is not installed')
+        line = PtyLine()
+        slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
+        s = Server({'/sys/status/state': ONLINE, '/sys/firmware/slot': slot})
+        with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
+            image = os.path.join(tmp, 'fw.bin')
+            with open(image, 'wb') as f:
+                f.write(b'\x00' * 16)
+            try:
+                rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
+                                          '--image', image)
+            finally:
+                s.stop()
+                line.stop()
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)  # it went on to the end
+        self.assertIn('FAIL serial: upload 20000 bytes to Files', out)
+        self.assertIn('FAIL serial: restartAfter put back', out)
 
 if __name__ == '__main__':
     unittest.main()

@@ -6,6 +6,9 @@ import base64
 import hashlib
 import http.server
 import json
+import os
+import pty
+import select
 import socket
 import struct
 import threading
@@ -547,3 +550,54 @@ class UdpFake(http.server.ThreadingHTTPServer):
             self.wfile.write(payload)
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
+
+
+class PtyLine:
+    """A serial line for host runs of test/e2e_transfers.py's serial checks:
+    a pty pair whose master half-answers every JSON envelope (its id only, no
+    status or body), so the script's checks fail at once against a device
+    past the port open. The test opens `path` with pyserial."""
+
+    def __init__(self):
+        master, slave = pty.openpty()
+        self.path = os.ttyname(slave)
+        os.close(slave)  # keep only the master; the test opens the tty by name
+        self.master = master
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        buf = b''
+        while not self.done.is_set():
+            try:
+                readable, _, _ = select.select([self.master], [], [], 0.1)
+            except (OSError, ValueError):  # stop() closed the master
+                return
+            if not readable:
+                continue
+            try:
+                chunk = os.read(self.master, 4096)
+            except OSError:
+                continue  # EIO while the slave is unopened: keep waiting for it
+            if not chunk:
+                return
+            buf += chunk
+            while b'\n' in buf:
+                line, buf = buf.split(b'\n', 1)
+                start = line.find(b'{')
+                if start < 0:
+                    continue
+                try:
+                    rid = json.loads(line[start:]).get('id')
+                except ValueError:
+                    continue
+                os.write(self.master, (json.dumps({'id': rid}) + '\n').encode())
+
+    def stop(self):
+        self.done.set()
+        try:
+            os.close(self.master)
+        except OSError:
+            pass
+        self.thread.join(timeout=2)

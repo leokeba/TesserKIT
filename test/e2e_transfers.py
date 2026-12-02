@@ -261,7 +261,10 @@ def test_serial(line, dev, image):
         check('serial: restore them, no restart', status == 'ok' and isinstance(body, dict) and body.get('restart') is False,
               (status, body))
     line.envelope({'op': 'set', 'path': '/sys/backup/restartAfter', 'body': bool(restart_after)})
-    check('serial: restartAfter put back', dev.get('/sys/backup/restartAfter') == restart_after)
+    # A dead or unreadable route answers null for both reads: None == None
+    # would pass although the put-back never reached the device.
+    now = dev.get('/sys/backup/restartAfter')
+    check('serial: restartAfter put back', now is not None and now == restart_after, (now, restart_after))
 
     # The core dump: its content when there is one, else a refusal that says why.
     present = dev.get('/sys/coredumpPresent')
