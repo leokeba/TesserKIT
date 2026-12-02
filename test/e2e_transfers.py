@@ -163,7 +163,10 @@ class WebSocket:
     def envelope(self, fields, timeout=15):
         rid = self.next_id
         self.next_id += 1
-        self.send(json.dumps({'id': rid, **fields}))
+        try:
+            self.send(json.dumps({'id': rid, **fields}))
+        except OSError:
+            return 'no_reply', None  # the connection went away on the way out
         end = time.time() + timeout
         while time.time() < end:
             self.sock.settimeout(max(0.1, end - time.time()))
@@ -171,6 +174,10 @@ class WebSocket:
                 msg = json.loads(self.message())
             except socket.timeout:
                 break
+            except ValueError:
+                continue  # a frame that isn't JSON: the line is garbled, keep reading
+            except OSError:
+                break  # the connection went away
             if msg.get('id') == rid:
                 return msg.get('status'), msg.get('body')
         return 'no_reply', None

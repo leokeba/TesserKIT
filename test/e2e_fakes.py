@@ -82,9 +82,10 @@ class Server(http.server.ThreadingHTTPServer):
 
 class WsHandler(Handler):
     """Answers HTTP like Handler, and upgrades a WebSocket request to a fake
-    gateway line that half-answers every envelope (its id only, no status or
-    body), so the script's checks fail at once against a device past the
-    handshake."""
+    gateway line. In 'partial' mode it half-answers every envelope (its id
+    only, no status or body), so the script's checks fail at once against a
+    device past the handshake; in 'garble' mode it sends one frame that is
+    not JSON and then drops the connection."""
 
     def answer(self):
         if (self.headers.get('Upgrade') or '').lower() == 'websocket':
@@ -105,6 +106,9 @@ class WsHandler(Handler):
         self.send_header('Connection', 'Upgrade')
         self.send_header('Sec-WebSocket-Accept', accept)
         self.end_headers()
+        if getattr(self.server, 'ws', 'partial') == 'garble':
+            self.send_frame(b'<html>Internal error</html>')
+            return
         while True:
             try:
                 opcode, data = self.recv_frame()
@@ -158,14 +162,16 @@ class WsServer(http.server.ThreadingHTTPServer):
     """A fake gateway for host runs of test/e2e_transfers.py's relay checks:
     answers HTTP from `routes` like Server, and upgrades /ws (the device's
     WebSocket listens on its HTTP address) to a line that then half-answers
-    every envelope."""
+    every envelope (`ws='partial'`) or garbles it and drops the connection
+    (`ws='garble'`)."""
 
     daemon_threads = True
 
-    def __init__(self, routes=None, default=(200, 'application/json', b'null')):
+    def __init__(self, routes=None, default=(200, 'application/json', b'null'), ws='partial'):
         super().__init__(('127.0.0.1', 0), WsHandler)
         self.routes = dict(routes or {})
         self.default = default
+        self.ws = ws
         self.lock = threading.Lock()
         self.counts = {}
         self.release = threading.Event()
