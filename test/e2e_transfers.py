@@ -272,7 +272,9 @@ def test_serial(line, dev, image):
     if present:
         check('serial: download the core dump', got is not None and len(got) > 0, first)
     else:
-        check('serial: no core dump, refused', got is None, f'{len(got)} bytes' if got else '')
+        # A dead line also answers no bytes: only the device's own refusal
+        # (envelope status not_found, "no core dump") passes the check.
+        check('serial: no core dump, refused', got is None and first[0] == 'not_found', first)
         print(f'  ({first})')
 
     if not image:

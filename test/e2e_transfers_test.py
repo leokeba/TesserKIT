@@ -93,9 +93,11 @@ class Scripts(unittest.TestCase):
         # with a FAIL line through to the summary.  The put-back of
         # restartAfter is read from the HTTP routes, which answer null here:
         # before the fix the check compared None == None and passed although
-        # the envelope that was supposed to apply it never was.  The slot
-        # route answers a new value after the first read so the wait for the
-        # other slot ends at once instead of running out its 90 s.
+        # the envelope that was supposed to apply it never was.  Likewise the
+        # no-core-dump branch: a dead line answers no bytes too, so only the
+        # device's own refusal (status not_found) passes it.  The slot route
+        # answers a new value after the first read so the wait for the other
+        # slot ends at once instead of running out its 90 s.
         if importlib.util.find_spec('serial') is None:
             self.skipTest('pyserial is not installed')
         line = PtyLine()
@@ -116,6 +118,7 @@ class Scripts(unittest.TestCase):
         self.assertIn('E2E pass=', out)  # it went on to the end
         self.assertIn('FAIL serial: upload 20000 bytes to Files', out)
         self.assertIn('FAIL serial: restartAfter put back', out)
+        self.assertIn('FAIL serial: no core dump, refused', out)
 
 if __name__ == '__main__':
     unittest.main()
