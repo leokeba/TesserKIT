@@ -190,6 +190,7 @@ void describe(tesser::Object& o, WifiNetwork& n) {
         .ui("placeholder", "any")
         .ui("options", "/sys/network/wifi/accessPoints")  // picked from the last scan
         .ui("optionsLabel", "ssid,channel,rssi")
+        .ui("optionsWhere", "ssid=ssid")  // this network's only
         .ui("advanced");
     describeStatic(o, n.ip);
 }

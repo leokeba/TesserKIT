@@ -295,7 +295,8 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
                          with NowTp the modem sleeps only while the station is connected, and frames arriving while it sleeps are lost (discovery announcements go missing, unicast frames fail after retries), so the default is none for that reason
     networks *(p)      keyed list (key "ssid"), ≤ 5, Admin, readAccess User:
                          ssid ≤ 32, password (secret) ≤ 64, bssid (advanced: this access point only; empty: any; a select of accessPoints,
-                         ui.options with ui.optionsLabel "ssid,channel,rssi" and "any" from its placeholder),
+                         ui.options with ui.optionsLabel "ssid,channel,rssi", ui.optionsWhere "ssid=ssid"
+                         (this network's access points only) and "any" from its placeholder),
                          static/ { enabled, ip, mask, gateway, dns } ui.collapsed;
                          elements are ui.form (saved whole, with Apply); ui.suggest "scan" (a scan's networks
                          are offered as new elements)

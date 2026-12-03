@@ -4,5 +4,5 @@
 # owner/repo@sha per line. Update it with scripts/pin.sh, after the
 # siblings' commits are pushed, and commit it with the change that needs them.
 leokeba/TesserAPI@e6b9b37458134d50b3c64ff3aecee4d73121459c
-leokeba/TesserUI@24c34efa92ff15f0c0d5351d13a14fb79f723a5a
+leokeba/TesserUI@ef427278ef986c630a29607dd2f882cf711f59b9
 leokeba/NowTP@e4f7f3d5a067ffafa2378b7404123efb4370f0d7

@@ -14,7 +14,7 @@
   "headers": ["TesserKIT.h"],
   "dependencies": [
     { "name": "TesserAPI", "version": "https://github.com/leokeba/TesserAPI.git#e6b9b37458134d50b3c64ff3aecee4d73121459c" },
-    { "name": "TesserUI", "version": "https://github.com/leokeba/TesserUI.git#24c34efa92ff15f0c0d5351d13a14fb79f723a5a" }
+    { "name": "TesserUI", "version": "https://github.com/leokeba/TesserUI.git#ef427278ef986c630a29607dd2f882cf711f59b9" }
   ],
   "build": {
     "srcDir": "src",
