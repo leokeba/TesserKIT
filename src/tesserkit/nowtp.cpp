@@ -226,6 +226,19 @@ NowTp& NowTp::channel(uint8_t ch) {
     return *this;
 }
 
+NowTp& NowTp::channelLock(Lock lock) {
+    lock_ = lock;
+    return *this;
+}
+
+ChannelLock NowTp::channelLock() const {
+    ChannelLock l;
+    if (!enabled_ || lock_ == Lock::Off) return l;
+    l.channel = channel_;
+    l.strict = lock_ == Lock::Strict;
+    return l;
+}
+
 NowTp& NowTp::longRange(bool on) {
     longRange_ = on;
     return *this;
@@ -363,6 +376,14 @@ void NowTp::describe(tesser::Object& o) {
                         .persist()
                         .doc("When neither a Wi-Fi network nor the access point fixes it; nodes nearby follow")
                         .ui("advanced");
+    o.value("channelLock", lock_, {"off", "prefer", "strict"})
+        .persist()
+        .label("Keep to the channel")
+        .doc("The Wi-Fi station joins access points on this channel: prefer, when one is heard there (else any); "
+             "strict, only there (none heard: the station stays away and keeps looking). The access point "
+             "starts on it too. For a group whose network has access points on several channels")
+        .ui("labels", "No: follow the network,Prefer,Only this channel")
+        .ui("advanced");
     longRangeNode_ = &o.value("longRange", [this] { return longRange_; },
                              [this](bool on) -> Check {
                                  // Off with a Long Range rate set would persist a state

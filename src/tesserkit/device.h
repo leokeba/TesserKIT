@@ -51,6 +51,16 @@ constexpr size_t kTlsBytes = 44 * 1024;
 // session's buffers are allocated, so they don't count twice.
 bool reserveTls(std::string_view uri, tesser::Reservation& held);
 
+// A Wi-Fi channel the station must join on (Service::channelLock()): with
+// `strict`, only access points there; otherwise one there when a scan hears
+// it, else any. Channel 0: no lock.
+struct ChannelLock {
+    uint8_t channel = 0;
+    bool strict = false;
+    bool operator==(const ChannelLock& o) const { return channel == o.channel && strict == o.strict; }
+    bool operator!=(const ChannelLock& o) const { return !(*this == o); }
+};
+
 // A service: a subtree of /sys with a platform side (docs/DESIGN.md section
 // 5). Constructing one registers it for its device; Device::begin() then
 // mounts it, loads the persisted state, and starts it. Registering doesn't
@@ -99,6 +109,9 @@ protected:
     // radio (NowTp: ESP-NOW frames are lost while the modem sleeps), so
     // Network's power save defaults to none (Device::stationAwake()).
     virtual bool needsStationAwake() const { return false; }
+    // A channel the Wi-Fi station must join on (NowTp's channelLock):
+    // Network reads it before each join (Device::channelLock()).
+    virtual ChannelLock channelLock() const { return {}; }
     // Settings stored under an older TesserKIT settings version `from`
     // (below Device::kSettingsVersion; 0: before versions), before they are
     // loaded: the service's own object as stored (/sys/<name>, or /<name>
@@ -234,6 +247,9 @@ public:
     NetworkClock* networkClock() const { return networkClock_; }
     // A service needs the Wi-Fi station awake (Service::needsStationAwake()).
     bool stationAwake() const { return stationAwake_; }
+    // The first service's channel lock (Service::channelLock()); none if no
+    // service locks one.
+    ChannelLock channelLock() const;
     // Secure mode (docs/DESIGN.md section 7): on while an admin account
     // exists, set by Auth. Services with a secure default read it (the access
     // point's password, UDP's peers' level); the generation grows when it

@@ -146,6 +146,9 @@ struct StaConfig : IpConfig {
     // Only this access point of the network (several can share its name).
     bool bssidSet = false;
     uint8_t bssid[6] = {};
+    // Only access points on this channel (Network's wifi/channel): the
+    // driver looks there first. 0: any.
+    uint8_t channel = 0;
 };
 
 struct StaInfo {

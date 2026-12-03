@@ -14,6 +14,11 @@ namespace tesserkit {
 // installation key; nodes holding it are trusted (Admin).
 class NowTp : public Service {
 public:
+    // How the Wi-Fi station keeps to `channel` (channelLock): it follows
+    // its network (Off), joins on the channel when an access point is heard
+    // there (Prefer), or only there (Strict).
+    enum class Lock : uint8_t { Off, Prefer, Strict };
+
     static constexpr size_t kMaxNodes = 20;  // ESP-NOW's peers
     static constexpr uint32_t kPairingMs = 60000;
 
@@ -24,6 +29,7 @@ public:
     // Mount the nodes found under /peers (default true).
     NowTp& mountPeers(bool on);
     NowTp& channel(uint8_t ch);
+    NowTp& channelLock(Lock lock);
     NowTp& longRange(bool on);
     // The transmit power in dBm: 0 the driver's, else 2–21 in 0.25 steps.
     NowTp& txPower(float dBm);
@@ -74,6 +80,7 @@ protected:
     // ESP-NOW loses frames while the station's modem sleeps: Network's power
     // save defaults to none (docs/DESIGN.md section 5.2).
     bool needsStationAwake() const override { return true; }
+    ChannelLock channelLock() const override;
 
 private:
     // An element of /sys/nowtp/nodes, updated in place each second: only a node
@@ -108,6 +115,7 @@ private:
     bool enabled_ = true;
     bool mountPeers_ = true;
     uint8_t channel_ = 1;
+    Lock lock_ = Lock::Off;
     bool longRange_ = false;
     float txPower_ = 0;  // dBm, 0: the driver's
     Rate broadcastRate_ = Rate::Default;

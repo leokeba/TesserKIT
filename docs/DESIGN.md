@@ -420,6 +420,19 @@ On by default, since it is how a provisioned device is found; `-DTESSERKIT_NO_MD
 NowTP follows by itself: a node whose station or access point fixes its channel is an anchor, and the nodes nearby follow it when it moves (§5.11).
 Network reports channel changes to `dev.onChannel(fn)` as well, and before it connects a network on another channel it tells NowTP (`announceChannelChange()`, the strongest access point of the network's BSSID list), so the nodes nearby move at once rather than after a missed frame (§5.11).
 Without a router, the AP's `channel` is the field's ESP-NOW channel.
+
+**Channel lock** (NowTp's `channelLock`, §5.11; `Service::channelLock()` → `Device::channelLock()`, read by Network): a network whose access points share one name on several channels (a venue's, a mesh) splits a group, since each node joins its strongest access point, the ESP32 never roams, and NowTP follows the station's channel (asked by ballet-photophonique, 2026-12-03).
+A per-device `bssid` can't fix it (every node needs its own, and a pin falls back to any access point), nor a channel per saved network (the device may join another network).
+- `prefer`: the station joins the strongest access point on the locked channel of any saved network the scan heard there; none heard there, any, as without a lock.
+- `strict`: only access points on the channel.
+  A network heard only elsewhere is out of reach: the round fails with `"<ssid>": not on channel N` (status/state, the `failed` toast) and is retried on the usual backoff.
+  A network the scan didn't hear (hidden) is tried with the channel given to the driver, which looks there first (best effort: ESP-IDF's channel is a hint).
+- A network's `bssid` is kept when its access point was heard on the channel; otherwise the strongest access point on the channel is pinned, so the driver can't choose one elsewhere.
+  The rescans for a missed pin (above) apply to a missed channel too.
+- While locked, the access point starts on the locked channel rather than its own `channel`; a lock on another channel restarts it.
+- A change to the lock applies like a settings change: connected elsewhere, the station reconnects (to `prefer`, only if the last scan heard the network on the channel); unlocked, it stays where it is.
+- The station's scans still visit every channel between attempts, so a strictly locked node that can't join drops NowTP frames while it scans.
+
 Network reports its state (provisioning, connecting) from its start, so services that wait for the network see it at once.
 
 **Two interfaces at once** (`always`, or a static or link-local address on the cable): `dev.address()` gives Ethernet's address, mDNS answers on each interface with its own, the default route is Ethernet's while it has a gateway (its lease's router, or a static one), else the station's (Leo, 2026-10-21), and the DNS servers come from the default route's interface first.
@@ -818,6 +831,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
   enabled *(p)          boolean (default true)
   mountPeers *(p)       boolean (default true): the TesserAPI nodes found are mounted under /peers
   channel *(p)          1–13 (default 1): when neither a Wi-Fi network nor the access point fixes it, advanced
+  channelLock *(p)      off | prefer | strict (default off; `nowtp.channelLock(NowTp::Lock)`): the Wi-Fi station joins on `channel` when it can (prefer) or only there (strict), and the access point starts there (§5.2 "Channel lock"); off while NowTp is disabled, advanced
   longRange *(p)        boolean: Espressif's Long Range mode besides 802.11b/g/n, advanced
   txPower *(p)          float 0–21 (default 0): 0 the driver's own, else 2–21 in 0.25 steps; unit dBm, advanced
   broadcastRate *(p)    enum of NowTP's PHY rates (default "default (1 Mbps)"): frames to all nodes nearby, advanced

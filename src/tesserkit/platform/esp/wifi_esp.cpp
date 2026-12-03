@@ -132,6 +132,12 @@ public:
             config.sta.bssid_set = true;
             memcpy(config.sta.bssid, c.bssid, sizeof(config.sta.bssid));
         }
+        if (c.channel) {
+            // The first access point found on the channel, which Network
+            // pins (the strongest there) when its scan heard one.
+            config.sta.channel = c.channel;
+            config.sta.scan_method = WIFI_FAST_SCAN;
+        }
         esp::applyIp(sta_, c);
         if (esp_wifi_set_config(WIFI_IF_STA, &config) != ESP_OK) return false;
         return esp_wifi_connect() == ESP_OK;

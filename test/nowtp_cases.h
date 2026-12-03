@@ -83,6 +83,74 @@ TEST(nowtp_announces_the_channel_a_network_joins) {
     CHECK_EQ(r.fake.nowtp.announced[0], 11);
 }
 
+// One network, its access points on two channels (the venue of
+// ballet-photophonique, 2026-12-03): the stronger on 1, the other on 6.
+struct SplitRig : NowTpRig {
+    SplitRig() {
+        for (uint8_t ch : {uint8_t(1), uint8_t(6)}) {
+            fake::Air a;
+            a.ssid = "Home";
+            a.password = "pw";
+            a.channel = ch;
+            a.rssi = ch == 1 ? -50 : -70;
+            a.bssid[5] = ch;
+            fake.wifi.air.push_back(a);
+        }
+        net.defaultNetwork("Home", "pw");
+    }
+};
+
+TEST(nowtp_channel_lock_prefers_the_channel) {
+    SplitRig r;
+    r.nowtp.channel(6).channelLock(tesserkit::NowTp::Lock::Prefer);
+    CHECK(r.dev.begin());
+    r.run(5000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.value("/sys/network/wifi/status/channel"), "6");  // not the stronger one on 1
+    CHECK(r.fake.wifi.last.bssidSet);
+    CHECK_EQ(int(r.fake.wifi.last.channel), 0);  // only a strict lock holds the driver to it
+    // Gone from the channel: any access point rather than none.
+    r.fake.wifi.air.pop_back();
+    r.fake.wifi.drop();
+    r.run(40000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.value("/sys/network/wifi/status/channel"), "1");
+}
+
+TEST(nowtp_strict_channel_lock) {
+    SplitRig r;
+    CHECK(r.dev.begin());
+    r.run(5000);
+    CHECK_EQ(r.value("/sys/network/wifi/status/channel"), "1");  // the strongest, unlocked
+    // Locked on a channel the network has: it moves there.
+    CHECK_EQ(r.set("/sys/nowtp/channel", "6").status, Status::Ok);
+    CHECK_EQ(r.set("/sys/nowtp/channelLock", "\"strict\"").status, Status::Ok);
+    r.run(5000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.value("/sys/network/wifi/status/channel"), "6");
+    CHECK_EQ(int(r.fake.wifi.last.channel), 6);
+    CHECK_EQ(r.value("/sys/nowtp/channelLock"), "\"strict\"");
+    // Unlocked: it stays where it is.
+    int connects = r.fake.wifi.connects;
+    CHECK_EQ(r.set("/sys/nowtp/channelLock", "\"off\"").status, Status::Ok);
+    r.run(2000);
+    CHECK_EQ(r.fake.wifi.connects, connects);
+    // Locked on a channel the network hasn't: it leaves, joins nothing
+    // elsewhere, says why, and its access point comes up on the channel.
+    CHECK_EQ(r.set("/sys/nowtp/channel", "11").status, Status::Ok);
+    CHECK_EQ(r.set("/sys/nowtp/channelLock", "\"strict\"").status, Status::Ok);
+    r.run(20000);
+    CHECK(!r.net.connected());
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"\\\"Home\\\": not on channel 11; retrying\"");
+    CHECK(r.fake.wifi.apUp);
+    CHECK_EQ(int(r.fake.wifi.ap.channel), 11);
+    // Back to a channel it has: it joins there.
+    CHECK_EQ(r.set("/sys/nowtp/channel", "1").status, Status::Ok);
+    r.run(40000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.value("/sys/network/wifi/status/channel"), "1");
+}
+
 TEST(nowtp_without_mounting_has_no_peers_object) {
     NowTpRig r;
     r.nowtp.mountPeers(false);

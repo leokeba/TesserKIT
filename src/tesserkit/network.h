@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <functional>
 #include <string>
 #include <vector>
@@ -164,7 +163,11 @@ private:
     void poll(uint32_t nowMs);
     void setApClients(int32_t n);
     bool stationKeptAway() const;
-    bool pinMissed(const std::vector<ScanResult>& results) const;
+    bool pinMissed() const;
+    // The strongest access point of `n` the last scan heard that the channel
+    // lock allows, and the access point `pin` if given.
+    const ScanResult* strongest(const WifiNetwork& n, const uint8_t* pin) const;
+    bool heard(const WifiNetwork& n) const;
     bool ethWaits(uint32_t nowMs) const;
     void applyStation(uint32_t nowMs);
     void failed(const std::string& why);
@@ -227,6 +230,9 @@ private:
     tesser::Node* ethStatus_ = nullptr;
     tesser::EventNode* ethJoined_ = nullptr;
     uint32_t networksGen_ = 0, hostnameGen_ = 0, mdnsGen_ = 0;
+    // The channel lock applied (Device::channelLock()), and the one last
+    // read, applied once the settings are still.
+    ChannelLock lock_, lockRead_;
     // Every setting checkSettings() applies, listed in start(): a change to
     // any waits kApplyAfterMs from the last.
     Fingerprint settings_;
@@ -242,7 +248,6 @@ private:
     std::vector<std::string> candidates_;
     size_t candidate_ = 0;
     StaConfig current_;  // the network being joined or joined
-    std::vector<std::array<uint8_t, 6>> heard_;  // the access points the last scan heard
     std::vector<ScanResult> lastScan_;  // the last scan's results
     bool scanning_ = false;
     bool scanForJoin_ = false;

@@ -536,6 +536,7 @@ void Network::start() {
         ethStatus_->changed();
     }
     networksGen_ = networksNode_->generation();
+    lock_ = lockRead_ = dev.channelLock();
     hostnameGen_ = dev.hostnameGeneration();
     if (mdnsNode_) mdnsGen_ = mdnsNode_->generation();
     apSettings_.seen();
@@ -587,32 +588,47 @@ StaConfig Network::config(const WifiNetwork& n, bool warn) const {
     static_cast<IpConfig&>(c) = ipConfig(n.ip, warn ? what.c_str() : nullptr);
     c.ssid = n.ssid;
     c.password = n.password;
-    // Its access point only, when the last scan heard it (or heard nothing:
-    // a hidden network); otherwise any, rather than not joining at all.
+    if (lock_.strict) c.channel = lock_.channel;
+    // Its access point only, when the last scan heard it (on the locked
+    // channel) or heard nothing (a hidden network); otherwise any, rather
+    // than not joining at all. With a channel lock, any is the strongest
+    // there, pinned, so the driver can't take one elsewhere.
     uint8_t b[6];
-    if (n.bssid[0] && parseMac(n.bssid, b)) {
-        bool heard = heard_.empty();
-        for (const auto& h : heard_) heard = heard || memcmp(h.data(), b, sizeof(b)) == 0;
-        if (heard) {
-            c.bssidSet = true;
-            memcpy(c.bssid, b, sizeof(b));
-        }
+    const ScanResult* r = nullptr;
+    if (n.bssid[0] && parseMac(n.bssid, b) && (lastScan_.empty() || strongest(n, b))) {
+        c.bssidSet = true;
+        memcpy(c.bssid, b, sizeof(b));
+    } else if (lock_.channel && (r = strongest(n, nullptr))) {
+        c.bssidSet = true;
+        memcpy(c.bssid, r->bssid, sizeof(c.bssid));
     }
     return c;
 }
 
-// A saved network the scan heard, but not the access point it is pinned to.
-bool Network::pinMissed(const std::vector<ScanResult>& results) const {
+const ScanResult* Network::strongest(const WifiNetwork& n, const uint8_t* pin) const {
+    const ScanResult* best = nullptr;
+    for (const ScanResult& r : lastScan_) {
+        if (r.ssid != n.ssid || (lock_.channel && r.channel != lock_.channel)) continue;
+        if (pin && memcmp(r.bssid, pin, sizeof(r.bssid)) != 0) continue;
+        if (!best || r.rssi > best->rssi) best = &r;
+    }
+    return best;
+}
+
+bool Network::heard(const WifiNetwork& n) const {
+    for (const ScanResult& r : lastScan_) {
+        if (r.ssid == n.ssid) return true;
+    }
+    return false;
+}
+
+// A saved network the scan heard, but not the access point it is pinned to,
+// or nothing of it on the locked channel.
+bool Network::pinMissed() const {
     for (const WifiNetwork& n : networks_) {
         uint8_t b[6];
-        if (!n.bssid[0] || !parseMac(n.bssid, b)) continue;
-        bool network = false, pinned = false;
-        for (const ScanResult& r : results) {
-            if (r.ssid != n.ssid) continue;
-            network = true;
-            pinned = pinned || memcmp(r.bssid, b, sizeof(b)) == 0;
-        }
-        if (network && !pinned) return true;
+        bool pinned = n.bssid[0] && parseMac(n.bssid, b);
+        if ((pinned || lock_.channel) && heard(n) && !strongest(n, pinned ? b : nullptr)) return true;
     }
     return false;
 }
@@ -669,12 +685,6 @@ bool Network::startScan(bool forJoin, uint32_t nowMs) {
 void Network::scanDone(const std::vector<ScanResult>& results, uint32_t nowMs) {
     scanning_ = false;
     lastScan_ = results;
-    heard_.clear();
-    for (const ScanResult& r : results) {
-        std::array<uint8_t, 6> b;
-        memcpy(b.data(), r.bssid, b.size());
-        heard_.push_back(b);
-    }
     // One entry per network, strongest first, with its access points.
     std::vector<std::vector<const ScanResult*>> groups;
     for (const ScanResult& r : results) {
@@ -736,34 +746,45 @@ void Network::scanDone(const std::vector<ScanResult>& results, uint32_t nowMs) {
     // -43 dBm, on the bench of 2026-11-25): a network heard without its
     // pinned access point is scanned for again before any of its access
     // points will do.
-    if (pinRescans_ < kPinRescans && pinMissed(results)) {
+    if (pinRescans_ < kPinRescans && pinMissed()) {
         if (startScan(true, nowMs)) {
             pinRescans_++;
             return;
         }
         scanForJoin_ = false;
     }
-    // Saved networks in range, strongest first; if none is, every saved
-    // network in order (hidden ones don't show in scans).
+    // Saved networks in range, strongest first (on the locked channel; a
+    // lock that only prefers it takes any channel when none is heard
+    // there); if none is, every saved network in order (hidden ones don't
+    // show in scans), but those a strict lock keeps away.
     candidates_.clear();
     std::vector<int> rssi;  // of each candidate, kept sorted strongest first (a few at most)
-    for (const WifiNetwork& n : networks_) {
-        // Its access point's signal when it has one (and it was heard).
-        StaConfig c = config(n);
-        int best = -1000;
-        for (const ScanResult& r : results) {
-            if (r.ssid != n.ssid || r.rssi <= best) continue;
-            if (c.bssidSet && memcmp(r.bssid, c.bssid, sizeof(c.bssid)) != 0) continue;
-            best = r.rssi;
+    for (int pass = lock_.channel ? 0 : 1; pass < 2 && candidates_.empty(); pass++) {
+        for (const WifiNetwork& n : networks_) {
+            // Its access point's signal when it has one (and it was heard).
+            StaConfig c = config(n);
+            int best = -1000;
+            for (const ScanResult& r : results) {
+                if (r.ssid != n.ssid || r.rssi <= best || (!pass && r.channel != lock_.channel)) continue;
+                if (c.bssidSet && memcmp(r.bssid, c.bssid, sizeof(c.bssid)) != 0) continue;
+                best = r.rssi;
+            }
+            if (best == -1000) continue;
+            size_t at = 0;
+            while (at < rssi.size() && rssi[at] >= best) at++;
+            rssi.insert(rssi.begin() + static_cast<std::ptrdiff_t>(at), best);
+            candidates_.insert(candidates_.begin() + static_cast<std::ptrdiff_t>(at), n.ssid);
         }
-        if (best == -1000) continue;
-        size_t at = 0;
-        while (at < rssi.size() && rssi[at] >= best) at++;
-        rssi.insert(rssi.begin() + static_cast<std::ptrdiff_t>(at), best);
-        candidates_.insert(candidates_.begin() + static_cast<std::ptrdiff_t>(at), n.ssid);
+        if (lock_.strict) break;
     }
     if (candidates_.empty()) {
-        for (const WifiNetwork& n : networks_) candidates_.push_back(n.ssid);
+        for (const WifiNetwork& n : networks_) {
+            if (!lock_.strict || !heard(n)) {
+                candidates_.push_back(n.ssid);
+            } else {
+                failure_ = "\"" + std::string(n.ssid) + "\": not on channel " + std::to_string(lock_.channel);
+            }
+        }
     }
     candidate_ = 0;
     connectNext(nowMs);
@@ -772,18 +793,18 @@ void Network::scanDone(const std::vector<ScanResult>& results, uint32_t nowMs) {
 void Network::announceChannel(const WifiNetwork& n) {
     Platform& p = dev_.platform();
     if (!p.nowtp) return;
-    // The strongest access point of this network the last scan heard, or
-    // the one we are about to join.
+    // The access point we are about to join, else the strongest of this
+    // network the last scan heard; not heard, a strictly locked channel.
     const ScanResult* best = nullptr;
     for (const ScanResult& r : lastScan_) {
         if (r.ssid != n.ssid) continue;
         if (current_.bssidSet && memcmp(r.bssid, current_.bssid, sizeof(current_.bssid)) != 0) continue;
         if (!best || r.rssi > best->rssi) best = &r;
     }
-    if (!best || best->channel == 0) return;
-    // Already on the channel: nothing to tell.
-    if (p.nowtp->status().channel == best->channel) return;
-    p.nowtp->announceChannelChange(best->channel);
+    uint8_t ch = best ? best->channel : current_.channel;
+    // Unknown, or already on it: nothing to tell.
+    if (!ch || p.nowtp->status().channel == ch) return;
+    p.nowtp->announceChannelChange(ch);
 }
 
 void Network::connectNext(uint32_t nowMs) {
@@ -1108,19 +1129,36 @@ void Network::setApClients(int32_t n) {
 }
 
 void Network::checkSettings(uint32_t nowMs) {
+    ChannelLock lock = dev_.channelLock();
+    if (lock != lockRead_) {
+        lockRead_ = lock;
+        settingsAtMs_ = nowMs;
+    }
     if (settings_.changed()) settingsAtMs_ = nowMs;
     if (nowMs - settingsAtMs_ < kApplyAfterMs) return;
-    if (networksNode_->generation() != networksGen_) {
+    if (networksNode_->generation() != networksGen_ || lock_ != lockRead_) {
         networksGen_ = networksNode_->generation();
+        if (apUp_ && lock_.channel != lockRead_.channel) {  // restarted on the new channel by updateAp()
+            wifi_->stopAp();
+            apUp_ = false;
+        }
+        lock_ = lockRead_;
         backoff_ = 0;
         failureShown_.clear();  // a failure with the new settings is news
         if (sta_ == Sta::Connected) {
             // Reconnect only if the joined network changed or went away.
             const WifiNetwork* n = find(current_.ssid);
             StaConfig c = n ? config(*n) : StaConfig();
-            // An access point set: only if it isn't the one joined.
+            // An access point set: only if it isn't the one joined. A
+            // channel lock: if the joined one is elsewhere (and, to prefer
+            // it, the last scan heard the network there).
             StaInfo joined;
-            bool otherAp = c.bssidSet && (!wifi_->staInfo(joined) || memcmp(joined.bssid, c.bssid, sizeof(c.bssid)) != 0);
+            bool info = wifi_->staInfo(joined);
+            uint8_t b[6];
+            bool pinned = n && n->bssid[0] && parseMac(n->bssid, b) && c.bssidSet && memcmp(b, c.bssid, sizeof(b)) == 0;
+            bool otherAp = (pinned && (!info || memcmp(joined.bssid, c.bssid, sizeof(c.bssid)) != 0)) ||
+                           (n && lock_.channel && (!info || joined.channel != lock_.channel) &&
+                            (lock_.strict || strongest(*n, nullptr)));
             if (!n || c.password != current_.password || c.staticIp != current_.staticIp || c.ip != current_.ip ||
                 c.mask != current_.mask || c.gateway != current_.gateway || c.dns != current_.dns || otherAp) {
                 wifi_->disconnect();
@@ -1218,7 +1256,7 @@ void Network::updateAp(uint32_t nowMs) {
         ApConfig c;
         c.ssid = apSsid();
         c.password = apPasswordInUse();
-        c.channel = apChannel_;
+        c.channel = lock_.channel ? lock_.channel : apChannel_;
         c.hidden = apHidden_;
         c.maxConnections = apMaxConnections_;
         if (wifi_->startAp(c)) {

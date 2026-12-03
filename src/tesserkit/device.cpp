@@ -270,6 +270,14 @@ std::string Device::defaultHostname() const {
     return h + tail;
 }
 
+ChannelLock Device::channelLock() const {
+    for (const Service* s = services_; s; s = s->next_) {
+        ChannelLock l = s->channelLock();
+        if (l.channel) return l;
+    }
+    return {};
+}
+
 bool Device::begin() {
     if (started_) return startRest();
     // Take this device's services from the registered ones, in order.
