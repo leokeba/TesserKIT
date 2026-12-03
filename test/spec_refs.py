@@ -2,7 +2,7 @@
 """Check that every DESIGN.md section reference still names a section.
 
 Sections get renumbered and nothing else watches the references: this scans
-src/, test/, examples/, docs/ and README.md for "§5.2", "DESIGN §11" and
+the tracked files of src/, test/, examples/, docs/ and README.md for "§5.2", "DESIGN §11" and
 "DESIGN 5.9" (with ranges, "§5.25–5.27"), collects the numbered headings of
 docs/DESIGN.md, and lists every reference that names a section the spec no
 longer has.
@@ -18,6 +18,7 @@ name so this check (and a reader) can tell whose section it is.
 exit 0 when every in-scope reference resolves, 1 otherwise.
 """
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -115,13 +116,26 @@ def references(text):
     return sorted(refs)
 
 
+def scanned_files():
+    """The repository's own files: what git tracks, so the examples'
+    managed_components (ESP-IDF's downloaded components, gitignored, which
+    cite their own specs' sections) and build directories stay out. Outside
+    a git checkout (a source archive), every file under the scanned
+    directories."""
+    try:
+        out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", *SCAN_DIRS, *SCAN_FILES],
+                             capture_output=True, check=True).stdout
+        return [ROOT / name for name in sorted(out.decode().split("\0")) if name and (ROOT / name).is_file()]
+    except (OSError, subprocess.CalledProcessError):
+        files = []
+        for d in SCAN_DIRS:
+            files += sorted(p for p in (ROOT / d).rglob("*") if p.is_file())
+        return files + [ROOT / f for f in SCAN_FILES]
+
+
 def main():
     sections = sections_of(DESIGN)
-    files = []
-    for d in SCAN_DIRS:
-        files += sorted(p for p in (ROOT / d).rglob("*") if p.is_file())
-    for f in SCAN_FILES:
-        files.append(ROOT / f)
+    files = scanned_files()
     checked = 0
     broken = []
     for path in files:
