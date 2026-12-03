@@ -425,6 +425,21 @@ void Network::describe(tesser::Object& o) {
                          .persist()
                          .label("Saved networks")
                          .ui("suggest", "scan");
+    // The last scan's access points, where a network's BSSID is picked
+    // from (TesserUI's ui.options).
+    apsNode_ = &w.list("accessPoints", lastScan_,
+                       [](tesser::Object& e, ScanResult& r) {
+                           e.value("bssid", [&r] { return formatMac(r.bssid); }).label("BSSID");
+                           e.value("ssid", static_cast<const std::string&>(r.ssid)).label("Network");
+                           e.value("channel", static_cast<const uint8_t&>(r.channel));
+                           e.value("rssi", static_cast<const int8_t&>(r.rssi)).unit("dBm").label("Signal");
+                       })
+                    .key("bssid")
+                    .readOnly()
+                    .readAccess(Access::User)
+                    .label("Access points heard")
+                    .doc("By the last scan")
+                    .ui("advanced");
     w.action("scan", [this](tesser::Call& call) {
          tesser::Pending p = call.defer();
          if (!p) return;
@@ -685,6 +700,7 @@ bool Network::startScan(bool forJoin, uint32_t nowMs) {
 void Network::scanDone(const std::vector<ScanResult>& results, uint32_t nowMs) {
     scanning_ = false;
     lastScan_ = results;
+    apsNode_->changed();
     // One entry per network, strongest first, with its access points.
     std::vector<std::vector<const ScanResult*>> groups;
     for (const ScanResult& r : results) {

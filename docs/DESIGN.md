@@ -298,6 +298,9 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
                          static/ { enabled, ip, mask, gateway, dns } ui.collapsed;
                          elements are ui.form (saved whole, with Apply); ui.suggest "scan" (a scan's networks
                          are offered as new elements)
+    accessPoints       read-only keyed list (key "bssid"), readAccess User, advanced: the last scan's access points,
+                         {bssid, ssid, channel, rssi}; where a network's bssid is picked from (ui.options, once
+                         TesserUI labels its choices and offers "any")
     scan               deferred action, Admin → [{ssid, rssi, channel, secure, accessPoints: [{bssid, rssi, channel}]}]
     status/            state (in words), connected, ssid, ip, rssi (watched, dBm), channel, bssid,
                          txPower (dBm, read-back of the driver: the factory default or NowTP's live value, the same register)
@@ -328,6 +331,7 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
   Devices that talk to each other directly should share one: on the home network of 2026-10-13 (a Freebox and a repeater on one name and channel), two devkits on different access points lost every unicast datagram between them, both ways, while broadcasts, the Mac and a wired node still reached both (found by tesserapi-3d over 8 restarts).
   `scan` lists each network once, strongest first, with its access points (`accessPoints`, strongest first), where a BSSID is read from.
   Writing the BSSID of the access point the station is on doesn't reconnect.
+  `accessPoints` holds the last scan's access points (the join's, or `scan`'s), so a BSSID can be chosen on the device rather than read off the router.
   Checked on DEVKIT-V3 and DEVKIT-R1: the scan lists the Freebox and its repeater under one name, a pin moved R1 to the repeater within 12 s and back, and both devkits are pinned to the Freebox since.
   The loss itself didn't come back that time, with the devkits on different access points: it doesn't happen every time.
 - `static.enabled` replaces DHCP for that network (below, "Static addresses").

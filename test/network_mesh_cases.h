@@ -21,6 +21,25 @@ TEST(network_scan_lists_access_points) {
     CHECK_EQ(at(s.body, "1/ssid"), "\"Cafe\"");
 }
 
+// The last scan's access points, where a BSSID is picked from.
+TEST(network_lists_the_access_points_heard) {
+    MeshRig r;
+    r.air("Cafe", "", -60, 11);
+    r.fake.wifi.air.back().bssid[5] = 0x11;
+    CHECK(r.dev.begin());
+    r.settle();
+    std::string aps = r.value("/sys/network/wifi/accessPoints");
+    CHECK_EQ(at(aps, "0/bssid"), "\"10:11:12:13:14:40\"");
+    CHECK_EQ(at(aps, "1/bssid"), "\"10:11:12:13:14:24\"");
+    CHECK_EQ(at(aps, "2"), "{\"bssid\":\"10:11:12:13:14:11\",\"ssid\":\"Cafe\",\"channel\":11,\"rssi\":-60}");
+    CHECK_EQ(r.request(r.anon, rig::Op::Get, "/sys/network/wifi/accessPoints").status, Status::Unauthorized);
+    CHECK_EQ(r.set("/sys/network/wifi/accessPoints", "[]").status, Status::ReadOnly);
+    // A new scan replaces them.
+    r.fake.wifi.air.pop_back();
+    CHECK_EQ(r.request(r.admin, rig::Op::Set, "/sys/network/wifi/scan", {}, tesser::Query(), 200).status, Status::Ok);
+    CHECK_EQ(at(r.value("/sys/network/wifi/accessPoints"), "2"), "<missing>");
+}
+
 TEST(network_joins_the_access_point_set) {
     MeshRig r;
     CHECK(r.dev.begin());

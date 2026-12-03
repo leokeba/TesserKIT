@@ -217,6 +217,7 @@ private:
 
     // Nodes whose writes the service follows, by generation.
     tesser::Node* networksNode_ = nullptr;
+    tesser::Node* apsNode_ = nullptr;
     tesser::Node* mdnsNode_ = nullptr;
     Fingerprint apSettings_;  // what restarts the access point (secure mode included)
     tesser::Node* staStatus_ = nullptr;
