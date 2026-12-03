@@ -19,7 +19,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     """Answers from the server's `routes`: path -> (status, content type, body),
     a list of them (served in order, the last repeated), 'hang' (never
     answers), or 'close' (closes without a reply). Anything else gets its
-    `default`."""
+    `default`. A server's `on_write(path, method, body)` hook fires for every
+    non-GET before the reply, so a write can change what the device is."""
 
     protocol_version = 'HTTP/1.1'
 
@@ -28,9 +29,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def answer(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if n:
-            self.rfile.read(n)
+        body = self.rfile.read(n) if n else b''
         path = self.path[len('/api'):] if self.path.startswith('/api') else self.path
+        on_write = getattr(self.server, 'on_write', None)
+        if on_write and self.command != 'GET':
+            on_write(path, self.command, body)
         route = self.server.routes.get(path, self.server.default)
         if isinstance(route, list):
             # A sequence of replies for one path, served in order and the
@@ -61,10 +64,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, routes=None, default=(200, 'application/json', b'null')):
+    def __init__(self, routes=None, default=(200, 'application/json', b'null'), on_write=None):
         super().__init__(('127.0.0.1', 0), Handler)
         self.routes = dict(routes or {})
         self.default = default
+        self.on_write = on_write
         self.lock = threading.Lock()
         self.counts = {}
         self.release = threading.Event()
