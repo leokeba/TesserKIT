@@ -188,6 +188,8 @@ void describe(tesser::Object& o, WifiNetwork& n) {
                        : Check::fail(Status::InvalidValue, "a BSSID: 3a:07:16:43:fd:24, or empty for any");
         })
         .ui("placeholder", "any")
+        .ui("options", "/sys/network/wifi/accessPoints")  // picked from the last scan
+        .ui("optionsLabel", "ssid,channel,rssi")
         .ui("advanced");
     describeStatic(o, n.ip);
 }

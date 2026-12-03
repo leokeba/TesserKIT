@@ -294,13 +294,13 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
     powerSave *(p)     enum none, min, max (default min, ESP-IDF's; none with NowTp), Admin, advanced:
                          with NowTp the modem sleeps only while the station is connected, and frames arriving while it sleeps are lost (discovery announcements go missing, unicast frames fail after retries), so the default is none for that reason
     networks *(p)      keyed list (key "ssid"), ≤ 5, Admin, readAccess User:
-                         ssid ≤ 32, password (secret) ≤ 64, bssid (advanced: this access point only; empty: any),
+                         ssid ≤ 32, password (secret) ≤ 64, bssid (advanced: this access point only; empty: any; a select of accessPoints,
+                         ui.options with ui.optionsLabel "ssid,channel,rssi" and "any" from its placeholder),
                          static/ { enabled, ip, mask, gateway, dns } ui.collapsed;
                          elements are ui.form (saved whole, with Apply); ui.suggest "scan" (a scan's networks
                          are offered as new elements)
     accessPoints       read-only keyed list (key "bssid"), readAccess User, advanced: the last scan's access points,
-                         {bssid, ssid, channel, rssi}; where a network's bssid is picked from (ui.options, once
-                         TesserUI labels its choices and offers "any")
+                         {bssid, ssid, channel, rssi}; where a network's bssid is picked from
     scan               deferred action, Admin → [{ssid, rssi, channel, secure, accessPoints: [{bssid, rssi, channel}]}]
     status/            state (in words), connected, ssid, ip, rssi (watched, dBm), channel, bssid,
                          txPower (dBm, read-back of the driver: the factory default or NowTP's live value, the same register)
