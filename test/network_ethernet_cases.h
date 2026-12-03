@@ -130,7 +130,7 @@ TEST(network_ethernet_is_preferred) {
     CHECK_EQ(r.dev.address(), 0xC0A80132u);
     CHECK(memcmp(r.dev.addressMac(), r.dev.info().mac, 6) == 0);
     CHECK_EQ(r.value("/sys/network/ethernet/status/ip"), "\"\"");
-    CHECK_EQ(r.value("/sys/network/connection"), "\"Wi-Fi Home, 192.168.1.50\"");
+    CHECK_EQ(r.value("/sys/network/connection"), "\"Wi-Fi Home (channel 6), 192.168.1.50\"");
 
     // Plugged again: the station leaves.
     r.fake.ethernet.plug();

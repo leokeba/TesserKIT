@@ -649,7 +649,7 @@ TEST(network_station_says_why) {
     CHECK_EQ(r.set("/sys/network/wifi/networks/Home/password", "\"right-password\"").status, Status::Ok);
     r.settle();
     CHECK(r.net.connected());
-    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"connected\"");
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"connected on channel 6\"");
 }
 
 TEST(network_lost_disconnection_is_caught_up) {

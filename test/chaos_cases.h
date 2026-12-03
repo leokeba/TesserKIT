@@ -72,7 +72,7 @@ TEST(chaos_network_wifi_converges) {
         CHECK(r.net.connected());
         CHECK_EQ(r.value("/sys/network/wifi/status/connected"), "true");
         CHECK_EQ(r.value("/sys/network/wifi/status/ip"), "\"192.168.1.50\"");
-        CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"connected\"");
+        CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"connected on channel 6\"");
         CHECK(r.dev.state() == tesserkit::State::Online);
         CHECK(!r.fake.wifi.apUp);  // fallback: down 30 s after the station joined
         CHECK_EQ(r.value("/sys/network/ap/status/active"), "false");

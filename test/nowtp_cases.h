@@ -109,12 +109,17 @@ TEST(nowtp_channel_lock_prefers_the_channel) {
     CHECK_EQ(r.value("/sys/network/wifi/status/channel"), "6");  // not the stronger one on 1
     CHECK(r.fake.wifi.last.bssidSet);
     CHECK_EQ(int(r.fake.wifi.last.channel), 0);  // only a strict lock holds the driver to it
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"connected on channel 6\"");
+    CHECK_EQ(r.value("/sys/network/connection"), "\"Wi-Fi Home (channel 6), 192.168.1.50\"");
     // Gone from the channel: any access point rather than none.
     r.fake.wifi.air.pop_back();
     r.fake.wifi.drop();
     r.run(40000);
     CHECK(r.net.connected());
     CHECK_EQ(r.value("/sys/network/wifi/status/channel"), "1");
+    // Said where people look, so nobody gets lost.
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"connected on channel 1, not 6\"");
+    CHECK_EQ(r.value("/sys/network/connection"), "\"Wi-Fi Home (channel 1, not 6), 192.168.1.50\"");
 }
 
 TEST(nowtp_strict_channel_lock) {

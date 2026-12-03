@@ -88,6 +88,7 @@ public:
 
     void describe(tesser::Object& o) override;
     std::string connection() const;
+    void channelText(char* buf, size_t size) const;
     void migrate(uint32_t from, JsonObject settings) override;
 
     // The station joined a network.

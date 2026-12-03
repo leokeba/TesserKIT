@@ -505,9 +505,22 @@ void Network::describe(tesser::Object& o) {
     o.value("connection", [this] { return connection(); }).watch().ui("hidden");
 }
 
+// "channel 6", or "channel 6, not 1" when a channel lock wanted another (a
+// lock that only prefers it, which joined elsewhere).
+void Network::channelText(char* buf, size_t size) const {
+    int n = snprintf(buf, size, "channel %u", static_cast<unsigned>(linkChannel_));
+    if (lock_.channel && linkChannel_ != lock_.channel && n > 0 && static_cast<size_t>(n) < size) {
+        snprintf(buf + n, size - static_cast<size_t>(n), ", not %u", static_cast<unsigned>(lock_.channel));
+    }
+}
+
 std::string Network::connection() const {
     if (ethOnline_) return "Ethernet, " + ethIp_;
-    if (linkUp_) return "Wi-Fi " + linkSsid_ + ", " + linkIp_;
+    if (linkUp_) {
+        char ch[24];
+        channelText(ch, sizeof(ch));
+        return "Wi-Fi " + linkSsid_ + " (" + ch + "), " + linkIp_;
+    }
     if (apUp_) return "Access point, " + apIp_;
     return "Offline";
 }
@@ -1356,13 +1369,18 @@ bool reads(const std::string& s, std::string_view a, std::string_view b, std::st
 // last failure); the node's string is rebuilt only when that changes.
 void Network::updateStatus(uint32_t nowMs) {
     std::string_view pre, mid, post;  // the text: `pre`, then `mid`, then `post`
+    char ch[24];
     if (staMode_ == StationMode::Never) {
         pre = "off";
     } else if (networks_.empty()) {
         pre = "no network saved";
     } else {
         switch (sta_) {
-            case Sta::Connected: pre = "connected"; break;
+            case Sta::Connected:
+                channelText(ch, sizeof(ch));
+                pre = "connected on ";
+                mid = ch;
+                break;
             case Sta::Connecting:
                 pre = associated_ ? "getting an address from \"" : "joining \"";
                 mid = current_.ssid;
