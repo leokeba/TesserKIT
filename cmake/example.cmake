@@ -40,3 +40,16 @@ function(tesserkit_example_defaults files)
     file(WRITE "${CMAKE_BINARY_DIR}/args.defaults" "# From idf.py's -D options\n${text}\n")
     set(${files} ${${files}} "${CMAKE_BINARY_DIR}/args.defaults" PARENT_SCOPE)
 endfunction()
+
+# -DLTO=y: link-time optimisation of TesserKIT, TesserAPI and NowTP
+# (cmake/lto.cmake, DESIGN.md 15). Not a Kconfig option, so it doesn't go
+# through tesserkit_example_defaults; call tesserkit_example_lto() after
+# project(), when the components' libraries exist. Off by default until
+# boards have run an LTO image (card lto-hil).
+include("${CMAKE_CURRENT_LIST_DIR}/lto.cmake")
+
+function(tesserkit_example_lto)
+    if(LTO)
+        tesserkit_lto()
+    endif()
+endfunction()
