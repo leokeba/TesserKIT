@@ -2067,6 +2067,36 @@ All five taken by tesserapi-9c (2026-11-13), in the order A4, A1, A2 + A3, A5; i
 Mqtt and ArtNet were built ahead of the roadmap (2026-10-11), ArtNet for tiny-heliostat, and so were GitHub releases with the workflow that publishes them, and the Bluetooth and NowTp services with `examples/idf/full` (2026-10-11): phase 4's NowTP part, short of the synchronized sequence.
 Ethernet on the internal MAC came on 2026-10-12, for a Gledopto LED controller.
 
+### Flash room *(later)*
+
+The full image on a classic ESP32 had 34.5 KB free in its 1.75 MB slot in CI on 2026-12-04, with a 16 KB gate.
+The classic profile made its assertions silent that day (§11, Profiles), and footprint-room broke down what grew since v0.1.33 (TesserKIT +33 KB, NowTP +25 KB, TesserUI +16 KB).
+The candidates below were listed on 2026-12-04, with estimated savings.
+A measurement card (bench `full-room-measure`) builds full on ESP32 once per candidate, and Leo decides from its numbers.
+Leo's rule applies throughout: keep features, make large ones optional, and save space only where it costs no performance, clarity or ease of use.
+
+Without losing a feature:
+
+- **An announce-only mDNS responder** (about 25–30 KB): `espressif/mdns` takes 35 KB in full, and neither TesserKIT nor TesserAPI queries or browses (§5.2: the `.local` name, `_http` and `_tesser` with their TXT records).
+  A small responder for IPv4 on both interfaces, with probing and conflict renaming, would take a few KB.
+- **Link-time optimisation of TesserKIT, TesserAPI and NowTP** (perhaps 20–40 KB of their 500 KB of C++): `-flto` on those components only, if ESP-IDF's linker placement (IRAM functions) survives it.
+- **TesserAPI's callback glue, RemoteFile's lambdas and its three base64 encoders** (about 8 KB; bench card `tesserapi-shrink`).
+
+With a small cost, Leo's call:
+
+- **TLS without static RSA key exchange, CBC suites and CCM** (5–15 KB): GitHub and current MQTT brokers use ECDHE with AES-GCM or ChaCha20, and RSA signatures stay for certificate chains.
+  An old broker offering only CBC suites would no longer connect over mqtts.
+- **Silent ESP-IDF error checks** (`CONFIG_COMPILER_OPTIMIZATION_CHECKS_SILENT`, 5–10 KB): ESP-IDF's `ESP_RETURN_ON_*` messages go; their error codes still reach TesserKIT, which logs them.
+  The same trade as the silent assertions.
+- **Node help text as a build option** (about 15 KB of TesserKIT's 28 KB of strings): without it, the UI shows no explanations.
+
+Later, as an option (Leo, 2026-12-04):
+
+- **The web UI outside the firmware image** (79 KB, TesserUI's bundle): served from the files partition or a data partition, shipped beside the firmware.
+  It changes how updates keep the firmware and the UI in step, so it stays optional, with the embedded bundle the default.
+
+Ruled out: a new partition table (devices in the field can't change theirs by OTA, so every image must fit today's slot anyway), trimming Bluetooth further (it is already BLE only, as a peripheral), and lowering the log level (warnings already).
+
 ## 16. Decisions
 
 - **A library rather than a template:** ESP32-sveltekit's forks (helionext, spin-seq) carry the framework's code and diverge from upstream.
