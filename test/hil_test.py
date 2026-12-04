@@ -159,6 +159,12 @@ class BrokerProbe(unittest.TestCase):
         self.assertEqual(c[2:8], b'\x00\x04MQTT')  # protocol name
         self.assertEqual(c[8], 4)                  # MQTT 3.1.1
         self.assertEqual(c[9] & 0x02, 0x02)        # clean session
+        # The lengths say what was sent: a strict broker reads exactly the
+        # remaining length, and the client ID by its own length.
+        self.assertEqual(c[1], len(c) - 2)         # remaining length (one byte)
+        cid = int.from_bytes(c[12:14], 'big')
+        self.assertEqual(c[14:14 + cid], b'tesserkit-probe')
+        self.assertEqual(len(c), 14 + cid)
 
     def test_refused_broker(self):
         # A broker that answers CONNACK but refuses (not anonymous here).

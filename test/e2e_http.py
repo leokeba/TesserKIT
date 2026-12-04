@@ -202,8 +202,13 @@ def broker_reachable(broker, timeout=5):
     except OSError as e:
         return False, f'{type(e).__name__}: {e}'
     try:
-        # CONNECT: protocol MQTT 3.1.1, clean session, keepalive 60 s.
-        s.sendall(b'\x10\x19\x00\x04MQTT\x04\x02\x00\x3c\x00\x0dtesserkit-probe')
+        # CONNECT: protocol MQTT 3.1.1, clean session, keepalive 60 s, the
+        # lengths counted from the bytes (they once said 25 and 13 for 27 and
+        # 15: lenient brokers coped, a strict one would read the rest as
+        # another packet).
+        client = b'tesserkit-probe'
+        body = b'\x00\x04MQTT\x04\x02\x00\x3c' + len(client).to_bytes(2, 'big') + client
+        s.sendall(bytes([0x10, len(body)]) + body)
         connack = _recv_exact(s, 4)
     except (socket.timeout, TimeoutError):
         return False, f'timed out after {timeout} s'
