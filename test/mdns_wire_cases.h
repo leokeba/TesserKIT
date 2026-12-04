@@ -12,6 +12,7 @@
 
 namespace mdns_wire_cases {
 
+using tesserkit::mdns::kHostTtl;
 using tesserkit::mdns::Message;
 using tesserkit::mdns::Type;
 
@@ -128,6 +129,44 @@ TEST(mdns_equal_name) {
     CHECK(equalName("_HTTP._TCP.local", "_http._tcp.local"));
     CHECK(!equalName("myhost.local", "myhost2.local"));
     CHECK(!equalName("myhost.local", "myhost"));
+}
+
+// An A record in the answer section (RFC 1035 section 3.4): owner name,
+// type A, class IN with the cache-flush bit (it is a unique record, RFC
+// 6762 section 10.2), TTL, rdlength 4, the address.
+TEST(mdns_a_record) {
+    Message m;
+    m.answer();  // QR=1, AA=1 -> flags 0x8400
+    const uint8_t ip[4] = {192, 168, 1, 59};
+    CHECK(m.addA(Message::Section::Answer, "myhost.local", ip, kHostTtl, true));
+    std::string want;
+    raw(want, "\x00\x00" "\x84\x00"                      // ID, flags: QR=1, AA=1
+               "\x00\x00" "\x00\x01" "\x00\x00" "\x00\x00", 12);  // counts
+    raw(want, "\x06" "myhost" "\x05" "local" "\x00", 14);  // owner name
+    raw(want, "\x00\x01", 2);                 // type A
+    raw(want, "\x80\x01", 2);                 // class IN | cache-flush
+    raw(want, "\x00\x00\x00\x78", 4);         // TTL 120 s
+    raw(want, "\x00\x04", 2);                 // rdlength
+    raw(want, "\xc0\xa8\x01\x3b", 4);         // 192.168.1.59
+    expectBytes(m.bytes(), want);
+}
+
+// The cache-flush bit is a flag, not a rule: without it the class is plain IN.
+TEST(mdns_a_record_no_flush) {
+    Message m;
+    m.answer();
+    const uint8_t ip[4] = {10, 0, 0, 2};
+    CHECK(m.addA(Message::Section::Answer, "myhost.local", ip, kHostTtl, false));
+    std::string want;
+    raw(want, "\x00\x00" "\x84\x00"
+               "\x00\x00" "\x00\x01" "\x00\x00" "\x00\x00", 12);
+    raw(want, "\x06" "myhost" "\x05" "local" "\x00", 14);
+    raw(want, "\x00\x01", 2);                 // type A
+    raw(want, "\x00\x01", 2);                 // class IN
+    raw(want, "\x00\x00\x00\x78", 4);         // TTL 120 s
+    raw(want, "\x00\x04", 2);                 // rdlength
+    raw(want, "\x0a\x00\x00\x02", 4);         // 10.0.0.2
+    expectBytes(m.bytes(), want);
 }
 
 }  // namespace mdns_wire_cases

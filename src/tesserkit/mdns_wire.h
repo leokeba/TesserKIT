@@ -16,10 +16,12 @@ namespace mdns {
 enum class Type : uint16_t { A = 1, PTR = 12, TXT = 16, SRV = 33, NSEC = 47, ANY = 255 };
 
 // The Internet class (RFC 1035). In a question, its top bit is the
-// unicast-response bit (RFC 6762 section 5.4); in an answer's class, it is
-// the cache-flush bit (section 10.2).
+// unicast-response bit (RFC 6762 section 5.4); in a record's class, it is
+// the cache-flush bit (section 10.2) -- the same position, so the two
+// constants are equal on purpose.
 constexpr uint16_t kClassIn = 1;
 constexpr uint16_t kQu = 0x8000;
+constexpr uint16_t kFlush = 0x8000;
 
 // Tesser's TTLs: host records (A) and service records (PTR, SRV, TXT),
 // RFC 6762 section 9.
@@ -45,6 +47,11 @@ public:
 
     bool addQuestion(std::string_view name, Type type, bool qu = false);
 
+    // An A record (RFC 1035 section 3.4): the IPv4 address in the rdata.
+    // The cache-flush bit goes on the class of unique records only (RFC
+    // 6762 section 10.2).
+    bool addA(Section section, std::string_view name, const uint8_t ip[4], uint32_t ttl, bool flush);
+
     const std::vector<uint8_t>& bytes() const { return buf_; }
 
 private:
@@ -52,8 +59,14 @@ private:
     // in it (RFC 1035 section 4.1.4). False if it has an empty label or is
     // longer than 255 bytes.
     bool name(std::string_view name);
+    // One resource record (RFC 1035 section 4.1.3): the owner name,
+    // compressed; type; class with the cache-flush bit when `flush`; TTL;
+    // rdlength; the rdata. False if the name can't be written or the rdata
+    // would not fit an rdlength.
+    bool record(Section section, std::string_view owner, Type type, uint32_t ttl, bool flush, const uint8_t* rdata, size_t n);
     void patchHeader();
     void push16(uint16_t v);
+    void push32(uint32_t v);
 
     std::vector<uint8_t> buf_;                      // the message, its 12-byte header first
     uint16_t flags_ = 0;

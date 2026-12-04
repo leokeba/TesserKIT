@@ -48,6 +48,23 @@ bool Message::addQuestion(std::string_view n, Type type, bool qu) {
     return true;
 }
 
+bool Message::addA(Section section, std::string_view owner, const uint8_t ip[4], uint32_t ttl, bool flush) {
+    return record(section, owner, Type::A, ttl, flush, ip, 4);
+}
+
+bool Message::record(Section section, std::string_view owner, Type type, uint32_t ttl, bool flush, const uint8_t* rdata, size_t n) {
+    if (n > 0xFFFF) return false;
+    if (!name(owner)) return false;
+    push16(static_cast<uint16_t>(type));
+    push16(flush ? static_cast<uint16_t>(kClassIn | kFlush) : kClassIn);
+    push32(ttl);
+    push16(static_cast<uint16_t>(n));
+    buf_.insert(buf_.end(), rdata, rdata + n);
+    counts_[static_cast<size_t>(section)]++;
+    patchHeader();
+    return true;
+}
+
 bool Message::name(std::string_view name) {
     std::vector<std::string> labels;
     std::vector<size_t> pos;
@@ -101,6 +118,11 @@ void Message::patchHeader() {
 void Message::push16(uint16_t v) {
     buf_.push_back(static_cast<uint8_t>(v >> 8));
     buf_.push_back(static_cast<uint8_t>(v & 0xFF));
+}
+
+void Message::push32(uint32_t v) {
+    push16(static_cast<uint16_t>(v >> 16));
+    push16(static_cast<uint16_t>(v & 0xFFFF));
 }
 
 }  // namespace mdns
