@@ -1,0 +1,133 @@
+// The mDNS wire format (docs/DESIGN.md section 5.2): names with compression,
+// and the messages an announce-only responder builds or receives.
+// The expected packets are built byte by byte from RFC 1035's layout
+// (section 4.1) and RFC 6762's rules.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "check.h"
+#include "tesserkit/mdns_wire.h"
+
+namespace mdns_wire_cases {
+
+using tesserkit::mdns::Message;
+using tesserkit::mdns::Type;
+
+std::string hex(uint8_t v) {
+    static const char* d = "0123456789abcdef";
+    return std::string("0x") + d[v >> 4] + d[v & 0xF];
+}
+
+// Appends exactly `n` bytes to `out`: operator+= would stop at the first NUL,
+// and a packet's bytes are its bytes.
+void raw(std::string& out, const char* p, size_t n) { out.append(p, n); }
+
+// `got` against the expected packet, byte by byte.
+void expectBytes(const std::vector<uint8_t>& got, const std::string& want) {
+    if (got.size() != want.size()) {
+        check::fail(__FILE__, __LINE__, "packet size " + std::to_string(got.size()) + " != " +
+                        std::to_string(want.size()));
+        return;
+    }
+    for (size_t i = 0; i < got.size(); i++) {
+        if (got[i] != static_cast<uint8_t>(want[i])) {
+            check::fail(__FILE__, __LINE__, "byte " + std::to_string(i) + ": got " + hex(got[i]) +
+                            ", want " + hex(static_cast<uint8_t>(want[i])));
+            return;
+        }
+    }
+}
+
+// What avahi and dns-sd send for `dns-sd -Q myhost.local A`: ID zero, no
+// flags (a query), one question, the name in labels, type A, class IN.
+TEST(mdns_query_packet) {
+    Message m;
+    m.query();
+    CHECK(m.addQuestion("myhost.local", Type::A));
+    std::string want;
+    raw(want, "\x00\x00", 2);                 // ID
+    raw(want, "\x00\x00", 2);                 // flags: QR=0, nothing else (RFC 6762 section 18)
+    raw(want, "\x00\x01"                      // QDCOUNT
+               "\x00\x00"                     // ANCOUNT
+               "\x00\x00"                     // NSCOUNT
+               "\x00\x00", 8);                // ARCOUNT
+    raw(want, "\x06" "myhost" "\x05" "local" "\x00", 14);  // the question's name
+    raw(want, "\x00\x01", 2);                 // type A
+    raw(want, "\x00\x01", 2);                 // class IN
+    expectBytes(m.bytes(), want);
+}
+
+// The unicast-response (QU) bit is the top bit of a question's class
+// (RFC 6762 section 5.4).
+TEST(mdns_query_qu_bit) {
+    Message m;
+    m.query();
+    CHECK(m.addQuestion("myhost.local", Type::A, true));
+    std::string want;
+    raw(want, "\x00\x00" "\x00\x00"
+               "\x00\x01" "\x00\x00" "\x00\x00" "\x00\x00", 12);  // ID, flags, counts
+    raw(want, "\x06" "myhost" "\x05" "local" "\x00", 14);         // the question's name
+    raw(want, "\x00\x01", 2);                                     // type A
+    raw(want, "\x80\x01", 2);                                     // class IN | QU
+    expectBytes(m.bytes(), want);
+}
+
+// Two questions sharing the ".local" suffix: the second name is its first
+// label and a pointer to the ".local" already written (RFC 1035 section
+// 4.1.4). "local" starts at offset 19 (0x13): after the 12-byte header,
+// "myhost" takes 7 bytes.
+TEST(mdns_name_compression) {
+    Message m;
+    m.query();
+    CHECK(m.addQuestion("myhost.local", Type::A));
+    CHECK(m.addQuestion("otherhost.local", Type::A));
+    std::string want;
+    raw(want, "\x00\x00" "\x00\x00"
+               "\x00\x02" "\x00\x00" "\x00\x00" "\x00\x00", 12);   // ID, flags, counts
+    raw(want, "\x06" "myhost" "\x05" "local" "\x00" "\x00\x01" "\x00\x01", 18);
+    raw(want, "\x09" "otherhost" "\xC0\x13" "\x00\x01" "\x00\x01", 16);
+    expectBytes(m.bytes(), want);
+}
+
+// Compression is case-insensitive (RFC 6762 section 2): the second name's
+// "LOCAL" is compressed against the first's "local", so the packets are
+// identical byte for byte.
+TEST(mdns_name_compression_case_insensitive) {
+    Message m;
+    m.query();
+    CHECK(m.addQuestion("myhost.local", Type::A));
+    CHECK(m.addQuestion("otherhost.LOCAL", Type::A));
+    std::string want;
+    raw(want, "\x00\x00" "\x00\x00"
+               "\x00\x02" "\x00\x00" "\x00\x00" "\x00\x00", 12);   // ID, flags, counts
+    raw(want, "\x06" "myhost" "\x05" "local" "\x00" "\x00\x01" "\x00\x01", 18);
+    raw(want, "\x09" "otherhost" "\xC0\x13" "\x00\x01" "\x00\x01", 16);
+    expectBytes(m.bytes(), want);
+}
+
+// A label over 63 characters, or a name over 255 bytes, is refused, and the
+// message is left as it was (RFC 1035 section 4.1.3).
+TEST(mdns_name_too_long) {
+    Message m;
+    m.query();
+    CHECK(m.addQuestion("myhost.local", Type::A));
+    size_t before = m.bytes().size();
+    CHECK(!m.addQuestion(std::string(64, 'a') + ".local", Type::A));
+    std::string longName;
+    for (int i = 0; i < 30; i++) longName += "abcdefghijklmn.";  // 15 labels of 14: 285 bytes
+    CHECK(!m.addQuestion(longName, Type::A));
+    CHECK_EQ(m.bytes().size(), before);
+}
+
+// Names compare case-insensitively (RFC 6762 section 2).
+TEST(mdns_equal_name) {
+    using tesserkit::mdns::equalName;
+    CHECK(equalName("MyHost.LOCAL", "myhost.local"));
+    CHECK(equalName("_HTTP._TCP.local", "_http._tcp.local"));
+    CHECK(!equalName("myhost.local", "myhost2.local"));
+    CHECK(!equalName("myhost.local", "myhost"));
+}
+
+}  // namespace mdns_wire_cases

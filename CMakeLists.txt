@@ -4,6 +4,7 @@ set(TESSERKIT_CORE_SRCS
     src/tesserkit/image.cpp
     src/tesserkit/system.cpp
     src/tesserkit/network.cpp
+    src/tesserkit/mdns_wire.cpp
     src/tesserkit/time_service.cpp
     src/tesserkit/firmware.cpp
     src/tesserkit/backup.cpp
