@@ -1753,6 +1753,7 @@ CI enforces the room left in the app partition (§13: every release's image leav
   Applications can do the same.
 - **The full example's room:** with every service it outgrew its 1.75 MB slot's 16 KB margin on the classic ESP32 and the ESP32-S3 (CI, 2026-10-15: 14.9 and 14.0 KB free).
   Its sdkconfig makes assertions silent (`CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT`), which saves about 59 KB: a failed assert still panics with a backtrace and a core dump, whose address gives the file and line, but the console no longer prints them.
+  The `classic` profile does the same since 2026-12-04 (it had given the strings back on 2026-10-22, when it had room); `psram` keeps them.
   Applications choose for themselves.
 - **Arduino:** the Minimal sketch with every first-release service is 1.18 MB on ESP32 and ESP32-C3, within the default table's 1.25 MB slot (1.21 MB on ESP32 as of 2026-10-11, with that day's TesserAPI and TesserUI; 1.24 MB with ArtNet).
   With Mqtt it is 1.36 MB on ESP32: Arduino's prebuilt esp-mqtt can't drop its transports, so such a sketch needs a larger app slot (`min_spiffs.csv`, or TesserKIT's tables).
@@ -1795,7 +1796,7 @@ So `examples/idf/full` comes in three profiles, chosen with `-DPROFILE=<name>`, 
 | Profile | Services | Memory settings | Released for | Image (local ESP-IDF 6.2, 2026-10-22) |
 |---|---|---|---|---|
 | `full` (the default) | every service and transport | silent assertions, six Wi-Fi receive buffers, TLS buffers allocated as needed, ESP-IDF's common CA bundle (below) | ESP32, ESP32-C3 (without Bluetooth, which doesn't fit its slot there), ESP32-S3: `tesserkit-full-<target>` | ESP32: 1,784,272 bytes, 50 KB free in the files table's 1.75 MB slot |
-| `classic` | every service but Bluetooth: a node or a gateway, on Wi-Fi or Ethernet | assertions with their file and line (about 59 KB of flash), ESP-IDF's ten Wi-Fi receive buffers (about 6.4 KB of heap) | ESP32: `tesserkit-classic-esp32`, and `tesserkit-classic-gledopto-esp32` with `-DETHERNET_BOARD=gledopto` | 1,675,936 bytes, 155 KB free (Bluetooth's controller and NimBLE: 162 KB of flash, about 48 KB of heap); with the Gledopto's Ethernet 1,714,976 bytes, 117 KB free |
+| `classic` | every service but Bluetooth: a node or a gateway, on Wi-Fi or Ethernet | silent assertions, as in `full` (with their file and line they took about 39 KB of the slot by 2026-12-04), ESP-IDF's ten Wi-Fi receive buffers (about 6.4 KB of heap) | ESP32: `tesserkit-classic-esp32`, and `tesserkit-classic-gledopto-esp32` with `-DETHERNET_BOARD=gledopto` | 1,675,936 bytes, 155 KB free (Bluetooth's controller and NimBLE: 162 KB of flash, about 48 KB of heap); with the Gledopto's Ethernet 1,714,976 bytes, 117 KB free |
 | `psram` | every service and transport | allocations of 4 KB and more, Wi-Fi's and lwIP's buffers, TLS and NimBLE in PSRAM; assertions with their strings, ten receive buffers; `tesserkit_8mb_files.csv` (3 MB slots) | ESP32-S3 with 8 MB of flash and octal PSRAM (N8R8 modules): `tesserkit-psram-esp32s3` | 1,845,808 bytes, 1.24 MB free in the 3 MB slot |
 
 - **The full set targets the ESP32-S3 or a board with PSRAM:** the `psram` profile.
