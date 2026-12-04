@@ -261,6 +261,36 @@ def mqtt_end(dev, token, name='mqtt'):
         check(f'{name}_settings_restored', dev.request('PATCH', '/sys/mqtt', token)[0] == 200)
 
 
+SERIAL_OPEN = ('keep', 'release')
+
+
+def open_serial(port, mode='keep', baud=115200, timeout=0.1):
+    """A board's console port, opened without resetting it when the board
+    allows (docs/DEVELOPING.md, "Opening a port without a reset"). An ESP
+    board resets through EN when RTS and DTR disagree. keep (the default)
+    leaves both as the driver raises them, together, and keeps them so when
+    the port closes (HUPCL cleared). release drops both before opening, DTR
+    first: the old way, which resets most boards on open."""
+    import serial
+    if mode not in SERIAL_OPEN:
+        raise ValueError(f'serialOpen {mode!r} is none of ' + ', '.join(SERIAL_OPEN))
+    s = serial.Serial()
+    s.port, s.baudrate, s.timeout = port, baud, timeout
+    if mode == 'release':
+        s.dtr = False
+        s.rts = False
+    s.open()
+    if mode == 'keep':
+        try:
+            import termios
+            attrs = termios.tcgetattr(s.fd)
+            attrs[2] &= ~termios.HUPCL
+            termios.tcsetattr(s.fd, termios.TCSANOW, attrs)
+        except (ImportError, OSError, AttributeError):
+            pass
+    return s
+
+
 def _report_crash(kind, value, tb):
     if not issubclass(kind, KeyboardInterrupt):
         global FAIL

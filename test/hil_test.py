@@ -615,7 +615,7 @@ class JoinNode(unittest.TestCase):
         self.waited = []
         self.poll, hil.JOIN_POLL_S = hil.JOIN_POLL_S, 0.1
         self.saved = hil.open_line, hil.wait_up
-        hil.open_line = lambda port: self.lines[port]
+        hil.open_line = lambda port, mode='keep': self.lines[port]
         hil.wait_up = lambda boards, settle: self.waited.append([b['name'] for b in boards])
 
     def tearDown(self):

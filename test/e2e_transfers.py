@@ -9,8 +9,8 @@ Usage:
       [--peer-image <build>/tesserkit_full.bin] [--no-serial-firmware]
 
 The device (and the peer) run examples/idf/full: Files, Backup, Firmware,
-NowTp with the peer mounted under /peers. Opening the serial port resets the
-board, so the script waits for it to be online again first.
+NowTp with the peer mounted under /peers. Opening the serial port may reset
+the board (--serial-open), so the script waits for it to be online first.
 
 Serial: a file uploaded to /sys/files and read back, the settings backup
 downloaded and restored (restartAfter off meanwhile, then put back), the core
@@ -62,15 +62,8 @@ class Http:
 
 
 class Serial:
-    def __init__(self, port):
-        import serial
-        self.s = serial.Serial()
-        self.s.port = port
-        self.s.baudrate = 115200
-        self.s.timeout = 0.1
-        self.s.dtr = False
-        self.s.rts = False
-        self.s.open()
+    def __init__(self, port, mode='keep'):
+        self.s = e2e.open_serial(port, mode)
         self.buf = b''
         self.next_id = 1
 
@@ -344,6 +337,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--http', required=True)
     ap.add_argument('--serial')
+    ap.add_argument('--serial-open', choices=e2e.SERIAL_OPEN, default='keep',
+                    help='how to open --serial without resetting the board (the boards file\'s "serialOpen")')
     ap.add_argument('--peer')
     ap.add_argument('--image')
     # The peer's own build when it differs from the gateway's (an Ethernet
@@ -357,8 +352,8 @@ def main():
     host, port = url.host, url.port
 
     if args.serial:
-        line = Serial(args.serial)
-        # Opening the port may have reset the board.
+        line = Serial(args.serial, args.serial_open)
+        # Opening the port may have reset the board (with --serial-open release, most do).
         time.sleep(2)
         if not check('device online', dev.wait(lambda: dev.get('/sys/status/state') == 'online', 60, 'the device')):
             return 1

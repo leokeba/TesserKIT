@@ -206,15 +206,10 @@ def ws_bench(ip, n=5):
     return stats(handshakes), stats(snapshots), stats(changes)
 
 
-def serial_bench(port, n=30):
-    import serial
-    s = serial.Serial()
-    s.port = port
-    s.baudrate = 115200
-    s.timeout = 0.2
-    s.dtr = False
-    s.rts = False
-    s.open()
+def serial_bench(port, n=30, mode='keep'):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from e2e_http import open_serial
+    s = open_serial(port, mode, timeout=0.2)
     time.sleep(1)
     lat = []
     for i in range(n):
@@ -493,7 +488,7 @@ def main():
         if not b.get('port'):
             continue
         try:
-            st = serial_bench(b['port'])
+            st = serial_bench(b['port'], mode=b.get('serialOpen', 'keep'))
             note('Serial', b['name'], True, fmt(st))
         except Exception as e:
             note('Serial', b['name'], False, repr(e))

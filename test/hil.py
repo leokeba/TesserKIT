@@ -223,19 +223,15 @@ def post(url, value, timeout=10):
 class Line:
     """TesserAPI's envelopes on a board's serial port: a JSON line each way,
     matched by id. It doesn't go through Wi-Fi, so neither a freeze nor the
-    board's own reconnection loses a reply. Opening a CH340 or CP2102 port
-    may restart the board."""
+    board's own reconnection loses a reply.
 
-    def __init__(self, port):
-        import serial
-        self.s = serial.Serial()
-        self.s.port = port
-        self.s.baudrate = 115200
-        self.s.timeout = 0.1
-        self.s.dtr = False
-        self.s.rts = False
-        self.s.open()
-        time.sleep(2)  # a restart's boot messages, then a clean line
+    The board's "serialOpen" says how to open its port without a reset
+    (e2e_http.open_serial)."""
+
+    def __init__(self, port, mode='keep'):
+        from e2e_http import open_serial
+        self.s = open_serial(port, mode)
+        time.sleep(0.5 if mode == 'keep' else 2)  # after a restart: its boot messages, then a clean line
         self.s.reset_input_buffer()
         self.s.write(b'\n')
         self.buf = b''
@@ -272,9 +268,10 @@ open_line = Line  # the host tests put a fake board here
 
 def serial_pin(b, bssid, wait):
     """Over board b's serial port: check its MAC, wait for its station
-    (opening the port may have restarted it), pin its network to `bssid` if
-    it is elsewhere and wait for it there. True when it was moved."""
-    line = open_line(b['port'])
+    (opening the port may have restarted it: see "serialOpen"), pin its
+    network to `bssid` if it is elsewhere and wait for it there. True when it
+    was moved."""
+    line = open_line(b['port'], b.get('serialOpen', 'keep'))
     try:
         start = time.time()
         mac = None
@@ -428,6 +425,8 @@ def validate_boards(cfg):
             problems.append(f'{name}: missing "mac"')
         if not b.get('port'):
             problems.append(f'{name}: missing "port"')
+        if b.get('serialOpen', 'keep') not in ('keep', 'release'):
+            problems.append(f'{name}: serialOpen {b["serialOpen"]!r} is not keep or release')
         role = b.get('role')
         roles = [role] if isinstance(role, str) else (role if isinstance(role, list) else [])
         for r in roles:
@@ -527,7 +526,7 @@ def main():
             cmd += ['--peer-image', images.get(peer.get('build', 'full'),
                                                os.path.join(work, f"build-{peer.get('build', 'full')}", 'tesserkit_full.bin'))]
         if gw.get('port'):
-            cmd += ['--serial', gw['port']]
+            cmd += ['--serial', gw['port'], '--serial-open', gw.get('serialOpen', 'keep')]
         suite('transfers', cmd, boards, floors, work)
     if len(boards) >= 2 and want('udp'):
         suite('udp', ['test/e2e_udp.py'] + [b['url'] for b in boards], boards, floors, work)
