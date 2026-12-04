@@ -512,6 +512,225 @@ class MqttFake(http.server.ThreadingHTTPServer):
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
 
 
+class MqttBroker:
+    """A small MQTT 3.1.1 broker for the host run of test/e2e_services.py: one
+    client at a time, QoS0 pushes and PUBACKs for its QoS1 commands, no
+    retained or session bookkeeping beyond the current {on, brightness} state
+    and the base topic it lives at. Every /set publish is answered on its
+    /result topic with a garbled payload (a gateway serving its error page
+    instead of JSON) — the bug under test."""
+
+    def __init__(self, garbled=HTML_PAGE[2], on_state=None):
+        self.garbled = garbled
+        self.on_state = on_state
+        self.lock = threading.Lock()
+        self.send_lock = threading.Lock()
+        self.stopped = threading.Event()
+        self.state = {'on': True, 'brightness': 128}
+        self.base = None
+        self.orig = None
+        self.bases = []
+        self.conn = None
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(('127.0.0.1', 0))
+        self.sock.listen(5)
+        threading.Thread(target=self._accept, daemon=True).start()
+        threading.Thread(target=self._heartbeat, daemon=True).start()
+
+    @property
+    def port(self):
+        return self.sock.getsockname()[1]
+
+    def stop(self):
+        self.stopped.set()
+        with self.lock:
+            conn, sock = self.conn, self.sock
+            self.conn = self.sock = None
+        for s in (conn, sock):
+            if s is not None:
+                s.close()
+
+    def set_prefix(self, prefix):
+        new = prefix or self.orig
+        with self.lock:
+            if not new or new == self.base:
+                return
+            old, self.base = self.base, new
+        pairs = [(old + '/status', b'offline')] if old else []
+        pairs += self._state_pairs()
+        self._emit(pairs)
+
+    def set_brightness(self, value):
+        try:
+            v = int(value)
+        except (TypeError, ValueError):
+            return
+        with self.lock:
+            self.state['brightness'] = v
+            base = self.base
+        if base is not None:
+            self._emit([(base + '/led/brightness', str(v).encode())])
+        self._changed()
+
+    def restart(self):
+        self._emit(self._state_pairs())
+
+    def _changed(self):
+        if self.on_state is not None:
+            with self.lock:
+                state = dict(self.state)
+            self.on_state(state)
+
+    def _state_pairs(self):
+        with self.lock:
+            base, brightness = self.base, str(self.state['brightness'])
+        if base is None:
+            return []
+        return [(base + '/status', b'online'),
+                (base + '/led/brightness', brightness.encode()),
+                (base + '/sys/status/state', b'"online"')]
+
+    def _emit(self, pairs):
+        with self.lock:
+            conn = self.conn
+        if conn is None:
+            return
+        for topic, body in pairs:
+            self._send(conn, self._publish_packet(topic, body))
+
+    def _send(self, conn, data):
+        with self.send_lock:
+            try:
+                conn.sendall(data)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _publish_packet(topic, body):
+        # QoS0 PUBLISH: the remaining length covers the length-prefixed topic
+        # and the payload; there is no payload-length field, the payload is
+        # whatever the remaining length leaves after the topic.
+        t = topic.encode()
+        rem = 2 + len(t) + len(body)
+        length = bytes([rem]) if rem < 128 else bytes([(rem & 0x7f) | 0x80, rem >> 7])
+        return b'\x30' + length + bytes([len(t) >> 8, len(t) & 0xff]) + t + body
+
+    def _heartbeat(self):
+        while not self.stopped.wait(1):
+            with self.lock:
+                base = self.base
+            if base is not None:
+                self._emit([(base + '/status', b'online')])
+
+    @staticmethod
+    def _packet_in(conn):
+        try:
+            first = conn.recv(1)
+            if not first:
+                return None
+            kind, flags = first[0] >> 4, first[0] & 0x0f
+            value, mult = 0, 1
+            while True:
+                part = conn.recv(1)
+                if not part:
+                    return None
+                value += (part[0] & 0x7f) * mult
+                if not part[0] & 0x80:
+                    break
+                mult *= 128
+            body = b''
+            while len(body) < value:
+                chunk = conn.recv(value - len(body))
+                if not chunk:
+                    return None
+                body += chunk
+        except OSError:
+            return None
+        return kind, flags, body
+
+    @staticmethod
+    def _topic(body):
+        n = body[0] << 8 | body[1]
+        return body[2:2 + n].decode(), body[2 + n:]
+
+    def _accept(self):
+        sock = self.sock
+        while not self.stopped.is_set():
+            try:
+                conn, _addr = sock.accept()
+            except OSError:
+                return
+            with self.lock:
+                old, self.conn = self.conn, conn
+            if old is not None:
+                old.close()
+            threading.Thread(target=self._connloop, args=(conn,), daemon=True).start()
+
+    def _connloop(self, conn):
+        try:
+            while not self.stopped.is_set():
+                pkt = self._packet_in(conn)
+                if pkt is None:
+                    return
+                kind, flags, body = pkt
+                if kind == 0x1:       # CONNECT
+                    self._send(conn, b'\x20\x02\x00\x00')
+                elif kind == 0x8:     # SUBSCRIBE
+                    self._subscribe(conn, body)
+                elif kind == 0x3:     # PUBLISH
+                    self._publish(conn, flags, body)
+                elif kind == 0xc:     # PINGREQ
+                    self._send(conn, b'\xd0\x00')
+                elif kind == 0xe:     # DISCONNECT
+                    return
+        finally:
+            conn.close()
+
+    def _subscribe(self, conn, body):
+        pid = body[0] << 8 | body[1]
+        self._send(conn, b'\x90\x03' + bytes([pid >> 8, pid & 0xff]) + b'\x01')
+        topic, _ = self._topic(body[2:])
+        if not topic.endswith('/#'):
+            return
+        base = topic[:-2]
+        with self.lock:
+            if self.orig is None:
+                self.orig = base
+            if base not in self.bases:
+                self.bases.append(base)
+            if self.base is None:
+                self.base = base
+            push = base == self.base
+        if push:
+            self._emit(self._state_pairs())
+
+    def _publish(self, conn, flags, body):
+        qos = (flags >> 1) & 0x03
+        topic, rest = self._topic(body)
+        if qos > 0:
+            pid = rest[0] << 8 | rest[1]
+            payload = rest[2:]
+            self._send(conn, b'\x40\x02' + bytes([pid >> 8, pid & 0xff]))
+        else:
+            payload = rest
+        pairs = []
+        if topic.endswith('/set'):
+            stem, _, cmd = topic[:-4].rpartition('/')
+            if cmd == 'brightness' and payload.strip().isdigit():
+                with self.lock:
+                    self.state['brightness'] = int(payload.strip())
+                    value = str(self.state['brightness'])
+                pairs.append((stem, value.encode()))
+            elif cmd == 'on' and payload in (b'true', b'false'):
+                with self.lock:
+                    self.state['on'] = payload == b'true'
+                pairs.append((stem, payload))
+        pairs.append((topic[:-4] + '/result', self.garbled))
+        self._emit(pairs)
+        self._changed()
+
+
 class UdpFake(http.server.ThreadingHTTPServer):
     """A Tesser device for host runs of test/e2e_udp.py: its HTTP surface and
     the UDP semantics behind /sys/udp/send, applied in-process to the peers

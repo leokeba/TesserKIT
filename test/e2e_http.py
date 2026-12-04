@@ -98,6 +98,17 @@ def field(v, key):
     return v.get(key) if isinstance(v, dict) else None
 
 
+def json_field(v, key):
+    """field() on a body that should be JSON but may be garbled (an HTML error
+    page, say) or missing (None): the decode fails to None instead of raising,
+    so the check that used it fails with a line and the script goes on."""
+    try:
+        v = json.loads(v)
+    except (TypeError, ValueError):
+        return None
+    return field(v, key)
+
+
 def failed(method, path, error):
     check(f'http {method} {path}', False, error)
 

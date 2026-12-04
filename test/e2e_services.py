@@ -21,7 +21,6 @@ device with an admin account (as test/e2e_device.py leaves it) is signed in
 to with --user and --password.
 """
 import argparse
-import json
 import socket
 import struct
 import sys
@@ -29,7 +28,7 @@ import threading
 import time
 
 import e2e_http as e2e
-from e2e_http import check, field, mqtt_begin, mqtt_end
+from e2e_http import check, field, json_field, mqtt_begin, mqtt_end
 
 
 def wait_for(fn, timeout=5.0, step=0.1):
@@ -176,7 +175,7 @@ def test_mqtt(dev, host, port):
     t = time.time()
     b.publish(pre + '/led/brightness/set', '42')
     result = b.wait(pre + '/led/brightness/result', since=t)
-    check('mqtt_command_result', result and json.loads(result)['status'] == 'ok', result)
+    check('mqtt_command_result', result and json_field(result, 'status') == 'ok', result)
     check('mqtt_command_applied', wait_for(lambda: field(dev.value('/led'), 'brightness') == 42), dev.value('/led'))
 
     t = time.time()
@@ -187,7 +186,7 @@ def test_mqtt(dev, host, port):
     t = time.time()
     b.publish(pre + '/sys/mqtt/enabled/set', 'false')
     result = b.wait(pre + '/sys/mqtt/enabled/result', since=t)
-    check('mqtt_command_user_access', result and json.loads(result)['status'] == 'unauthorized', result)
+    check('mqtt_command_user_access', result and json_field(result, 'status') == 'unauthorized', result)
     check('mqtt_still_enabled', dev.value('/sys/mqtt/enabled') is True)
 
     # New prefix: the session restarts, the old one says offline.

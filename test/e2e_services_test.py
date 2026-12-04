@@ -2,6 +2,7 @@
 """Host cases for test/e2e_services.py against a device that isn't there or answers garbage: no board needed. Also of mqtt_begin/mqtt_end against a fake /sys/mqtt."""
 import contextlib
 import io
+import json
 import os
 import socket
 import subprocess
@@ -10,14 +11,14 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from e2e_fakes import ArtNetServer, MqttFake, Server, dead_port, dead_url  # noqa: E402
+from e2e_fakes import ArtNetServer, HTML_PAGE, MqttBroker, MqttFake, Server, dead_port, dead_url  # noqa: E402
 import e2e_http  # noqa: E402
 
 
 class Scripts(unittest.TestCase):
-    def run_script(self, *args, timeout=120):
-        p = subprocess.run([sys.executable, os.path.join(HERE, args[0])] + list(args[1:]),
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
+    def run_script(self, *args, timeout=120, prefix=None):
+        cmd = (prefix or [sys.executable]) + [os.path.join(HERE, args[0])] + list(args[1:])
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
         return p.returncode, p.stdout
 
     def assert_clean_failure(self, rc, out):
@@ -103,6 +104,44 @@ class Scripts(unittest.TestCase):
         self.assertIn(f'SKIP mqtt: broker {broker} unreachable (', out)
         self.assertNotIn('FAIL ', out)
         self.assertIn('DONE pass=0 fail=0', out)
+
+    def test_services_mqtt_garbled_result(self):
+        # A broker that answers its /result topics with an HTML error page
+        # instead of JSON (a gateway serving its error page, say): the two
+        # mqtt checks that read a result must fail with a line, not a
+        # traceback — json.loads on a non-JSON payload used to raise and kill
+        # the run. The device answers HTML_PAGE on every route it reads except
+        # the ones the waits need (/sys/mqtt/status, /led): an all-HTML run
+        # would wait out ~100 s of script timeouts and fail the slowdown gate.
+        def on_state(state):
+            s.routes['/led'] = (200, 'application/json', json.dumps(state).encode())
+
+        broker = MqttBroker(on_state=on_state)
+
+        def on_write(path, method, body):
+            if path == '/led/brightness':
+                broker.set_brightness(body)
+            elif path == '/sys/mqtt/prefix':
+                broker.set_prefix(json.loads(body))
+            elif path == '/sys/restart':
+                broker.restart()
+
+        s = Server({'/sys/auth/open': (200, 'application/json', b'true'),
+                    '/sys/mqtt/status': (200, 'application/json', b'{"connected": true}'),
+                    '/led': (200, 'application/json', json.dumps(broker.state).encode())},
+                   default=HTML_PAGE, on_write=on_write)
+        try:
+            rc, out = self.run_script('e2e_services.py', s.url, '--only', 'mqtt',
+                                      '--broker', f'127.0.0.1:{broker.port}',
+                                      prefix=['uv', 'run', '--with', 'paho-mqtt', 'python'])
+        finally:
+            broker.stop()
+            s.stop()
+        self.assert_clean_failure(rc, out)
+        for name in ('mqtt_command_result', 'mqtt_command_user_access'):
+            self.assertIn(f'FAIL {name}', out)
+            self.assertNotIn(f'PASS {name}', out)
+        self.assertIn('DONE pass=15 fail=3', out)
 
 
 class MqttCleanup(unittest.TestCase):
