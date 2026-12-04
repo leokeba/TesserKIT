@@ -3,7 +3,9 @@
 import contextlib
 import io
 import json
+import importlib.util
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -105,6 +107,15 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('FAIL ', out)
         self.assertIn('DONE pass=0 fail=0', out)
 
+    def paho_python(self):
+        """A Python that has paho-mqtt (e2e_services' MQTT part needs it):
+        this one, else one uv provides; the case skips without either."""
+        if importlib.util.find_spec('paho') is not None:
+            return [sys.executable]
+        if shutil.which('uv'):
+            return ['uv', 'run', '--no-project', '--with', 'paho-mqtt', 'python']
+        self.skipTest('no paho-mqtt and no uv to provide it')
+
     def test_services_mqtt_garbled_result(self):
         # A broker that answers its /result topics with an HTML error page
         # instead of JSON (a gateway serving its error page, say): the two
@@ -113,6 +124,8 @@ class Scripts(unittest.TestCase):
         # the run. The device answers HTML_PAGE on every route it reads except
         # the ones the waits need (/sys/mqtt/status, /led): an all-HTML run
         # would wait out ~100 s of script timeouts and fail the slowdown gate.
+        python = self.paho_python()
+
         def on_state(state):
             s.routes['/led'] = (200, 'application/json', json.dumps(state).encode())
 
@@ -133,7 +146,7 @@ class Scripts(unittest.TestCase):
         try:
             rc, out = self.run_script('e2e_services.py', s.url, '--only', 'mqtt',
                                       '--broker', f'127.0.0.1:{broker.port}',
-                                      prefix=['uv', 'run', '--with', 'paho-mqtt', 'python'])
+                                      prefix=python)
         finally:
             broker.stop()
             s.stop()

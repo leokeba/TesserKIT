@@ -28,6 +28,9 @@ jobs:
       - uses: actions/checkout@v5
       - name: library.json and the workflows pin what deps.lock pins
         run: scripts/pin.sh --check
+      # uv gives e2e_services' MQTT host case its paho-mqtt (the case skips
+      # without it).
+      - uses: astral-sh/setup-uv@v6
       # TesserAPI fetched at deps.lock's commit.
       - name: Build and run tests (ASan + UBSan)
         run: |
@@ -44,6 +47,7 @@ jobs:
       - uses: actions/checkout@v5
       - name: library.json and the workflows pin what deps.lock pins
         run: scripts/pin.sh --check
+      - uses: astral-sh/setup-uv@v6
       - name: Install the 32-bit toolchain (multilib)
         run: |
           sudo dpkg --add-architecture i386
