@@ -1152,6 +1152,29 @@ def pinned_sources():
     return env
 
 
+def read_sdkconfig(path):
+    """{CONFIG_NAME: value} of an sdkconfig; a bool that is off reads n."""
+    out = {}
+    for line in open(path, errors='replace'):
+        m = re.match(r'(CONFIG_\w+)=(.*)$', line.strip()) or re.match(r'# (CONFIG_\w+) is not set$', line.strip())
+        if m:
+            out[m.group(1)] = m.group(2) if m.lastindex == 2 else 'n'
+    return out
+
+
+def set_sdkconfig(path, configs):
+    lines = open(path, errors='replace').read().splitlines()
+    for c in configs:
+        key, value = c.split('=', 1)
+        new = f'# {key} is not set' if value == 'n' else f'{key}={value}'
+        hits = [i for i, ln in enumerate(lines) if ln.startswith(key + '=') or ln == f'# {key} is not set']
+        for i in hits:
+            lines[i] = new
+        if not hits:
+            lines.append(new)
+    open(path, 'w').write('\n'.join(lines) + '\n')
+
+
 def cmd_build(a):
     kit = kit_here()
     top = None
@@ -1191,24 +1214,60 @@ def cmd_build(a):
     bdir = os.path.abspath(a.dir or os.path.join(root, f"build-{a.profile}-{target}{'-pinned' if a.pinned else ''}"))
     os.makedirs(bdir, exist_ok=True)
     stamp_file = os.path.join(bdir, 'tk-stamp.json')
-    want = {'env': env, 'defs': defs + list(a.define or []), 'target': target}
+    # -D NAME=VALUE: the example's own options, which its CMakeLists turns
+    # into sdkconfig defaults (FULL_SACN=y, LED_GPIO=4...). argparse leaves
+    # the -D off; an sdkconfig option given that way would reach nothing (idf.py
+    # doesn't take CONFIG_ options on its command line), so it goes to --config.
+    configs = [c if c.startswith('CONFIG_') else 'CONFIG_' + c for c in (a.config or [])]
+    for d in a.define or []:
+        d = d[2:] if d.startswith('-D') else d
+        if d.startswith('CONFIG_'):
+            say(f'-D {d}: an sdkconfig option, set with --config')
+            configs.append(d)
+        else:
+            defs = defs + ['-D' + d]
+    for c in configs:
+        if not re.fullmatch(r'CONFIG_[A-Z0-9_]+=.*', c):
+            die(f'--config {c}: give CONFIG_NAME=VALUE (y, n, a number or a "string")')
+    want = {'env': env, 'defs': defs, 'target': target, 'config': configs}
     old = json.load(open(stamp_file)) if os.path.exists(stamp_file) else None
-    # The examples read the siblings' paths when CMake configures: a change needs a reconfigure.
-    steps = 'build' if old == want else 'reconfigure build'
+    sdkconfig = os.path.join(bdir, 'sdkconfig')
+    log_path = os.path.join(bdir, 'tk-build.log')
     exports = ' '.join(f'{k}="{v}"' for k, v in env.items())
-    cmd = (f'{exports} idf.py -C "{example}" -B "{bdir}" -DSDKCONFIG="{bdir}/sdkconfig" '
-           f'-DIDF_TARGET={target} {" ".join(want["defs"])} {steps} 2>&1 | '
-           + (f'tee "{bdir}/tk-build.log"' if a.verbose else f'cat > "{bdir}/tk-build.log"')
-           + '; exit ${PIPESTATUS[0]}')
+
+    def idf(steps, append=False):
+        out = ('tee -a' if append else 'tee') if a.verbose else ('cat >>' if append else 'cat >')
+        cmd = (f'{exports} idf.py -C "{example}" -B "{bdir}" -DSDKCONFIG="{sdkconfig}" '
+               f'-DIDF_TARGET={target} {" ".join(defs)} {steps} 2>&1 | {out} "{log_path}"; exit ${{PIPESTATUS[0]}}')
+        if idf_shell(cmd):
+            if not a.verbose:
+                lines = open(log_path, errors='replace').read().splitlines()
+                errors = [ln for ln in lines if re.search(r'error:|Error:|ERROR|FAILED', ln)]
+                say('\n'.join((errors[:20] + ['...'] if errors else []) + lines[-25:]))
+            die(f'build failed (log: {log_path})')
+
     say(f'--- {a.profile} for {target} in {bdir} (log: tk-build.log there' + ('' if a.verbose else '; -v shows it') + ')')
-    if idf_shell(cmd):
-        if not a.verbose:
-            lines = open(os.path.join(bdir, 'tk-build.log'), errors='replace').read().splitlines()
-            errors = [l for l in lines if re.search(r'error:|Error:|ERROR|FAILED', l)]
-            say('\n'.join((errors[:20] + ['...'] if errors else []) + lines[-25:]))
-        die(f'build failed (log: {bdir}/tk-build.log)')
+    # The examples read the siblings' paths when CMake configures: a change needs a reconfigure.
+    fresh = old != want or not os.path.exists(sdkconfig)
+    if configs:
+        # sdkconfig options: written into the build's sdkconfig after a
+        # configure, as menuconfig would, then the build runs Kconfig again
+        # (an option whose dependencies aren't met is dropped: checked below).
+        if fresh:
+            idf('reconfigure')
+        set_sdkconfig(sdkconfig, configs)
+        idf('build', append=fresh)
+        kept = read_sdkconfig(sdkconfig)
+        for c in configs:
+            key, value = c.split('=', 1)
+            got = kept.get(key, 'n')
+            if got != value:
+                say(f'WARNING: {key} is {got} after the build, not {value}: Kconfig changed it '
+                    '(an unmet dependency, a choice, or a range)')
+    else:
+        idf('reconfigure build' if fresh else 'build')
     json.dump(want, open(stamp_file, 'w'))
-    log = open(os.path.join(bdir, 'tk-build.log'), errors='replace').read()
+    log = open(log_path, errors='replace').read()
     m = re.findall(r'binary size (0x[0-9a-f]+) bytes\. Smallest app partition is (0x[0-9a-f]+)', log)
     if m:
         size, slot = (int(x, 16) for x in m[-1])
@@ -1321,7 +1380,11 @@ def main():
     p.add_argument('--pinned', action='store_true', help='with deps.lock\'s sibling commits, as CI builds')
     p.add_argument('--target', help='esp32, esp32s3, esp32c3 (else the profile\'s)')
     p.add_argument('--dir', help='the build directory (default: $TK_BUILD_ROOT or ~/.cache/tesserkit/build, then build-<profile>-<target>)')
-    p.add_argument('-D', '--define', action='append', help='an extra CMake definition, e.g. -D FULL_SACN=y')
+    p.add_argument('-D', '--define', action='append', metavar='NAME=VALUE',
+                   help='one of the example\'s own options (its CMakeLists.txt): -D LED_GPIO=4, -D DMX_PROBE=2')
+    p.add_argument('--config', action='append', metavar='CONFIG_NAME=VALUE',
+                   help='any sdkconfig option, e.g. --config CONFIG_TESSERKIT_MDNS=n (repeatable); '
+                        'tk says if Kconfig changed it')
     p.add_argument('--flash', metavar='BOARD', help='then flash it on BOARD and wait for it')
     p.add_argument('-v', '--verbose', action='store_true', help='show idf.py\'s output (else only on failure)')
     p.set_defaults(fn=cmd_build)
