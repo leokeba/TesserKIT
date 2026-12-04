@@ -236,7 +236,7 @@ import subprocess, sys
 base = '${CMAKE_CURRENT_SOURCE_DIR}/test'
 for name in ('e2e_device', 'e2e_dmx', 'e2e_ethernet', 'e2e_files', 'e2e_github',
              'e2e_power', 'e2e_secure', 'e2e_services', 'e2e_transfers', 'e2e_udp',
-             'bench', 'hil'):
+             'bench', 'hil', '../scripts/tk'):
     r = subprocess.run([sys.executable, base + '/' + name + '.py', '--help'],
                        capture_output=True, text=True)
     if r.returncode != 0 or not r.stdout.strip():

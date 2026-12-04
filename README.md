@@ -119,13 +119,15 @@ Every service and transport together (`examples/idf/full`) is 1.69 MB on ESP32 i
 | Arduino / PlatformIO | `examples/arduino/Minimal` | With TesserAPI, TesserUI and ArduinoJson 7 |
 | Bluetooth | `examples/idf/bluetooth`, `examples/arduino/Bluetooth` (ESP32-C3, ESP32-S3) | The Bluetooth service beside Wi-Fi: the launcher reaches the device from a phone with no network in common |
 | Everything | `examples/idf/full` | Every service and transport with the factory defaults each one takes, and a dashboard; needs NowTP next to TesserKIT (or `NOWTP_PATH`). Battery with `-DBATTERY_GPIO=<adc pin>`; Bluetooth on ESP32 and ESP32-S3, not the C3, whose slot it wouldn't fit. Its services are options in `idf.py menuconfig` ("TesserKIT full example"), so a profile is a configuration file. Two boards running it show each other |
-| Classic ESP32 | `examples/idf/full -DPROFILE=classic` | Every service but Bluetooth, which takes about 48 KB of heap there: the profile for a classic ESP32 without PSRAM, a gateway in particular, with the assertions' messages and ten Wi-Fi receive buffers back (DESIGN §11, Profiles) |
+| Classic ESP32 | `examples/idf/full -DPROFILE=classic` | Every service but Bluetooth, which takes about 48 KB of heap there: the profile for a classic ESP32 without PSRAM, a gateway in particular, with ten Wi-Fi receive buffers (DESIGN §11, Profiles) |
 | ESP32-S3 with PSRAM | `examples/idf/full -DPROFILE=psram` | Every service, for an ESP32-S3 with 8 MB of flash and octal PSRAM (N8R8): large buffers, TLS and NimBLE in PSRAM, the 8 MB partition table |
 | Ethernet | `examples/idf/full -DPROFILE=classic -DETHERNET_BOARD=gledopto` | Or another preset of `tesserkit::boards`: the board's cable, and Wi-Fi when it is unplugged. The ESP32's internal MAC with an RMII PHY. On a Gledopto GL-C-611WL, firmware uploads run at 170 KB/s over the cable (70 KB/s over Wi-Fi) |
 
 On a classic ESP32 without PSRAM, the full example is at the edge of the RAM: about 30 KB free, and HTTPS waits while an MQTT session runs. The classic profile leaves Bluetooth out for that (DESIGN §11). Build each profile in its own build directory (`-B <dir> -DSDKCONFIG=<dir>/sdkconfig`): a profile's settings apply to a new sdkconfig.
 
 ## Testing
+
+The everyday commands (`tk`: flashing, serial, backups, tests, lint) and the boards file are in [docs/DEVELOPING.md](docs/DEVELOPING.md).
 
 **On the host:**
 
