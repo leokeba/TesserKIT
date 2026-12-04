@@ -11,7 +11,8 @@ The same commands serve the sibling repositories ([TesserAPI](https://github.com
 ## Tools
 
 - [uv](https://docs.astral.sh/uv/) for anything in Python: the scripts declare their dependencies, and `uvx` runs tools (esptool, pyflakes) without installing them globally.
-- ESP-IDF for firmware builds (`. ~/esp/esp-idf/export.sh`). CI builds with `release-v6.1`.
+- ESP-IDF for firmware builds (`. ~/esp/esp-idf/export.sh`).
+  CI builds with `release-v6.1`.
 - CMake and a C++17 compiler for the host tests; Docker for the GCC 14 run CI's Linux jobs match.
 
 ## tk
@@ -38,15 +39,26 @@ tk --help
 | `tk backup BOARD [-o FILE]` | Save the settings (`/sys/backup/settings`), Wi-Fi passwords and accounts included: keep the file private. |
 | `tk backup BOARD --flash` | Read the whole flash over serial, and print its sha1. Do it before flashing a board that came with other firmware. |
 | `tk restore BOARD FILE` | Put back a settings `.json` (over HTTP; the device restarts to apply it) or a whole-flash `.bin` (over serial). |
-| `tk test [REPO] [FILTER] [--gcc]` | A repository's host tests (TesserKIT by default). `--gcc` runs them with GCC 14 in Docker, which refuses things Apple clang accepts. |
-| `tk lint [REPO]` | pyflakes, shellcheck and actionlint (with shellcheck, as GitHub's runners have it), plus TesserKIT's docs checks. |
+| `tk wifi BOARD [SSID] [--serial]` | Save a Wi-Fi network on the board, or update its password or `--bssid`; the other networks keep theirs. Without an SSID, the boards file's `"wifi"`. `--serial` reaches a board that is off the network. |
+| `tk ota BOARD IMAGE.bin [--wait]` | A firmware update over HTTP, as the UI's upload does: no cable, settings kept. |
+| `tk log BOARD [--recent] [--seconds N]` | The device's log lines over the network (`/sys/log`), live until Ctrl-C or for N seconds; `--recent` first prints the lines it kept. |
+| `tk watch BOARD PATH [--snapshot] [--seconds N]` | A path's changes and events, live, one line each. |
+| `tk coredump BOARD [--elf F \| --image NAME]` | Fetch the stored core dump and decode it with `esp-coredump`. The ELF must be the crashed build's: a local build's `.elf`, or with `--image` the release's, downloaded for the version the board runs. |
+| `tk find [--update]` | TesserKIT devices on the network (mDNS), matched to the boards file by MAC. `--update` writes their addresses into it. |
+| `tk build PROFILE [--pinned] [--flash BOARD]` | Build an example: `full`, `classic`, `classic-gledopto`, `psram` (ESP32-S3) or `minimal`, in `~/.cache/tesserkit/build/build-<profile>-<target>` (or `$TK_BUILD_ROOT`). It reconfigures when the siblings' paths change, and prints the image's room. `--pinned` builds against deps.lock's commits, as CI does; without it, your checkouts (it says which differ from the pins). `--example DIR` builds any other ESP-IDF project, such as a sibling's `test/hardware`. |
+| `tk test [REPO] [FILTER] [--gcc]` | A repository's host tests (TesserUI's web tests too, with pnpm). `--gcc` runs them with GCC 14 in Docker, which refuses things Apple clang accepts. |
+| `tk lint [REPO]` | pyflakes, shellcheck and actionlint (with shellcheck, as GitHub's runners have it), plus the docs checks. |
+| `tk check [REPO] [--quick]` | Before pushing: lint, host tests, GCC 14 and the Xtensa syntax check (`--quick`: lint and host tests). |
+| `tk check --install-hook` | Run `tk check --quick` before each `git push` of this repository (`git push --no-verify` skips it). |
 
 Wherever a command takes a board, a port (`/dev/...`) or a URL (`http://<ip>`) works too.
+Wherever it takes a repository, it defaults to the one you are in: tk works the same from TesserAPI, TesserUI or NowTP (below).
 On a device with an admin account, pass `--token`, set `$TK_TOKEN`, put a `"token"` in the board's entry, or sign in with `--user NAME` (the password is asked).
 
 ### The boards file
 
-`test/hil_boards.json` (gitignored; or the file `$TK_BOARDS` names) lists your boards. `test/hil.py` reads the same file, in the format of `test/hil_boards.example.json`:
+`test/hil_boards.json` (gitignored; or the file `$TK_BOARDS` names) lists your boards.
+`test/hil.py` reads the same file, in the format of `test/hil_boards.example.json`:
 
 ```json
 {
@@ -64,8 +76,10 @@ On a device with an admin account, pass `--token`, set `$TK_TOKEN`, put a `"toke
 | `baud` | esptool's baud rate, 460800 by default. CH340 boards (the Gledoptos) want 115200. |
 | `target` | `esp32` (default), `esp32s3` or `esp32c3`, for `--release`. |
 | `token` | A bearer token for a device in secure mode. |
-| `serialOpen` | How to open the port without resetting the board: `keep` (default) or `release`. |
+| `serialOpen` | How to open the port without resetting the board: `keep` (default) or `release`. `test/hil.py` and the e2e scripts follow it too. |
 | `neverTouch` | Ports or MACs that belong to someone else (another project's board on the same machine). tk never opens or flashes them. |
+| `onlyListed` | `true`: tk reaches only the boards the file lists, by port, by URL, or at an address whose device reports a listed board's MAC. For a shared machine, such as the nightly bench. |
+| `wifi` | `{"ssid": ..., "password": ...}`: the network `tk wifi BOARD` saves by default. The file is gitignored: keep it so. |
 
 On Linux, prefer the stable `/dev/serial/by-path/...` names: `/dev/ttyUSB*` numbers change with the plugging order.
 
@@ -78,14 +92,22 @@ Holding both lines asserted, or both released, does nothing.
 - `keep` leaves both lines as the driver raises them, together, when the port opens.
   It also keeps them so when the port closes (HUPCL cleared).
   Neither opening nor closing resets the board.
-- `release` drops both before opening, DTR first. The moment between the two is a reset on most boards.
-  It is what TesserAPI's `test/e2e_serial.py` does.
+- `release` drops both before opening, DTR first.
+  The moment between the two is a reset on most boards.
+  It was how the test scripts opened ports until 2026-12-04; TesserAPI's `test/e2e_serial.py --release-open` still can.
 
 `tk serial-test BOARD` opens the port in each mode, reads the uptime over the console twice, and tells you which mode leaves the board running.
 Measured on 2026-12-04 on Linux with two CH340 Gledoptos: `keep` resets neither on open nor on close, while `release` resets on every open.
 `tk monitor --reset` and esptool reset the board on purpose.
 
 ## Building firmware
+
+```sh
+tk build classic-gledopto --flash gledopto-c     # sources ESP-IDF's export.sh if idf.py isn't on the PATH
+tk build full --pinned                           # what CI releases, at deps.lock's commits
+```
+
+By hand, which is what `tk build` runs:
 
 ```sh
 . ~/esp/esp-idf/export.sh
@@ -95,10 +117,24 @@ tk flash gledopto-c ~/build/classic-gledopto --wait
 ```
 
 - Keep build directories outside the repository, one per profile and target: a profile's settings apply to a new sdkconfig, and a reused build directory whose options disagree stops the build.
-- The examples find the siblings beside this repository, or through `TESSERAPI_PATH`, `TESSERUI_PATH` and `NOWTP_PATH`, read when CMake configures. After changing one, run `idf.py ... reconfigure build`, or the old one stays.
-- The siblings CI builds against are pinned in `deps.lock`. To build exactly what CI releases, check out those commits (or `git archive` them into a directory named after the repository).
-- A local ESP-IDF's images differ in size from CI's, even on the same branch. Compare sizes against the release run's `binary size` lines, and use local builds only for before/after differences.
-- Wi-Fi credentials for the examples go in their gitignored `main/secrets.h` and become the build's default network. A board whose only network came from there loses it when flashed with a release image, which has none: save the network on the board (`/sys/network/wifi/networks`) to keep it across images.
+- The examples find the siblings beside this repository, or through `TESSERAPI_PATH`, `TESSERUI_PATH` and `NOWTP_PATH`, read when CMake configures.
+  After changing one, run `idf.py ... reconfigure build`, or the old one stays.
+- The siblings CI builds against are pinned in `deps.lock`.
+  `tk build --pinned` builds exactly what CI releases: it `git archive`s those commits into `~/.cache/tesserkit/src/<sha>/<Repository>`.
+  The directory must be named after the repository: TesserAPI builds its NowTP transport only for a component named `NowTP`, so a copy named otherwise builds without it, and looks 87 KB smaller.
+- A local ESP-IDF's images differ in size from CI's, even on the same branch.
+  Compare sizes against the release run's `binary size` lines, and use local builds only for before/after differences.
+- Wi-Fi credentials for the examples go in their gitignored `main/secrets.h` and become the build's default network.
+  A board whose only network came from there loses it when flashed with a release image, which has none: save the network on the board (`/sys/network/wifi/networks`) to keep it across images.
+
+- C3 builds need ESP-IDF's RISC-V GCC, which `export.sh` doesn't always put on the PATH (`~/.espressif/tools/riscv32-esp-elf/*/riscv32-esp-elf/bin`).
+- OTA rollback needs `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`, a bootloader setting: flash the whole set (`tk flash BOARD BUILD_DIR`) once, not only the app.
+  ESP-IDF refuses an update while the running image is still pending confirmation, and a rollback leaves the previous image pending too.
+- A board coming from another firmware (a sibling's test firmware, WLED) may have another partition table: flash the whole set, not `tk ota`.
+  Save its flash first if it may need to go back (`tk backup BOARD --flash`).
+- Keep each build's `.elf` while its image is on a board: a core dump decodes only against the exact build.
+  Releases publish theirs.
+- To measure what a feature costs, build with and without it and subtract the image sizes; `idf.py -B <dir> size-files` and `size-components` show what grew.
 
 ## Testing
 
@@ -106,12 +142,59 @@ tk flash gledopto-c ~/build/classic-gledopto --wait
 tk test                 # host tests, ASan and UBSan, clang
 tk test --gcc           # the same with GCC 14, as CI's Linux jobs
 tk test TesserAPI udp   # another repository, only the cases matching "udp"
+./build/tesserkit_tests peers    # one service's cases straight from the binary (-v prints every check)
 ```
 
-The tests on boards are scripts in `test/` (README, Testing). `test/hil.py` builds, flashes and runs every suite on the boards of a boards file.
+The tests on boards are scripts in `test/` (README, Testing).
+`test/hil.py` builds, flashes and runs every suite on the boards of a boards file.
+Each e2e script takes the device's URL and answers `--help`.
+
+- A device restarts during several suites: the scripts treat an unanswered request as `None` and wait, with a bounded timeout.
+- Captive portal and access-point tests need a phone or a laptop joining the device's network; a script can't do that part.
+- Wi-Fi and ESP-NOW share one radio channel: boards meant to talk over NowTP must be on access points on the same channel.
+- The Arduino build: `scripts/arduino_check.sh <build dir outside the repo>` (about 15 minutes cold, through `uvx platformio`).
+- Updates and rollback: `test/e2e_device.py http://<ip> --image <build>/<app>.bin --crash-image <crash build>/<app>.bin`.
+  The crash image is the same example built with `-DCRASH_AT_BOOT=1` in another build directory: the device must roll back from it.
+- Provisioning: a device built with `-DNO_DEFAULT_NETWORK=1` (factory-reset it with `POST /api/sys/factoryReset`), and `test/captive_probe` on a second board (`idf.py -C test/captive_probe -DAP_SSID=<the device's hostname> ...`), which joins its access point and prints `PROBE DONE`.
+- GitHub release checks: `GITHUB_REPO` and `GITHUB_ASSET` in the example's `secrets.h` point the device's release feed elsewhere (`-DWITH_GITHUB=1`), such as `test/e2e_github.py`'s local server.
+  `idf.py flash` rebuilds, so after editing `secrets.h` for one build and restoring it, flash that build's image without rebuilding (`tk flash BOARD BUILD_DIR`), or it loses the override.
+- After a TesserUI change, rebuild its bundle header (`pnpm build` in TesserUI, which writes `src/tesserui/bundle/tesserui_bundle.h`) before building firmware: a stale header serves a stale UI.
+- A board that restarts shows the ROM banner with `rst:0x3 (SW_RESET)`, sometimes several times when a serial tool pulses the lines; `/sys/status/resetReason` tells what restarted it.
+
+## Working in a sibling
+
+tk lives in this repository, but works on all four.
+It finds a repository by its sources (`src/tesser`, `src/tesserui`, `src/nowtp`, `src/tesserkit`), not its directory's name, so it works in worktrees too.
+Its siblings come from the variables the builds read (`TESSERAPI_DIR`/`TESSERAPI_PATH`, `TESSERUI_DIR`/`TESSERUI_PATH`, `NOWTP_PATH`), else from beside the repository you are in, else from beside TesserKIT.
+
+```sh
+cd ~/Dev/NowTP
+tk check                                  # NowTP's lint, host tests, GCC 14, Xtensa check (C++11)
+tk check --install-hook                   # NowTP's own pre-push hook
+cd ~/Dev/TesserAPI
+tk build hardware --example test/hardware # its test firmware, with the siblings beside it
+tk flash devkit-2 ~/.cache/tesserkit/build/build-hardware-esp32
+```
+
+The boards file and the board commands are the same whichever repository you are in.
+`$TK_CMAKE_ARGS` adds options to every host configure (`tk test`, `tk check`): the bench uses it for FetchContent's local copies.
+
+## On the nightly bench
+
+Each card's session has `tk` on its PATH, from the card's own TesserKIT checkout, with:
+
+- `$TK_BOARDS`: a boards file for the card.
+  It lists the test boards, with their addresses found at the card's start, only when the card holds the boards lock; it is `onlyListed`, so tk opens no other port and reaches no other device, and the other project's board is in `neverTouch`.
+- `$TK_BUILD_ROOT`: the task directory, so `tk build` puts its builds there.
+- `$TK_CMAKE_ARGS`: FetchContent's local copies, since downloads stall on the bench's network.
 
 ## Before pushing
 
-- `tk lint` and `tk test`, and `tk test --gcc` when tests changed.
-- After a sibling change, pin it: `scripts/pin.sh TesserAPI=<sha> TesserUI=<sha> NowTP=<sha>`. Name every sibling: one you leave out moves to its checkout's HEAD.
-- Each push to main releases. A push of only `[skip ci]` commits right after a releasing push cancels that push's release, because the release job doesn't release a commit main has moved past. Start release.yml by hand on main (`gh workflow run release.yml --ref main`) to release it.
+- `tk check`: lint, host tests with clang and GCC 14, and the Xtensa syntax check of the portable sources (CI's GCC is stricter than Apple clang about `-Wconversion`).
+  `tk check --install-hook` runs the quick half (lint and host tests) before each push.
+- After a sibling change, pin it: `scripts/pin.sh TesserAPI=<sha> TesserUI=<sha> NowTP=<sha>`.
+  Name every sibling: one you leave out moves to its checkout's HEAD.
+- A push whose head commit says `[skip ci]` skips CI for every commit in it: never leave one at the head of a push that has code.
+- Each push to main releases.
+  A push of only `[skip ci]` commits right after a releasing push cancels that push's release, because the release job doesn't release a commit main has moved past.
+  Start release.yml by hand on main (`gh workflow run release.yml --ref main`) to release it.

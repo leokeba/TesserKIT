@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.9"
-# dependencies = ["pyserial"]
+# dependencies = ["pyserial", "zeroconf"]
 # ///
 """tk: everyday commands for TesserKIT, its siblings and the boards on the desk.
 
@@ -24,8 +24,18 @@ works too.
   tk set BOARD /sys/name '"lamp"' [--serial]
   tk backup BOARD [--flash] [-o FILE]   settings JSON over HTTP; --flash: the whole flash
   tk restore BOARD FILE              a settings .json (over HTTP) or a whole-flash .bin
+  tk wifi BOARD [SSID] [--serial]    save a Wi-Fi network on the board (the boards file's "wifi" by default)
+  tk ota BOARD IMAGE.bin [--wait]    a firmware update over HTTP: no cable
+  tk log BOARD [--recent]            the device's log lines over the network
+  tk watch BOARD PATH                a path's changes and events, live
+  tk coredump BOARD [--elf F | --image NAME]   fetch the stored core dump, and decode it
+  tk find [--seconds N]              TesserKIT devices on the network (mDNS)
+  tk build PROFILE [--pinned] [--flash BOARD]  an example's firmware (full, classic,
+                                     classic-gledopto, psram, minimal), its room printed
   tk test [REPO] [--gcc] [FILTER]    host tests (REPO: TesserKIT, TesserAPI, NowTP, TesserUI)
   tk lint [REPO]                     pyflakes, shellcheck, actionlint, and the docs checks
+  tk check [REPO] [--quick]          before pushing: lint, tests, GCC 14, the Xtensa syntax check
+  tk check --install-hook            run `tk check --quick` before each git push
 
 Every command that writes a board's flash reads its MAC first and refuses a
 board whose MAC isn't the one the boards file gives, and any port or MAC
@@ -46,9 +56,12 @@ Run it as scripts/tk.py (uv provides pyserial), or link it into your PATH:
 """
 import argparse
 import getpass
+import glob
 import hashlib
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -59,6 +72,12 @@ import urllib.request
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(os.path.realpath(__file__))))
 DEV = os.path.dirname(KIT)
 REPOS = ('TesserKIT', 'TesserAPI', 'TesserUI', 'NowTP')
+# A repository is known by its sources, not its directory's name: worktrees
+# and the bench's task directories name checkouts otherwise.
+MARKERS = {'TesserKIT': 'src/tesserkit', 'TesserAPI': 'src/tesser', 'TesserUI': 'src/tesserui', 'NowTP': 'src/nowtp'}
+# The variables the builds read for a sibling's checkout (CMake's *_DIR, ESP-IDF's *_PATH).
+SIBLING_VARS = {'TesserAPI': ('TESSERAPI_DIR', 'TESSERAPI_PATH'), 'TesserUI': ('TESSERUI_DIR', 'TESSERUI_PATH'),
+                'NowTP': ('NOWTP_PATH',), 'TesserKIT': ('TESSERKIT_PATH',)}
 GITHUB = 'https://github.com/leokeba/TesserKIT/releases'
 CACHE = os.path.join(os.path.expanduser('~'), '.cache', 'tesserkit')
 
@@ -90,6 +109,26 @@ def load_boards():
     return boards, [str(x).lower() for x in cfg.get('neverTouch', [])]
 
 
+def only_listed():
+    """The boards file's "onlyListed": tk reaches only the boards it lists,
+    by port and by URL (a shared machine whose other boards and devices
+    belong to someone else: the nightly bench)."""
+    try:
+        return bool(json.load(open(boards_file())).get('onlyListed'))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def mac_at(url):
+    """The MAC a TesserKIT device at this URL reports, lowercase; None if none answers."""
+    try:
+        with urllib.request.urlopen(url + '/api/sys/status/mac', timeout=3) as r:
+            mac = json.loads(r.read())
+        return mac.lower() if isinstance(mac, str) else None
+    except (OSError, ValueError):
+        return None
+
+
 def same_port(a, b):
     """Two names of one port: /dev/serial/by-path/... links to /dev/ttyUSB3."""
     return bool(a and b) and (a == b or os.path.realpath(a) == os.path.realpath(b))
@@ -110,9 +149,20 @@ class Board:
             lower = {k.lower(): v for k, v in boards.items()}
             b = lower.get(spec.lower())
         if b is None and spec.startswith('/dev/'):
-            b = next((x for x in boards.values() if x.get('port') == spec), {'port': spec})
+            b = next((x for x in boards.values() if same_port(x.get('port'), spec)), None)
+            if b is None and only_listed():
+                die(f'{spec} is not in {boards_file()}, which allows only its own boards ("onlyListed")')
+            b = b or {'port': spec}
         if b is None and spec.startswith(('http://', 'https://')):
-            b = next((x for x in boards.values() if x.get('url', '').rstrip('/') == spec.rstrip('/')), {'url': spec})
+            b = next((x for x in boards.values() if x.get('url', '').rstrip('/') == spec.rstrip('/')), None)
+            if b is None and only_listed():
+                # A listed board at a new address (DHCP moved it): known by the MAC it reports.
+                mac = mac_at(spec.rstrip('/'))
+                b = next((dict(x, url=spec.rstrip('/')) for x in boards.values()
+                          if mac and (x.get('mac') or '').lower() == mac), None)
+                if b is None:
+                    die(f'{spec} is no board of {boards_file()}, which allows only its own ("onlyListed")')
+            b = b or {'url': spec}
         if b is None:
             names = ', '.join(boards) or f'none: {boards_file()} is missing or empty'
             die(f'no board {spec!r} (the boards file has: {names}); a port or a URL works too')
@@ -133,9 +183,14 @@ class Board:
             die(f'{self.name}: {self.port} is not there (unplugged, or the port moved: `tk boards`)')
         return self.port
 
+    def slug(self):
+        """The board's name for a file name (a board named by its URL or port has slashes)."""
+        return re.sub(r'[^A-Za-z0-9.]+', '-', re.sub(r'^\w+://|^/dev/', '', self.name)).strip('-')
+
     def need_url(self):
         if not self.url:
-            die(f'{self.name}: no URL (add "url" to its entry in {boards_file()}, or pass http://<ip>)')
+            die(f'{self.name}: no URL (add "url" to its entry in {boards_file()}, or pass http://<ip>; '
+                f'`tk get {self.name} /sys/network/connection --serial` reads its address over the port)')
         return self.url
 
     def check_mac(self):
@@ -171,7 +226,8 @@ def cmd_boards(a):
     ports = {p.device: p for p in list_ports.comports()}
     if sys.platform == 'darwin':  # each port is there as tty.* and cu.*: keep cu.*
         ports = {k: v for k, v in ports.items() if '/tty.' not in k}
-    say(f'Boards file: {boards_file()}' + ('' if boards else ' (missing or empty: copy test/hil_boards.example.json)'))
+    say(f'Boards file: {boards_file()}' + ('' if boards else ' (no boards for this task: "onlyListed")' if only_listed()
+                                             else ' (missing or empty: copy test/hil_boards.example.json)'))
     for name, b in boards.items():
         port = b.get('port', '')
         plugged = any(same_port(port, d) for d in ports)
@@ -187,13 +243,13 @@ def cmd_boards(a):
     if others:
         say('Other serial ports:')
         for p in others:
-            tag = '  neverTouch' if never_port(p.device, never) else ''
+            tag = '  neverTouch' if never_port(p.device, never) else '  not ours (onlyListed)' if only_listed() else ''
             mac = ''
             if a.mac and not tag:
                 mac = f'  MAC {read_mac(p.device)}'
             say(f'  {p.device:34} {p.description or ""} {("sn " + p.serial_number) if p.serial_number else ""}{mac}{tag}')
     if not a.mac:
-        say('(--mac reads each port\'s MAC: opening a port resets most boards)')
+        say('(--mac reads each port\'s MAC through esptool, which resets the board)')
 
 
 def cmd_mac(a):
@@ -230,8 +286,8 @@ def parse_partitions(data):
     return table
 
 
-def release_asset(tag, image, target, factory):
-    name = f"tesserkit-{image}-{target}{'-factory' if factory else ''}.bin"
+def release_asset(tag, image, target, factory, ext='.bin'):
+    name = f"tesserkit-{image}-{target}{'-factory' if factory else ''}{ext}"
     url = f'{GITHUB}/download/{tag}/{name}' if tag else f'{GITHUB}/latest/download/{name}'
     dest = os.path.join(CACHE, tag or 'latest', name)
     if tag and os.path.exists(dest):
@@ -461,7 +517,8 @@ def token_for(b, a=None):
     return tok
 
 
-def http(b, method, path, body=None, token=None, timeout=10, raw=False, quiet=False):
+def http(b, method, path, body=None, token=None, timeout=10, raw=False, quiet=False,
+         content_type='application/json'):
     url = b.need_url() + '/api' + path
     data = None
     headers = {}
@@ -469,7 +526,7 @@ def http(b, method, path, body=None, token=None, timeout=10, raw=False, quiet=Fa
         headers['Authorization'] = 'Bearer ' + token
     if isinstance(body, (bytes, bytearray)):
         data = bytes(body)
-        headers['Content-Type'] = 'application/json'
+        headers['Content-Type'] = content_type
     elif body is not None:
         data = json.dumps(body).encode()
         headers['Content-Type'] = 'application/json'
@@ -548,7 +605,7 @@ def cmd_backup(a):
     b = Board(a.board)
     if a.flash:
         mac = b.check_mac()
-        out = a.output or f"{b.name}-{mac.replace(':', '')}-{stamp()}.bin"
+        out = a.output or f"{b.slug()}-{mac.replace(':', '')}-{stamp()}.bin"
         say(f'reading the whole flash of {b.name} into {out} (4 MB: about 6 min at 115200, 1 at 460800)')
         rc = esptool('--port', b.port, '--baud', str(a.baud or b.baud), 'read-flash', '0', 'ALL', out).returncode
         if rc:
@@ -558,7 +615,7 @@ def cmd_backup(a):
         say(f'restore with: tk restore {b.name} {out}')
         return
     payload, _ = http(b, 'GET', '/sys/backup/settings', token=token_for(b, a), raw=True)
-    out = a.output or f'{b.name}-settings-{stamp()}.json'
+    out = a.output or f'{b.slug()}-settings-{stamp()}.json'
     with open(out, 'wb') as f:
         f.write(payload)
     say(f'{out}: {len(payload)} bytes (it holds Wi-Fi passwords and accounts: keep it private)')
@@ -590,11 +647,44 @@ def cmd_restore(a):
 
 # ---- repositories -----------------------------------------------------------
 
+def repo_kind(path):
+    """TesserKIT, TesserAPI, TesserUI or NowTP, from the sources; None otherwise."""
+    return next((k for k, m in MARKERS.items() if os.path.isdir(os.path.join(path, m))), None)
+
+
+def toplevel(path='.'):
+    p = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=path, capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def sibling(name, near=None):
+    """A sibling's checkout: the build's variable for it, else beside `near`
+    (the repository being worked on), else beside TesserKIT."""
+    for var in SIBLING_VARS.get(name, ()):
+        if os.environ.get(var) and os.path.isdir(os.environ[var]):
+            return os.path.abspath(os.environ[var])
+    for base in ([os.path.dirname(near)] if near else []) + [DEV]:
+        if os.path.isdir(os.path.join(base, name)) and repo_kind(os.path.join(base, name)) == name:
+            return os.path.join(base, name)
+    return os.path.join(DEV, name)
+
+
 def repo_dir(name):
-    name = name or 'TesserKIT'
-    path = name if os.path.isdir(name) and os.path.sep in name else os.path.join(DEV, name)
-    if not os.path.isdir(path):
-        die(f'{path}: no such repository (siblings are looked for beside TesserKIT: {DEV})')
+    """A repository: a path, a name (a sibling), or by default the one the
+    current directory is in, else TesserKIT."""
+    if not name:
+        top = toplevel()
+        path = top if top and repo_kind(top) else KIT
+    elif os.path.isdir(name) and (os.path.sep in name or name in ('.', '..')):
+        path = toplevel(name) or name
+    else:
+        match = next((r for r in REPOS if r.lower() == name.lower()), None)
+        if not match:
+            die(f'{name}: no such repository ({", ".join(REPOS)}, or a path)')
+        here = toplevel()
+        path = sibling(match, here if here and repo_kind(here) else None)
+    if not os.path.isdir(path) or not repo_kind(path):
+        die(f'{path}: not one of {", ".join(REPOS)}')
     return os.path.abspath(path)
 
 
@@ -604,25 +694,44 @@ def run(cmd, cwd, label):
 
 
 def cmd_test(a):
-    path = repo_dir(a.repo)
-    name = os.path.basename(path)
-    if name == 'TesserUI' and not os.path.exists(os.path.join(path, 'CMakeLists.txt')):
-        die('TesserUI: run `pnpm test` there')
-    if a.gcc:
+    sys.exit(test_repo(a.repo, a.filter, a.gcc))
+
+
+def cmake_extra():
+    """$TK_CMAKE_ARGS: extra configure options, such as FetchContent's local
+    copies on a machine whose downloads stall (the bench sets it)."""
+    return shlex.split(os.environ.get('TK_CMAKE_ARGS', ''))
+
+
+def test_repo(repo, filt=None, gcc=False):
+    path = repo_dir(repo)
+    name = repo_kind(path)
+    if gcc:
         if not shutil.which('docker'):
             die('--gcc needs Docker')
         script = ('set -e; apt-get -qq update >/dev/null; apt-get -qq install -y cmake >/dev/null; '
                   'cmake -S . -B /b -Wno-dev >/dev/null; cmake --build /b -j"$(nproc)"; '
-                  f'ctest --test-dir /b --output-on-failure {"-R " + a.filter if a.filter else ""}')
-        cmd = ['docker', 'run', '--rm', '-v', f'{DEV}:/src', '-w', f'/src/{name}', '--tmpfs', '/b:exec',
-               'gcc:14', 'bash', '-c', script]
-        sys.exit(run(cmd, path, f'{name}, gcc:14'))
+                  f'ctest --test-dir /b --output-on-failure {"-R " + filt if filt else ""}')
+        # The repository's parent is mounted, so CMake finds the siblings beside it.
+        cmd = ['docker', 'run', '--rm', '-v', f'{os.path.dirname(path)}:/src', '-w', f'/src/{os.path.basename(path)}',
+               '--tmpfs', '/b:exec', 'gcc:14', 'bash', '-c', script]
+        return run(cmd, path, f'{name} host tests, gcc:14')
     build = os.path.join(path, 'build')
-    for cmd in (['cmake', '-S', '.', '-B', build, '-Wno-dev'], ['cmake', '--build', build, '-j']):
-        if run(cmd, path, name):
-            die('build failed')
-    cmd = ['ctest', '--test-dir', build, '--output-on-failure'] + (['-R', a.filter] if a.filter else [])
-    sys.exit(run(cmd, path, name))
+    for cmd, what in ((['cmake', '-S', '.', '-B', build, '-Wno-dev', *cmake_extra()], 'configure'),
+                      (['cmake', '--build', build, '-j'], 'build')):
+        if run(cmd, path, f'{name} host {what}'):
+            return 1
+    cmd = ['ctest', '--test-dir', build, '--output-on-failure'] + (['-R', filt] if filt else [])
+    rc = run(cmd, path, f'{name} host tests')
+    if name == 'TesserUI' and not filt:
+        web = os.path.join(path, 'web')
+        if not shutil.which('pnpm'):
+            say('--- TesserUI web tests: skipped (no pnpm; Node 22 and pnpm run them: `pnpm test` in web/)')
+        else:
+            if not os.path.isdir(os.path.join(web, 'node_modules')):
+                run(['pnpm', 'install', '--frozen-lockfile'], web, 'TesserUI: pnpm install')
+            rc = run(['pnpm', 'test'], web, 'TesserUI web tests') or rc
+    return rc
 
 
 def tracked(path, *patterns):
@@ -631,8 +740,12 @@ def tracked(path, *patterns):
 
 
 def cmd_lint(a):
-    path = repo_dir(a.repo)
-    name = os.path.basename(path)
+    sys.exit(lint_repo(a.repo))
+
+
+def lint_repo(repo):
+    path = repo_dir(repo)
+    name = repo_kind(path)
     failed = []
     py = [f for f in tracked(path, '*.py') if not f.startswith(('managed_components/', 'examples/'))]
     if py and run(['uvx', '--quiet', 'pyflakes', *py], path, f'pyflakes ({len(py)} files)'):
@@ -653,8 +766,458 @@ def cmd_lint(a):
     if os.path.exists(refs) and run([sys.executable, refs], path, 'DESIGN.md references'):
         failed.append('spec_refs')
     say(f'lint {name}: ' + ('failed: ' + ', '.join(failed) if failed else 'clean'))
+    return 1 if failed else 0
+
+
+
+def syntax_check(repo):
+    """Each portable source through ESP-IDF's Xtensa GCC with the host's
+    warnings: CI's GCC is stricter than Apple clang about -Wconversion."""
+    path = repo_dir(repo)
+    name = repo_kind(path)
+    gxx = sorted(glob.glob(os.path.expanduser(
+        '~/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32-elf-g++')))
+    if not gxx:
+        say('--- Xtensa syntax check: skipped (no ESP-IDF Xtensa toolchain in ~/.espressif)')
+        return 0
+    # As each repository's AGENTS.md runs it: NowTP is C++11 without ArduinoJson;
+    # files that need ESP-IDF's or LVGL's headers are left to the firmware builds.
+    std, skip, deps = {
+        'TesserKIT': ('gnu++17', (), ('TesserAPI', 'TesserUI', 'NowTP')),
+        'TesserAPI': ('gnu++17', (), ()),
+        'TesserUI': ('gnu++17', ('lvgl_ui.cpp',), ('TesserAPI',)),
+        'NowTP': ('c++11', ('espnow_transport.cpp',), ()),
+    }[name]
+    incs = ['-Isrc'] + [f'-I{sibling(d, path)}/src' for d in deps]
+    if name != 'NowTP':
+        aj = (glob.glob(os.path.join(path, 'build', '_deps', 'arduinojson-src', 'src'))
+              + glob.glob(os.path.join(sibling('TesserAPI', path), 'build', '_deps', 'arduinojson-src', 'src')))
+        if not aj:
+            say('--- Xtensa syntax check: skipped (ArduinoJson comes with the host build: run tk test first)')
+            return 0
+        incs += ['-isystem', aj[0]]
+    files = [f for f in sorted(glob.glob(os.path.join(path, MARKERS[name], '*.cpp')))
+             if os.path.basename(f) not in skip]
+    say(f'--- Xtensa syntax check ({len(files)} files)')
+    bad = 0
+    for f in files:
+        r = subprocess.run([gxx[-1], f'-std={std}', *incs, '-Wall', '-Wextra', '-Wpedantic', '-Wshadow',
+                            '-Wconversion', '-Werror', '-fno-exceptions', '-fno-rtti', '-fsyntax-only', f],
+                           cwd=path, capture_output=True, text=True)
+        if r.returncode:
+            bad += 1
+            sys.stdout.write(r.stderr)
+    return 1 if bad else 0
+
+
+def cmd_check(a):
+    path = repo_dir(a.repo)
+    if a.install_hook:
+        hooks = subprocess.run(['git', 'rev-parse', '--git-path', 'hooks'], cwd=path, capture_output=True,
+                               text=True).stdout.strip()
+        hook = os.path.join(path, hooks, 'pre-push')
+        if os.path.exists(hook) and 'tk.py' not in open(hook).read():
+            die(f'{hook} exists and isn\'t tk\'s: add `{os.path.realpath(__file__)} check --quick` to it yourself')
+        with open(hook, 'w') as f:
+            f.write(f'#!/bin/sh\n# tk check --quick before each push (git push --no-verify skips it)\n'
+                    f'exec "{os.path.realpath(__file__)}" check --quick\n')
+        os.chmod(hook, 0o755)
+        say(f'{hook}: `tk check --quick` runs before each push (`git push --no-verify` skips it)')
+        return
+    steps = [('lint', lambda: lint_repo(path)), ('host tests', lambda: test_repo(path))]
+    if not a.quick:
+        steps += [('host tests, gcc:14', lambda: test_repo(path, gcc=True)),
+                  ('Xtensa syntax check', lambda: syntax_check(path))]
+    failed = [n for n, fn in steps if fn()]
+    say(f'check {repo_kind(path)}: ' + ('failed: ' + ', '.join(failed) if failed else 'all passed'))
     sys.exit(1 if failed else 0)
 
+
+# ---- Wi-Fi, updates, logs ---------------------------------------------------
+
+def boards_cfg():
+    try:
+        return json.load(open(boards_file()))
+    except (OSError, ValueError):
+        return {}
+
+
+def read_tree(b, path, serial_, a):
+    if serial_:
+        r = envelope(b, 'get', path)
+        if r.get('status') not in ('ok', 200):
+            die(f"{path}: {r.get('status')} {r.get('body')}")
+        return r.get('body')
+    return http(b, 'GET', path, token=token_for(b, a))
+
+
+def write_tree(b, path, value, serial_, token):
+    if serial_:
+        r = envelope(b, 'set', path, value)
+        if r.get('status') not in ('ok', 200):
+            die(f"{path}: {r.get('status')} {r.get('body')}")
+        return r.get('body')
+    return http(b, 'POST', path, value, token=token)
+
+
+def cmd_wifi(a):
+    """Save a network on the board, so any image (a release has no secrets.h)
+    keeps it. The list is written whole, without the other networks'
+    passwords: items patch the networks they name, which keep theirs."""
+    b = Board(a.board)
+    default = boards_cfg().get('wifi') or {}
+    ssid = a.ssid or default.get('ssid')
+    if not ssid:
+        die('which network? give an SSID, or a "wifi": {"ssid", "password"} in the boards file')
+    password = a.password
+    if password is None:
+        password = default.get('password') if default.get('ssid') == ssid else None
+    if password is None:
+        password = getpass.getpass(f'{ssid} password (empty for an open network): ')
+    tok = None if a.serial else token_for(b, a)
+    nets = read_tree(b, '/sys/network/wifi/networks', a.serial, a) or []
+    items = [{k: v for k, v in n.items() if k != 'password'} for n in nets if isinstance(n, dict)]
+    item = next((n for n in items if n.get('ssid') == ssid), None)
+    if item is None:
+        item = {'ssid': ssid}
+        items = [item] + items if a.first else items + [item]
+    item['password'] = password
+    if a.bssid is not None:
+        item['bssid'] = a.bssid
+    write_tree(b, '/sys/network/wifi/networks', items, a.serial, tok)
+    say(f"{b.name}: saved networks {[n.get('ssid') for n in items]}; it joins {ssid} when it next tries")
+
+
+def cmd_ota(a):
+    b = Board(a.board)
+    if not os.path.exists(a.image):
+        die(f'{a.image}: no such file')
+    data = open(a.image, 'rb').read()
+    if data[:1] != b'\xe9':
+        die(f'{a.image} isn\'t an app image (a factory image goes over serial: tk flash --release --factory)')
+    tok = token_for(b, a)
+    before = http(b, 'GET', '/sys/firmware/version', token=tok)
+    say(f'uploading {a.image} ({len(data)} bytes) to {b.url} (running {before})')
+    t = time.time()
+    r = http(b, 'PUT', '/sys/firmware/image', data, token=tok, timeout=300, content_type='application/octet-stream')
+    say(f'  accepted in {time.time() - t:.0f} s: {json.dumps(r) if r is not None else "ok"}')
+    if a.wait:
+        say('waiting for it to restart into the new image (at most 120 s)')
+        end = time.time() + 120
+        time.sleep(5)
+        while time.time() < end:
+            try:
+                now = http(b, 'GET', '/sys/firmware/version', token=tok, timeout=3, quiet=True)
+                say(f'  running {now}' + ('' if now != before else ' (the same version string as before)'))
+                return
+            except SystemExit:
+                time.sleep(3)
+        say('  not back yet: `tk monitor` shows what it does')
+
+
+def stream(b, path, params, tok, timeout=90):
+    """The JSON messages of a streamed subscription (GET ?sub)."""
+    url = f'{b.need_url()}/api{path}?{params}'
+    req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + tok} if tok else {})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        for line in r:
+            line = line.strip()
+            if line:
+                try:
+                    yield json.loads(line)
+                except ValueError:
+                    continue
+
+
+def follow(b, path, params, tok, show_msg, seconds=None):
+    """A subscription, connected again when it drops, until Ctrl-C or `seconds`."""
+    end = time.time() + seconds if seconds else None
+    try:
+        while not end or time.time() < end:
+            left = min(90.0, end - time.time()) if end else 90.0
+            try:
+                for msg in stream(b, path, params, tok, timeout=max(1.0, left)):
+                    show_msg(msg)
+                    if end and time.time() >= end:
+                        return
+            except urllib.error.HTTPError as e:
+                die(f'{path}: {e.code} {e.read().decode("utf-8", "replace")}')
+            except OSError as e:
+                if end and time.time() >= end:
+                    return
+                say(f'--- {b.name}: {getattr(e, "reason", e)}; connecting again in 3 s')
+                time.sleep(3)
+    except KeyboardInterrupt:
+        pass
+
+
+def cmd_log(a):
+    b = Board(a.board)
+    tok = token_for(b, a)
+    if a.recent:
+        recent = http(b, 'GET', '/sys/log/recent', token=tok)
+        if isinstance(recent, str):
+            print(recent.rstrip('\n'))
+    say(f'--- {b.name}: log lines (the device sends what its log level lets through; '
+        + (f'for {a.seconds:.0f} s)' if a.seconds else 'Ctrl-C to stop)'))
+
+    def line(msg):
+        if msg.get('op') == 'event' and isinstance(msg.get('body'), str):
+            print(msg['body'].rstrip('\n'), flush=True)
+    follow(b, '/sys/log', 'sub&changes=false&snapshot=false&interval=60000', tok, line, a.seconds)
+
+
+def cmd_watch(a):
+    b = Board(a.board)
+
+    def line(msg):
+        what = msg.get('op', '?')
+        where = msg.get('path', '')
+        print(f"{time.strftime('%H:%M:%S')} {what} {where} {json.dumps(msg.get('body'), ensure_ascii=False)}",
+              flush=True)
+    follow(b, a.path, 'sub' + ('' if a.snapshot else '&snapshot=false'), token_for(b, a), line, a.seconds)
+
+
+def cmd_coredump(a):
+    b = Board(a.board)
+    tok = token_for(b, a)
+    if http(b, 'GET', '/sys/coredumpPresent', token=tok) is not True:
+        say(f'{b.name}: no core dump stored')
+        return
+    payload, _ = http(b, 'GET', '/sys/coredump', token=tok, raw=True, timeout=60)
+    out = a.output or f'{b.slug()}-coredump-{stamp()}.bin'
+    with open(out, 'wb') as f:
+        f.write(payload)
+    say(f'{out}: {len(payload)} bytes')
+    elf = a.elf
+    if not elf and a.image:
+        ver = http(b, 'GET', '/sys/firmware/version', token=tok)
+        tag = ver if isinstance(ver, str) and ver.startswith('v') else f'v{ver}'
+        if not re.fullmatch(r'v\d+\.\d+\.\d+', tag):
+            die(f'{b.name} runs {ver}, not a release: give its build\'s ELF with --elf')
+        elf = release_asset(tag, a.image, a.target or b.target, False, ext='.elf')
+    if not elf:
+        say('decode it with --elf <the running build\'s .elf>, or --image NAME for a release')
+        return
+    say(f'decoding against {elf} (the ELF must be the build that crashed)')
+    rc = idf_shell(f'esp-coredump info_corefile -t raw -c "{os.path.abspath(out)}" "{os.path.abspath(elf)}"')
+    if rc:
+        die('esp-coredump failed (it needs ESP-IDF\'s environment: IDF_PATH or ~/esp/esp-idf)')
+
+
+def cmd_find(a):
+    from zeroconf import ServiceBrowser, Zeroconf
+    found = {}
+
+    class Listener:
+        def add_service(self, zc, type_, name):
+            info = zc.get_service_info(type_, name, timeout=2000)
+            if info:
+                txt = {k.decode(): (v or b'').decode() for k, v in info.properties.items()}
+                found[name] = (info.server.rstrip('.'), info.parsed_addresses(), info.port, txt)
+
+        def update_service(self, zc, type_, name):
+            self.add_service(zc, type_, name)
+
+        def remove_service(self, zc, type_, name):
+            pass
+    zc = Zeroconf()
+    try:
+        ServiceBrowser(zc, ['_tesser._tcp.local.', '_http._tcp.local.'], Listener())
+        time.sleep(a.seconds)
+    finally:
+        zc.close()
+    boards, _ = load_boards()
+    by_host = {}
+    for name, (host, addrs, port, txt) in found.items():
+        if '_tesser' in name or txt.get('tesser') == '1':
+            entry = by_host.setdefault(host, {'addrs': addrs, 'port': port, 'txt': {}})
+            entry['txt'].update(txt)
+    if not by_host:
+        say(f'no TesserKIT device answered in {a.seconds:.0f} s (same network? mDNS allowed?)')
+        return
+    updates = {}
+    for host, e in sorted(by_host.items()):
+        ip = next((x for x in e['addrs'] if ':' not in x), e['addrs'][0] if e['addrs'] else '?')
+        url = f"http://{ip}" + ('' if e['port'] == 80 else f":{e['port']}")
+        known = match_board(boards, host, url)
+        group = e['txt'].get('group', '')
+        say(f"  {host:32} {url:26} {e['txt'].get('version', ''):24} {('group ' + group) if group else ''}"
+            + (f'  = {known}' if known else ''))
+        if known and (boards[known].get('url') or '').rstrip('/') != url:
+            updates[known] = url
+    if updates and a.update:
+        path = boards_file()
+        cfg = json.load(open(path))
+        for b in cfg.get('boards', []):
+            if b.get('name') in updates:
+                b['url'] = updates[b['name']]
+        try:
+            with open(path, 'w') as f:
+                json.dump(cfg, f, indent=2)
+                f.write('\n')
+        except OSError as e:
+            die(f'{path}: {e.strerror}; pass the address instead of the name (tk get http://<ip> ...)')
+        say(f'{path}: ' + ', '.join(f'{n} {u}' for n, u in updates.items()))
+    elif updates:
+        say('addresses that differ from the boards file: ' + ', '.join(f'{n} {u}' for n, u in updates.items())
+            + ' (--update writes them)')
+
+
+def match_board(boards, host, url):
+    """The boards file's board at this address: by URL, by the MAC end of a
+    default hostname (tesserkit-bde4), else by the MAC it reports (not on an
+    onlyListed machine, where other devices aren't ours to ask)."""
+    for n, b in boards.items():
+        if (b.get('url') or '').rstrip('/') == url:
+            return n
+    m = re.search(r'-([0-9a-f]{4})(?:\.local)?$', host.lower())
+    if m:
+        hits = [n for n, b in boards.items() if (b.get('mac') or '').lower().replace(':', '').endswith(m.group(1))]
+        if len(hits) == 1:
+            return hits[0]
+    if only_listed():
+        return None
+    mac = mac_at(url)
+    return next((n for n, b in boards.items() if mac and (b.get('mac') or '').lower() == mac), None)
+
+
+# ---- firmware builds --------------------------------------------------------
+
+PROFILES = {
+    'full': ('examples/idf/full', [], 'esp32'),
+    'classic': ('examples/idf/full', ['-DPROFILE=classic'], 'esp32'),
+    'classic-gledopto': ('examples/idf/full', ['-DPROFILE=classic', '-DETHERNET_BOARD=gledopto'], 'esp32'),
+    'psram': ('examples/idf/full', ['-DPROFILE=psram'], 'esp32s3'),
+    'minimal': ('examples/idf/minimal', [], 'esp32'),
+}
+SIBLING_ENV = {'TesserAPI': 'TESSERAPI_PATH', 'TesserUI': 'TESSERUI_PATH', 'NowTP': 'NOWTP_PATH'}
+
+
+def idf_shell(command, cwd=None):
+    """A shell command in ESP-IDF's environment (export.sh when idf.py isn't on the PATH)."""
+    # Without uv's environment: tk runs in one, and export.sh would take its
+    # python3 for ESP-IDF's and look for a virtual environment that isn't there.
+    env = dict(os.environ)
+    venv = env.pop('VIRTUAL_ENV', None)
+    if venv:
+        env['PATH'] = os.pathsep.join(p for p in env.get('PATH', '').split(os.pathsep)
+                                      if not p.startswith(venv))
+    if shutil.which('idf.py', path=env.get('PATH')):
+        return subprocess.run(['bash', '-c', command], cwd=cwd, env=env).returncode
+    idf = env.get('IDF_PATH') or os.path.expanduser('~/esp/esp-idf')
+    if not os.path.exists(os.path.join(idf, 'export.sh')):
+        die(f'no ESP-IDF at {idf} (set IDF_PATH)')
+    log = os.path.join(CACHE, 'export.log')
+    os.makedirs(CACHE, exist_ok=True)
+    script = (f'. "{idf}/export.sh" >"{log}" 2>&1; command -v idf.py >/dev/null || '
+              f'{{ cat "{log}" >&2; echo "tk: ESP-IDF\'s export.sh failed" >&2; exit 1; }}; {command}')
+    return subprocess.run(['bash', '-c', script], cwd=cwd, env=env).returncode
+
+
+def kit_here():
+    """The TesserKIT checkout the current directory is in, else tk's own."""
+    top = toplevel()
+    return top if top and repo_kind(top) == 'TesserKIT' else KIT
+
+
+def pins():
+    out = {}
+    for line in open(os.path.join(kit_here(), 'deps.lock')):
+        line = line.split('#')[0].strip()
+        if '@' in line:
+            repo, sha = line.split('@', 1)
+            out[repo.split('/')[-1]] = sha.strip()
+    return out
+
+
+def pinned_sources():
+    """deps.lock's commits as clean trees under ~/.cache/tesserkit/src: a
+    directory named after the repository (NowTP's transport is built only
+    for a component named NowTP)."""
+    env = {}
+    for repo, sha in pins().items():
+        dest = os.path.join(CACHE, 'src', sha[:12], repo)
+        if not os.path.isdir(dest):
+            src = sibling(repo, kit_here())
+            if subprocess.run(['git', 'cat-file', '-e', sha + '^{commit}'], cwd=src,
+                              capture_output=True).returncode:
+                run(['git', 'fetch', '-q', 'origin'], src, f'{repo}: fetching {sha[:7]}')
+            os.makedirs(dest + '.part', exist_ok=True)
+            tar = subprocess.run(f'git archive {sha} | tar -x -C "{dest}.part"', shell=True, cwd=src)
+            if tar.returncode:
+                die(f'{repo}: no commit {sha} (is {src} a clone of it?)')
+            os.replace(dest + '.part', dest)
+        env[SIBLING_ENV[repo]] = dest
+    return env
+
+
+def cmd_build(a):
+    kit = kit_here()
+    top = None
+    if a.example:
+        # Any ESP-IDF project: a sibling's test firmware, an application.
+        example = os.path.abspath(a.example)
+        if not os.path.exists(os.path.join(example, 'CMakeLists.txt')):
+            die(f'{example}: no CMakeLists.txt (an ESP-IDF project directory)')
+        top = toplevel(example) or example
+        a.profile = a.profile or (repo_kind(top) or os.path.basename(top)) + '-' + \
+            os.path.relpath(example, top).replace(os.sep, '-').replace('.', 'root')
+        defs, target = [], 'esp32'
+    elif a.profile not in PROFILES:
+        die(f'no profile {a.profile!r}: {", ".join(PROFILES)} (or --example DIR for another ESP-IDF project)')
+    else:
+        example, defs, target = PROFILES[a.profile]
+        example = os.path.join(kit, example)
+    target = a.target or target
+    if a.pinned:
+        env = pinned_sources()
+        say('siblings: deps.lock\'s commits (' + ', '.join(f'{r} {s[:7]}' for r, s in pins().items()) + ')')
+    else:
+        env, notes = {}, []
+        for repo, var in SIBLING_ENV.items():
+            path = sibling(repo, kit)
+            env[var] = path
+            head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=path, capture_output=True, text=True).stdout.strip()
+            dirty = subprocess.run(['git', 'status', '--porcelain'], cwd=path, capture_output=True, text=True).stdout.strip()
+            pin = pins().get(repo, '')
+            notes.append(f"{repo} {head[:7]}{' +changes' if dirty else ''}"
+                         + ('' if head == pin else f' (deps.lock: {pin[:7]})'))
+        say('siblings: your checkouts: ' + ', '.join(notes) + ('' if all('deps.lock' not in n for n in notes)
+                                                             else '; --pinned builds what CI releases'))
+    if a.example and repo_kind(top) in SIBLING_ENV:
+        env[SIBLING_ENV[repo_kind(top)]] = top  # the example's own repository is the checkout it is in
+    root = os.environ.get('TK_BUILD_ROOT') or os.path.join(CACHE, 'build')
+    bdir = os.path.abspath(a.dir or os.path.join(root, f"build-{a.profile}-{target}{'-pinned' if a.pinned else ''}"))
+    os.makedirs(bdir, exist_ok=True)
+    stamp_file = os.path.join(bdir, 'tk-stamp.json')
+    want = {'env': env, 'defs': defs + list(a.define or []), 'target': target}
+    old = json.load(open(stamp_file)) if os.path.exists(stamp_file) else None
+    # The examples read the siblings' paths when CMake configures: a change needs a reconfigure.
+    steps = 'build' if old == want else 'reconfigure build'
+    exports = ' '.join(f'{k}="{v}"' for k, v in env.items())
+    cmd = (f'{exports} idf.py -C "{example}" -B "{bdir}" -DSDKCONFIG="{bdir}/sdkconfig" '
+           f'-DIDF_TARGET={target} {" ".join(want["defs"])} {steps} 2>&1 | '
+           + (f'tee "{bdir}/tk-build.log"' if a.verbose else f'cat > "{bdir}/tk-build.log"')
+           + '; exit ${PIPESTATUS[0]}')
+    say(f'--- {a.profile} for {target} in {bdir} (log: tk-build.log there' + ('' if a.verbose else '; -v shows it') + ')')
+    if idf_shell(cmd):
+        if not a.verbose:
+            lines = open(os.path.join(bdir, 'tk-build.log'), errors='replace').read().splitlines()
+            errors = [l for l in lines if re.search(r'error:|Error:|ERROR|FAILED', l)]
+            say('\n'.join((errors[:20] + ['...'] if errors else []) + lines[-25:]))
+        die(f'build failed (log: {bdir}/tk-build.log)')
+    json.dump(want, open(stamp_file, 'w'))
+    log = open(os.path.join(bdir, 'tk-build.log'), errors='replace').read()
+    m = re.findall(r'binary size (0x[0-9a-f]+) bytes\. Smallest app partition is (0x[0-9a-f]+)', log)
+    if m:
+        size, slot = (int(x, 16) for x in m[-1])
+        say(f'{a.profile}-{target}: {size} bytes, {(slot - size) / 1024:.1f} KB of the {slot // 1024} KB slot free '
+            '(local ESP-IDF: CI\'s release run is the reference)')
+    if a.flash:
+        a.board, a.build_dir, a.release, a.wait = a.flash, bdir, None, True
+        a.image = a.factory = a.baud = None
+        cmd_flash(a)
 
 # ---- main -------------------------------------------------------------------
 
@@ -716,6 +1279,53 @@ def main():
     p.add_argument('--baud', type=int)
     auth(p)
 
+    p = board_cmd('wifi', cmd_wifi, 'save a Wi-Fi network on the board')
+    p.add_argument('ssid', nargs='?', help='else the boards file\'s "wifi": {"ssid", "password"}')
+    p.add_argument('--password', help='else the boards file\'s, or asked')
+    p.add_argument('--bssid', help='pin an access point (empty: any)')
+    p.add_argument('--first', action='store_true', help='a new network goes first in the list')
+    p.add_argument('--serial', action='store_true', help='over the console UART: for a board off the network')
+    auth(p)
+
+    p = board_cmd('ota', cmd_ota, 'update the firmware over HTTP')
+    p.add_argument('image', help='an app image (a build\'s <project>.bin, or a release\'s non-factory .bin)')
+    p.add_argument('--wait', action='store_true', help='then wait for it to come back and say what it runs')
+    auth(p)
+
+    p = board_cmd('log', cmd_log, 'the device\'s log lines over the network')
+    p.add_argument('--recent', action='store_true', help='first the lines it kept (/sys/log/recent)')
+    p.add_argument('--seconds', type=float, help='stop after this long (else Ctrl-C)')
+    auth(p)
+
+    p = board_cmd('watch', cmd_watch, 'a path\'s changes and events, live')
+    p.add_argument('path', help='e.g. /sys/status, /led')
+    p.add_argument('--snapshot', action='store_true', help='start with the current value')
+    p.add_argument('--seconds', type=float, help='stop after this long (else Ctrl-C)')
+    auth(p)
+
+    p = board_cmd('coredump', cmd_coredump, 'fetch the stored core dump, and decode it')
+    p.add_argument('-o', '--output')
+    p.add_argument('--elf', help='the ELF of the build that crashed')
+    p.add_argument('--image', help='a release image name (full, classic, ...): its ELF from the release the board runs')
+    p.add_argument('--target', help='with --image: else the board\'s "target", or esp32')
+    auth(p)
+
+    p = sub.add_parser('find', help='TesserKIT devices on the network (mDNS)')
+    p.add_argument('--seconds', type=float, default=5.0)
+    p.add_argument('--update', action='store_true', help='write the addresses found into the boards file')
+    p.set_defaults(fn=cmd_find)
+
+    p = sub.add_parser('build', help='an example\'s firmware for a profile')
+    p.add_argument('profile', nargs='?', help=', '.join(PROFILES) + ' (or a name for --example\'s build)')
+    p.add_argument('--example', metavar='DIR', help='another ESP-IDF project: a sibling\'s test/hardware, an app')
+    p.add_argument('--pinned', action='store_true', help='with deps.lock\'s sibling commits, as CI builds')
+    p.add_argument('--target', help='esp32, esp32s3, esp32c3 (else the profile\'s)')
+    p.add_argument('--dir', help='the build directory (default: $TK_BUILD_ROOT or ~/.cache/tesserkit/build, then build-<profile>-<target>)')
+    p.add_argument('-D', '--define', action='append', help='an extra CMake definition, e.g. -D FULL_SACN=y')
+    p.add_argument('--flash', metavar='BOARD', help='then flash it on BOARD and wait for it')
+    p.add_argument('-v', '--verbose', action='store_true', help='show idf.py\'s output (else only on failure)')
+    p.set_defaults(fn=cmd_build)
+
     p = sub.add_parser('test', help='a repository\'s host tests')
     p.add_argument('repo', nargs='?', help='TesserKIT (default), TesserAPI, NowTP, or a path')
     p.add_argument('filter', nargs='?', help='only the ctest cases matching this')
@@ -725,6 +1335,12 @@ def main():
     p = sub.add_parser('lint', help='pyflakes, shellcheck, actionlint and the docs checks')
     p.add_argument('repo', nargs='?', help='TesserKIT (default), TesserAPI, TesserUI, NowTP, or a path')
     p.set_defaults(fn=cmd_lint)
+
+    p = sub.add_parser('check', help='before pushing: lint, host tests, gcc:14, the Xtensa syntax check')
+    p.add_argument('repo', nargs='?', help='TesserKIT (default), TesserAPI, NowTP, or a path')
+    p.add_argument('--quick', action='store_true', help='lint and host tests only')
+    p.add_argument('--install-hook', action='store_true', help='run `tk check --quick` before each git push')
+    p.set_defaults(fn=cmd_check)
 
     a = ap.parse_args()
     a.fn(a)
