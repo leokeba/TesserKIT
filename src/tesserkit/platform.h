@@ -263,7 +263,7 @@ public:
 };
 
 // The interfaces whose addresses Network manages.
-enum class NetIf : uint8_t { Station, Ethernet };
+enum class NetIf : uint8_t { Station, Ethernet, AccessPoint };
 
 // What the IP stack shares between the interfaces: Network's, which decides
 // both (docs/DESIGN.md section 5.2).
@@ -288,6 +288,21 @@ public:
     virtual void setDefault(NetIf n) = 0;
 };
 
+// The transport of TesserKIT's light mDNS responder (MdnsLight): one UDP
+// socket on 5353, joined to 224.0.0.251 on every interface. Polled from the
+// device's task, so nothing crosses into lwIP's threads (docs/DESIGN.md
+// section 5.2).
+class MdnsSocket {
+public:
+    virtual ~MdnsSocket() = default;
+    // The next datagram heard on interface `n`, without blocking: its length
+    // (truncated to `cap`), or 0 if none. `fromIp` is a.b.c.d as
+    // (a << 24) | ...
+    virtual size_t receive(NetIf& n, uint8_t* buf, size_t cap, uint32_t& fromIp, uint16_t& fromPort) = 0;
+    // One datagram out of interface `n`.
+    virtual bool send(NetIf n, uint32_t ip, uint16_t port, const uint8_t* data, size_t len) = 0;
+};
+
 // mDNS: Network's, unless built with TESSERKIT_NO_MDNS.
 class Mdns {
 public:
@@ -298,6 +313,14 @@ public:
     // The discovery groups in the services' TXT records (`group=`), from
     // now on; empty: none (Peers, docs/DESIGN.md section 5.19).
     virtual void group(const char* groups) = 0;
+    // Interface `n` has address `ip` now (0 when it went down): the light
+    // responder re-probes and re-announces there, or says goodbye; the
+    // ESP-IDF component manages its interfaces itself.
+    virtual void address(NetIf, uint32_t) {}
+    // The protocol's timers, from Network's tick (every 20 ms on the device):
+    // the light responder sends what is due through its socket; the ESP-IDF
+    // one does nothing.
+    virtual void tick(uint32_t) {}
 };
 
 // The clock and SNTP: Time's.
@@ -864,6 +887,7 @@ Wifi* espWifi();
 Ethernet* espEthernet();  // null without the internal MAC or a W5500 driver
 IpStack* espIpStack();
 Mdns* espMdns();
+Mdns* espMdnsLight();  // null on the host; the light responder, with its socket
 Clock* espClock();
 Ota* espOta();
 HttpClient* espHttpClient();

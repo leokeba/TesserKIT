@@ -173,8 +173,8 @@ struct IpStack : tesserkit::IpStack {
     int sets = 0, renews = 0;
     bool answers = true;  // the DHCP servers answer renewals
     // The interfaces' leases (by NetIf), and the servers each one gives.
-    bool lease[2] = {};
-    uint32_t leaseDns[2] = {0xC0A801FE, 0xC0A80101};  // the station's 192.168.1.254, Ethernet's 192.168.1.1
+    bool lease[3] = {};
+    uint32_t leaseDns[3] = {0xC0A801FE, 0xC0A80101};  // the station's 192.168.1.254, Ethernet's 192.168.1.1
 
     // The default route's interface, once Network chose one.
     bool defaultSet = false;

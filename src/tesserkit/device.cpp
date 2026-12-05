@@ -636,6 +636,7 @@ Wifi* espWifi() { return nullptr; }
 Ethernet* espEthernet() { return nullptr; }
 IpStack* espIpStack() { return nullptr; }
 Mdns* espMdns() { return nullptr; }
+Mdns* espMdnsLight() { return nullptr; }
 Clock* espClock() { return nullptr; }
 Ota* espOta() { return nullptr; }
 HttpClient* espHttpClient() { return nullptr; }
