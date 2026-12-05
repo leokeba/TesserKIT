@@ -394,6 +394,8 @@ def main():
     if '--help' in args:
         print(__doc__)
         return 0
+    if not args:
+        sys.exit(__doc__)
     image = crash = None
     if '--image' in args:
         image = args[args.index('--image') + 1]

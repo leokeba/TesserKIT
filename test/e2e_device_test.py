@@ -60,5 +60,13 @@ class Scripts(unittest.TestCase):
             s.stop()
         self.assert_no_traceback_done(rc, out)
 
+    def test_device_no_args(self):
+        # No URL: the usage block and a non-zero exit, as bench, hil,
+        # e2e_secure and e2e_udp do -- not an IndexError from Device(args[0]).
+        rc, out = self.run_script('e2e_device.py')
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('Usage:', out)
+
 if __name__ == '__main__':
     unittest.main()
