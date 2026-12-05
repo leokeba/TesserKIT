@@ -2081,8 +2081,8 @@ Leo's rule applies throughout: keep features, make large ones optional, and save
 
 Without losing a feature:
 
-- **An announce-only mDNS responder** (about 25–30 KB): `espressif/mdns` takes 35 KB in full, and neither TesserKIT nor TesserAPI queries or browses (§5.2: the `.local` name, `_http` and `_tesser` with their TXT records).
-  A small responder for IPv4 on both interfaces, with probing and conflict renaming, would take a few KB.
+- **An announce-only mDNS responder** (wire-format part measured 2026-12-05 at 5,568 B ≈ 5.4 KB in `full`/ESP32 on local ESP-IDF v6.1): `espressif/mdns` takes 35.9 KB there, and neither TesserKIT nor TesserAPI queries or browses (§5.2: the `.local` name, `_http` and `_tesser` with their TXT records).
+  The wire-format module (`src/tesserkit/mdns_wire`, encode + parse + probe + announce, no sockets) is built and host-tested on branch `nightly/2026-12-05-mdns-wire`; the rest of the responder (sockets, probing, conflict renaming) would take a few more KB.
 - **Link-time optimisation of TesserKIT, TesserAPI and NowTP** (measured 2026-12-04: −48.5 KB on `full`/ESP32, 50 → 99 KB free; −47 to −49 KB on every profile, §11): `tesserkit_lto()` in `cmake/lto.cmake`, on in the examples since 2026-12-05 (§11).
   Bare `-flto` only: with `-flto=auto`, xtensa GCC 15.2 silently drops the LTO plugin when ESP-IDF's own `-fno-lto` is also on the link line.
   Its IRAM functions stay in `.iram0.text` (checked with `test/pulses_probe`), and `addr2line` still names TesserKIT's functions and lines in the LTO ELF.
