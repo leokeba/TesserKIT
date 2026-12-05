@@ -110,6 +110,43 @@ bool parseQuestions(const uint8_t* data, size_t n, std::vector<Question>& out) {
     return true;
 }
 
+bool parseAnswers(const uint8_t* data, size_t n, std::vector<Record>& out) {
+    if (n < 12) return false;
+    if (data[0] != 0 || data[1] != 0) return false;  // mDNS IDs are zero (RFC 6762 section 18.4)
+    if (!(data[2] & 0x80)) return false;  // the QR bit: a response, not a query
+    out.clear();
+    size_t at = 12;
+    for (uint16_t i = 0; i < get16(data + 4); i++) {  // skip the questions
+        std::string name;
+        size_t next = 0;
+        if (!readName(data, n, at, name, next)) return false;
+        at = next;
+        if (at + 4 > n) return false;
+        at += 4;
+    }
+    for (uint16_t i = 0; i < get16(data + 6); i++) {  // the answers
+        Record r;
+        size_t next = 0;
+        if (!readName(data, n, at, r.name, next)) return false;
+        at = next;
+        if (at + 10 > n) return false;  // type, class, ttl and rdlength
+        r.type = static_cast<Type>(get16(data + at));
+        r.ttl = (static_cast<uint32_t>(data[at + 4]) << 24) | (static_cast<uint32_t>(data[at + 5]) << 16) |
+                (static_cast<uint32_t>(data[at + 6]) << 8) | data[at + 7];
+        uint16_t rdlength = get16(data + at + 8);
+        at += 10;
+        if (at + rdlength > n) return false;
+        if (r.type == Type::A) {
+            if (rdlength != 4) return false;
+            r.ip = (static_cast<uint32_t>(data[at]) << 24) | (static_cast<uint32_t>(data[at + 1]) << 16) |
+                   (static_cast<uint32_t>(data[at + 2]) << 8) | data[at + 3];
+        }
+        at += rdlength;
+        out.push_back(std::move(r));
+    }
+    return true;
+}
+
 namespace {
 
 // The full mDNS names of a host and one of its services (RFC 6763 section

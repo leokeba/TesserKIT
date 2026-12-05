@@ -46,6 +46,24 @@ struct Question {
 // other sections -- a query's known answers -- are never read.
 bool parseQuestions(const uint8_t* data, size_t n, std::vector<Question>& out);
 
+// A record of a response's Answer Section (RFC 1035 section 4.1.3): the
+// owner name expanded; and for an A record, its IPv4 address as
+// (a << 24) | ... in `ip` (all zero for the other types).
+struct Record {
+    std::string name;
+    Type type = Type::A;
+    uint32_t ttl = 0;
+    uint32_t ip = 0;
+};
+
+// The records of a response's Answer Section: the questions are skipped,
+// then ANCOUNT records, with compression pointers followed loop-safely.
+// False if the bytes hold fewer than that, a name runs past the end or
+// loops, an A record's rdata is not four bytes, or the message is not an
+// mDNS response (a non-zero ID, or the QR bit clear). `out` is cleared
+// first.
+bool parseAnswers(const uint8_t* data, size_t n, std::vector<Record>& out);
+
 class Message;
 
 // What a Tesser node registers over mDNS (DESIGN section 5.2): its host

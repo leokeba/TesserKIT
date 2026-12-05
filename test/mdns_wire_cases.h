@@ -17,9 +17,11 @@ using tesserkit::mdns::kServiceTtl;
 using tesserkit::mdns::Host;
 using tesserkit::mdns::Message;
 using tesserkit::mdns::Question;
+using tesserkit::mdns::Record;
 using tesserkit::mdns::Service;
 using tesserkit::mdns::Type;
 using tesserkit::mdns::announce;
+using tesserkit::mdns::parseAnswers;
 using tesserkit::mdns::parseQuestions;
 using tesserkit::mdns::probe;
 
@@ -529,6 +531,119 @@ TEST(mdns_announce_two_services) {
     for (size_t i = 12; same && i < one.bytes().size(); i++)
         same = one.bytes()[i] == two.bytes()[i];
     CHECK(same);
+}
+
+// A response's Answer Section: the question is skipped, the owner name is a
+// pointer to it (offset 12 = 0x0C), and the A record's rdata is its address.
+TEST(mdns_answer_a_record) {
+    std::string in;
+    raw(in, "\x00\x00" "\x84\x00" "\x00\x01" "\x00\x01" "\x00\x00" "\x00\x00", 12);  // QR|AA
+    raw(in, "\x06" "myhost" "\x05" "local" "\x00", 14);
+    raw(in, "\x00\x01" "\x00\x01", 4);  // A, IN
+    raw(in, "\xC0\x0C", 2);             // owner: pointer to the question's name
+    raw(in, "\x00\x01" "\x80\x01", 4);  // A, IN | cache-flush
+    raw(in, "\x00\x00\x00\x78", 4);     // ttl 120
+    raw(in, "\x00\x04" "\xC0\xA8\x01\x64", 6);  // rdlength 4: 192.168.1.100
+    std::vector<Record> r;
+    CHECK(parseAnswers(reinterpret_cast<const uint8_t*>(in.data()), in.size(), r));
+    CHECK_EQ(r.size(), size_t(1));
+    if (r.empty()) return;  // a failed parse leaves nothing to look at
+    CHECK_EQ(r[0].name, std::string("myhost.local"));
+    CHECK_EQ(r[0].type, Type::A);
+    CHECK_EQ(r[0].ttl, kHostTtl);
+    CHECK_EQ(r[0].ip, 0xC0A80164u);
+}
+
+// An uncompressed owner name, and a non-A record whose `ip` stays zero: the
+// rdata is skipped whole, whatever it holds.
+TEST(mdns_answer_other_types) {
+    std::string in;
+    raw(in, "\x00\x00" "\x84\x00" "\x00\x01" "\x00\x02" "\x00\x00" "\x00\x00", 12);
+    raw(in, "\x06" "myhost" "\x05" "local" "\x00", 14);
+    raw(in, "\x00\x01" "\x00\x01", 4);  // A, IN
+    raw(in, "\x05" "other" "\x05" "local" "\x00", 13);  // the owner, in full
+    raw(in, "\x00\x01" "\x80\x01", 4);  // A, IN | cache-flush
+    raw(in, "\x00\x00\x02\x58", 4);     // ttl 600
+    raw(in, "\x00\x04" "\x0A\x00\x00\x01", 6);  // 10.0.0.1
+    raw(in, "\xC0\x0C", 2);             // the second owner: a pointer
+    raw(in, "\x00\x10" "\x80\x01", 4);  // TXT, IN | cache-flush
+    raw(in, "\x00\x00\x11\x94", 4);     // ttl 4500
+    raw(in, "\x00\x03" "\x02" "ab", 5);  // one character string, "ab"
+    std::vector<Record> r;
+    CHECK(parseAnswers(reinterpret_cast<const uint8_t*>(in.data()), in.size(), r));
+    CHECK_EQ(r.size(), size_t(2));
+    if (r.size() != 2) return;
+    CHECK_EQ(r[0].name, std::string("other.local"));
+    CHECK_EQ(r[0].type, Type::A);
+    CHECK_EQ(r[0].ttl, uint32_t(600));
+    CHECK_EQ(r[0].ip, 0x0A000001u);
+    CHECK_EQ(r[1].name, std::string("myhost.local"));
+    CHECK_EQ(r[1].type, Type::TXT);
+    CHECK_EQ(r[1].ttl, kServiceTtl);
+    CHECK_EQ(r[1].ip, uint32_t(0));
+}
+
+// An announcement's Answer Section parses back into its records: the A
+// record and each service's PTR, SRV and TXT (the non-A rdata is not an
+// address: `ip` stays zero).
+TEST(mdns_answer_round_trip) {
+    Host h;
+    h.name = "myhost";
+    h.ip = 0xC0A80164u;
+    Service s;
+    s.type = "_http._tcp";
+    s.port = 80;
+    s.txt = {"api=/api"};
+    h.services.push_back(s);
+    Message a;
+    CHECK(announce(h, a));
+    std::vector<Record> r;
+    CHECK(parseAnswers(a.bytes().data(), a.bytes().size(), r));
+    CHECK_EQ(r.size(), size_t(4));
+    if (r.size() != 4) return;
+    CHECK_EQ(r[0].name, std::string("myhost.local"));
+    CHECK_EQ(r[0].type, Type::A);
+    CHECK_EQ(r[0].ip, h.ip);
+    CHECK_EQ(r[1].name, std::string("_http._tcp.local"));
+    CHECK_EQ(r[1].type, Type::PTR);
+    CHECK_EQ(r[2].name, std::string("myhost._http._tcp.local"));
+    CHECK_EQ(r[2].type, Type::SRV);
+    CHECK_EQ(r[3].name, std::string("myhost._http._tcp.local"));
+    CHECK_EQ(r[3].type, Type::TXT);
+    CHECK_EQ(r[3].ip, uint32_t(0));
+}
+
+// Not a response: the QR bit clear (a query), a non-zero ID -- and a broken
+// Answer Section: an A record whose rdata is not four bytes, one that runs
+// past the end, and a name whose pointer loops on itself.
+TEST(mdns_answer_refused) {
+    auto parse = [](const std::string& in, std::vector<Record>& out) {
+        return parseAnswers(reinterpret_cast<const uint8_t*>(in.data()), in.size(), out);
+    };
+    std::string in;
+    raw(in, "\x00\x00" "\x84\x00" "\x00\x01" "\x00\x01" "\x00\x00" "\x00\x00", 12);
+    raw(in, "\x06" "myhost" "\x05" "local" "\x00", 14);
+    raw(in, "\x00\x01" "\x00\x01", 4);
+    raw(in, "\xC0\x0C", 2);
+    raw(in, "\x00\x01" "\x80\x01", 4);
+    raw(in, "\x00\x00\x00\x78", 4);
+    std::vector<Record> r;
+    CHECK(!parse("\x00\x00" "\x84\x00" "\x00\x01" "\x00", r));  // shorter than the header
+    std::string query = in;
+    query[2] = 0x00;  // the QR bit clear: a query
+    CHECK(!parse(query, r));
+    std::string id = in;
+    id[1] = 0x01;  // mDNS IDs are zero
+    CHECK(!parse(id, r));
+    raw(in, "\x00\x03" "\xC0\xA8\x01", 5);  // an A record with a three-byte rdata
+    CHECK(!parse(in, r));
+    std::string short_ = in.substr(0, in.size() - 2);  // the rdata runs past the end
+    CHECK(!parse(short_, r));
+    std::string loop;
+    raw(loop, "\x00\x00" "\x84\x00" "\x00\x00" "\x00\x01" "\x00\x00" "\x00\x00", 12);
+    raw(loop, "\xC0\x0C", 2);  // a pointer to itself
+    raw(loop, "\x00\x01" "\x80\x01" "\x00\x00\x00\x78" "\x00\x04" "\xC0\xA8\x01\x64", 14);
+    CHECK(!parse(loop, r));
 }
 
 }  // namespace mdns_wire_cases
