@@ -215,4 +215,24 @@ TEST(mdns_ptr_bad_target) {
     CHECK_EQ(m.bytes().size(), size_t(12));  // the header only
 }
 
+// An SRV record (RFC 6762 section 6.3): priority, weight and port as
+// two-byte fields, then the target name compressed against the owner's
+// "local" suffix at offset 30 (0x1E). Unique: cache-flush set.
+TEST(mdns_srv_record) {
+    Message m;
+    m.answer();
+    CHECK(m.addSrv(Message::Section::Answer, "myhost._http._tcp.local", "myhost.local", 10, 5, 8080, kServiceTtl, true));
+    std::string want;
+    raw(want, "\x00\x00" "\x84\x00"
+               "\x00\x00" "\x00\x01" "\x00\x00" "\x00\x00", 12);
+    raw(want, "\x06" "myhost" "\x05" "_http" "\x04" "_tcp" "\x05" "local" "\x00", 25);  // owner name
+    raw(want, "\x00\x21", 2);                 // type SRV (33)
+    raw(want, "\x80\x01", 2);                 // class IN | cache-flush
+    raw(want, "\x00\x00\x11\x94", 4);         // TTL 4500 s
+    raw(want, "\x00\x0f", 2);                 // rdlength
+    raw(want, "\x00\x0a" "\x00\x05" "\x1f\x90", 6);  // priority 10, weight 5, port 8080
+    raw(want, "\x06" "myhost" "\xC0\x1E", 9); // target: label + pointer to offset 30
+    expectBytes(m.bytes(), want);
+}
+
 }  // namespace mdns_wire_cases

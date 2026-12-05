@@ -58,6 +58,11 @@ public:
     // (RFC 6762 section 10.2); an instance's PTR is unique.
     bool addPtr(Section section, std::string_view name, std::string_view target, uint32_t ttl, bool flush);
 
+    // An SRV record (RFC 6762 section 6.3): priority, weight and port as
+    // two-byte fields, then the target's domain name compressed in the
+    // rdata. Unique: its class carries the cache-flush bit.
+    bool addSrv(Section section, std::string_view name, std::string_view target, uint16_t priority, uint16_t weight, uint16_t port, uint32_t ttl, bool flush);
+
     const std::vector<uint8_t>& bytes() const { return buf_; }
 
 private:

@@ -78,6 +78,19 @@ bool Message::addPtr(Section section, std::string_view owner, std::string_view t
     return true;
 }
 
+bool Message::addSrv(Section section, std::string_view owner, std::string_view target, uint16_t priority, uint16_t weight, uint16_t port, uint32_t ttl, bool flush) {
+    if (!validName(target)) return false;  // before anything is written
+    size_t rdlengthAt = 0;
+    if (!recordHeader(owner, Type::SRV, ttl, flush, rdlengthAt)) return false;
+    size_t rdataStart = buf_.size();
+    push16(priority);
+    push16(weight);
+    push16(port);
+    name(target);  // can't fail: validated above
+    finishRecord(section, rdlengthAt, rdataStart);
+    return true;
+}
+
 bool Message::record(Section section, std::string_view owner, Type type, uint32_t ttl, bool flush, const uint8_t* rdata, size_t n) {
     if (n > 0xFFFF) return false;
     size_t rdlengthAt = 0;
