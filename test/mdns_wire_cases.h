@@ -235,4 +235,34 @@ TEST(mdns_srv_record) {
     expectBytes(m.bytes(), want);
 }
 
+// A TXT record (RFC 6763 section 6): character strings, each a length byte
+// then its bytes. Unique: cache-flush set.
+TEST(mdns_txt_record) {
+    Message m;
+    m.answer();
+    const std::vector<std::string> items = {"api=/api", "tesser=1"};
+    CHECK(m.addTxt(Message::Section::Answer, "myhost._http._tcp.local", items, kServiceTtl, true));
+    std::string want;
+    raw(want, "\x00\x00" "\x84\x00"
+               "\x00\x00" "\x00\x01" "\x00\x00" "\x00\x00", 12);
+    raw(want, "\x06" "myhost" "\x05" "_http" "\x04" "_tcp" "\x05" "local" "\x00", 25);  // owner name
+    raw(want, "\x00\x10", 2);                 // type TXT (16)
+    raw(want, "\x80\x01", 2);                 // class IN | cache-flush
+    raw(want, "\x00\x00\x11\x94", 4);         // TTL 4500 s
+    raw(want, "\x00\x12", 2);                 // rdlength
+    raw(want, "\x08" "api=/api" "\x08" "tesser=1", 18);  // two character strings
+    expectBytes(m.bytes(), want);
+}
+
+// An empty TXT record must not be created (RFC 6763 section 6), and a
+// character string over 255 bytes has no length byte.
+TEST(mdns_txt_refused) {
+    Message m;
+    m.answer();
+    CHECK(!m.addTxt(Message::Section::Answer, "myhost._http._tcp.local", {}, kServiceTtl, true));
+    const std::vector<std::string> tooLong{std::string(256, 'x')};
+    CHECK(!m.addTxt(Message::Section::Answer, "myhost._http._tcp.local", tooLong, kServiceTtl, true));
+    CHECK_EQ(m.bytes().size(), size_t(12));  // the header only
+}
+
 }  // namespace mdns_wire_cases

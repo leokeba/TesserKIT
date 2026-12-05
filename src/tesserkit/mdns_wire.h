@@ -63,6 +63,12 @@ public:
     // rdata. Unique: its class carries the cache-flush bit.
     bool addSrv(Section section, std::string_view name, std::string_view target, uint16_t priority, uint16_t weight, uint16_t port, uint32_t ttl, bool flush);
 
+    // A TXT record (RFC 6763 section 6): character strings, each at most
+    // 255 bytes, length-prefixed. An empty list is refused: a responder
+    // must not create an empty TXT record. Unique: its class carries the
+    // cache-flush bit.
+    bool addTxt(Section section, std::string_view name, const std::vector<std::string>& items, uint32_t ttl, bool flush);
+
     const std::vector<uint8_t>& bytes() const { return buf_; }
 
 private:

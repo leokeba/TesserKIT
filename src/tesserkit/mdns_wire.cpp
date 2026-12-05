@@ -91,6 +91,21 @@ bool Message::addSrv(Section section, std::string_view owner, std::string_view t
     return true;
 }
 
+bool Message::addTxt(Section section, std::string_view owner, const std::vector<std::string>& items, uint32_t ttl, bool flush) {
+    if (items.empty()) return false;  // an empty TXT record must not be created (RFC 6763 section 6)
+    for (const auto& item : items)
+        if (item.size() > 0xFF) return false;  // a character string's length is one byte
+    size_t rdlengthAt = 0;
+    if (!recordHeader(owner, Type::TXT, ttl, flush, rdlengthAt)) return false;
+    size_t rdataStart = buf_.size();
+    for (const auto& item : items) {
+        buf_.push_back(static_cast<uint8_t>(item.size()));
+        buf_.insert(buf_.end(), item.begin(), item.end());
+    }
+    finishRecord(section, rdlengthAt, rdataStart);
+    return true;
+}
+
 bool Message::record(Section section, std::string_view owner, Type type, uint32_t ttl, bool flush, const uint8_t* rdata, size_t n) {
     if (n > 0xFFFF) return false;
     size_t rdlengthAt = 0;
