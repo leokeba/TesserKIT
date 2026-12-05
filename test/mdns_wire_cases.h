@@ -13,6 +13,7 @@
 namespace mdns_wire_cases {
 
 using tesserkit::mdns::kHostTtl;
+using tesserkit::mdns::kServiceTtl;
 using tesserkit::mdns::Message;
 using tesserkit::mdns::Type;
 
@@ -167,6 +168,51 @@ TEST(mdns_a_record_no_flush) {
     raw(want, "\x00\x04", 2);                 // rdlength
     raw(want, "\x0a\x00\x00\x02", 4);         // 10.0.0.2
     expectBytes(m.bytes(), want);
+}
+
+// A service-type PTR (RFC 6762 section 6.5): the shared record, so its class
+// has no cache-flush bit; the target is compressed against the owner name's
+// "_http._tcp.local" suffix, which starts at offset 12 (0x0C).
+TEST(mdns_ptr_record) {
+    Message m;
+    m.answer();
+    CHECK(m.addPtr(Message::Section::Answer, "_http._tcp.local", "myhost._http._tcp.local", kServiceTtl, false));
+    std::string want;
+    raw(want, "\x00\x00" "\x84\x00"                      // ID, flags: QR=1, AA=1
+               "\x00\x00" "\x00\x01" "\x00\x00" "\x00\x00", 12);  // counts
+    raw(want, "\x05" "_http" "\x04" "_tcp" "\x05" "local" "\x00", 18);  // owner name
+    raw(want, "\x00\x0c", 2);                 // type PTR
+    raw(want, "\x00\x01", 2);                 // class IN (shared: no flush)
+    raw(want, "\x00\x00\x11\x94", 4);         // TTL 4500 s
+    raw(want, "\x00\x09", 2);                 // rdlength
+    raw(want, "\x06" "myhost" "\xC0\x0C", 9); // target: label + pointer to offset 12
+    expectBytes(m.bytes(), want);
+}
+
+// An instance's PTR is unique (flush set), and its target compresses against
+// the owner name's "local" suffix, which starts at offset 30 (0x1E).
+TEST(mdns_ptr_instance_record) {
+    Message m;
+    m.answer();
+    CHECK(m.addPtr(Message::Section::Answer, "myhost._http._tcp.local", "myhost.local", kServiceTtl, true));
+    std::string want;
+    raw(want, "\x00\x00" "\x84\x00"
+               "\x00\x00" "\x00\x01" "\x00\x00" "\x00\x00", 12);
+    raw(want, "\x06" "myhost" "\x05" "_http" "\x04" "_tcp" "\x05" "local" "\x00", 25);  // owner name
+    raw(want, "\x00\x0c", 2);                 // type PTR
+    raw(want, "\x80\x01", 2);                 // class IN | cache-flush
+    raw(want, "\x00\x00\x11\x94", 4);         // TTL 4500 s
+    raw(want, "\x00\x09", 2);                 // rdlength
+    raw(want, "\x06" "myhost" "\xC0\x1E", 9); // target: label + pointer to offset 30
+    expectBytes(m.bytes(), want);
+}
+
+// A bad target is refused before anything is written (RFC 1035 section 4.1.3).
+TEST(mdns_ptr_bad_target) {
+    Message m;
+    m.answer();
+    CHECK(!m.addPtr(Message::Section::Answer, "_http._tcp.local", "bad..local", kServiceTtl, true));
+    CHECK_EQ(m.bytes().size(), size_t(12));  // the header only
 }
 
 }  // namespace mdns_wire_cases

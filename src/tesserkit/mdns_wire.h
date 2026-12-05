@@ -52,6 +52,12 @@ public:
     // 6762 section 10.2).
     bool addA(Section section, std::string_view name, const uint8_t ip[4], uint32_t ttl, bool flush);
 
+    // A PTR record (RFC 1035 section 3.3): the pointer target, a domain
+    // name written compressed in the rdata. The service-type record
+    // (_http._tcp.local) is shared and its class has no cache-flush bit
+    // (RFC 6762 section 10.2); an instance's PTR is unique.
+    bool addPtr(Section section, std::string_view name, std::string_view target, uint32_t ttl, bool flush);
+
     const std::vector<uint8_t>& bytes() const { return buf_; }
 
 private:
@@ -59,12 +65,18 @@ private:
     // in it (RFC 1035 section 4.1.4). False if it has an empty label or is
     // longer than 255 bytes.
     bool name(std::string_view name);
-    // One resource record (RFC 1035 section 4.1.3): the owner name,
+    // A record's fixed fields (RFC 1035 section 4.1.3): the owner name,
     // compressed; type; class with the cache-flush bit when `flush`; TTL;
-    // rdlength; the rdata. False if the name can't be written or the rdata
-    // would not fit an rdlength.
+    // and a zeroed rdlength, whose offset is reported in `rdlengthAt`.
+    bool recordHeader(std::string_view owner, Type type, uint32_t ttl, bool flush, size_t& rdlengthAt);
+    // Patches the rdlength of the rdata written since `rdataStart`, counts
+    // the record in its section and patches the header.
+    void finishRecord(Section section, size_t rdlengthAt, size_t rdataStart);
+    // One resource record with fixed rdata bytes. False if the name can't
+    // be written or the rdata would not fit an rdlength.
     bool record(Section section, std::string_view owner, Type type, uint32_t ttl, bool flush, const uint8_t* rdata, size_t n);
     void patchHeader();
+    void patch16(size_t at, uint16_t v);
     void push16(uint16_t v);
     void push32(uint32_t v);
 

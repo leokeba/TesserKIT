@@ -19,6 +19,22 @@ std::string lower(std::string s) {
     return s;
 }
 
+// False if `name` has an empty label, a label over 63 characters, or is
+// longer than 255 bytes encoded (RFC 1035 section 4.1.3).
+bool validName(std::string_view name) {
+    size_t start = 0;
+    size_t total = 0;
+    for (size_t i = 0; i <= name.size(); i++) {
+        if (i == name.size() || name[i] == '.') {
+            if (i == start) return false;  // an empty label, or a trailing dot
+            if (i - start > 63) return false;
+            total += 1 + (i - start);
+            start = i + 1;
+        }
+    }
+    return total <= 255;
+}
+
 }  // namespace
 
 bool equalName(std::string_view a, std::string_view b) {
@@ -52,38 +68,59 @@ bool Message::addA(Section section, std::string_view owner, const uint8_t ip[4],
     return record(section, owner, Type::A, ttl, flush, ip, 4);
 }
 
+bool Message::addPtr(Section section, std::string_view owner, std::string_view target, uint32_t ttl, bool flush) {
+    if (!validName(target)) return false;  // before anything is written
+    size_t rdlengthAt = 0;
+    if (!recordHeader(owner, Type::PTR, ttl, flush, rdlengthAt)) return false;
+    size_t rdataStart = buf_.size();
+    name(target);  // can't fail: validated above
+    finishRecord(section, rdlengthAt, rdataStart);
+    return true;
+}
+
 bool Message::record(Section section, std::string_view owner, Type type, uint32_t ttl, bool flush, const uint8_t* rdata, size_t n) {
     if (n > 0xFFFF) return false;
+    size_t rdlengthAt = 0;
+    if (!recordHeader(owner, type, ttl, flush, rdlengthAt)) return false;
+    size_t rdataStart = buf_.size();
+    buf_.insert(buf_.end(), rdata, rdata + n);
+    finishRecord(section, rdlengthAt, rdataStart);
+    return true;
+}
+
+bool Message::recordHeader(std::string_view owner, Type type, uint32_t ttl, bool flush, size_t& rdlengthAt) {
     if (!name(owner)) return false;
     push16(static_cast<uint16_t>(type));
     push16(flush ? static_cast<uint16_t>(kClassIn | kFlush) : kClassIn);
     push32(ttl);
-    push16(static_cast<uint16_t>(n));
-    buf_.insert(buf_.end(), rdata, rdata + n);
-    counts_[static_cast<size_t>(section)]++;
-    patchHeader();
+    rdlengthAt = buf_.size();
+    push16(0);  // patched by finishRecord when the rdata is in
     return true;
 }
 
+void Message::finishRecord(Section section, size_t rdlengthAt, size_t rdataStart) {
+    patch16(rdlengthAt, static_cast<uint16_t>(buf_.size() - rdataStart));
+    counts_[static_cast<size_t>(section)]++;
+    patchHeader();
+}
+
+void Message::patch16(size_t at, uint16_t v) {
+    buf_[at] = static_cast<uint8_t>(v >> 8);
+    buf_[at + 1] = static_cast<uint8_t>(v & 0xFF);
+}
+
 bool Message::name(std::string_view name) {
+    if (!validName(name)) return false;
     std::vector<std::string> labels;
     std::vector<size_t> pos;
     size_t start = 0;
     for (size_t i = 0; i <= name.size(); i++) {
         if (i == name.size() || name[i] == '.') {
-            if (i == start) return false;  // an empty label, or a trailing dot
             labels.emplace_back(name.substr(start, i - start));
             pos.push_back(start);
             start = i + 1;
         }
     }
-    if (labels.empty()) return false;
-    size_t total = 0;
-    for (const std::string& l : labels) {
-        if (l.size() > 63) return false;  // a label's limit (RFC 1035 section 4.1.3)
-        total += 1 + l.size();
-    }
-    if (total > 255) return false;
 
     for (size_t i = 0; i < labels.size(); i++) {
         // The name from this label on: if it is already in the message, a
