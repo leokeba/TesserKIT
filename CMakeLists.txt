@@ -72,6 +72,7 @@ if(ESP_PLATFORM)
              src/tesserkit/platform/esp/eth_esp.cpp
              src/tesserkit/platform/esp/ip_stack_esp.cpp
              src/tesserkit/platform/esp/mdns_esp.cpp
+             src/tesserkit/platform/esp/mdns_light_esp.cpp
              src/tesserkit/platform/esp/dns_server.cpp
              src/tesserkit/platform/esp/clock_esp.cpp
              src/tesserkit/platform/esp/ota_esp.cpp
@@ -97,6 +98,9 @@ if(ESP_PLATFORM)
                       esp_partition spi_flash efuse esp_app_format esp_eth esp_adc bt ${TESSERKIT_DRIVER_REQS})
     if(CONFIG_TESSERKIT_MDNS_NONE)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE TESSERKIT_NO_MDNS=1)
+    endif()
+    if(CONFIG_TESSERKIT_MDNS_LIGHT)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE TESSERKIT_MDNS_LIGHT=1)
     endif()
     if(NOT CONFIG_TESSERKIT_HOME_ASSISTANT)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE TESSERKIT_NO_HOME_ASSISTANT=1)

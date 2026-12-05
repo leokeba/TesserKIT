@@ -289,9 +289,9 @@ public:
 };
 
 // The transport of TesserKIT's light mDNS responder (MdnsLight): one UDP
-// socket on 5353, joined to 224.0.0.251 on every interface. Polled from the
-// device's task, so nothing crosses into lwIP's threads (docs/DESIGN.md
-// section 5.2).
+// socket on 5353 per interface, each joined to 224.0.0.251 on its own. Polled
+// from the device's task, so nothing crosses into lwIP's threads
+// (docs/DESIGN.md section 5.2).
 class MdnsSocket {
 public:
     virtual ~MdnsSocket() = default;
