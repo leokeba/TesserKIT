@@ -14,10 +14,13 @@ namespace mdns_wire_cases {
 
 using tesserkit::mdns::kHostTtl;
 using tesserkit::mdns::kServiceTtl;
+using tesserkit::mdns::Host;
 using tesserkit::mdns::Message;
 using tesserkit::mdns::Question;
+using tesserkit::mdns::Service;
 using tesserkit::mdns::Type;
 using tesserkit::mdns::parseQuestions;
+using tesserkit::mdns::probe;
 
 std::string hex(uint8_t v) {
     static const char* d = "0123456789abcdef";
@@ -381,6 +384,80 @@ TEST(mdns_query_refused) {
     raw(in, "\x00\x00" "\x00\x00" "\x00\x01" "\x00\x00" "\x00\x00" "\x00\x00", 12);
     raw(in, "\xC0\x0C" "\x00\x01" "\x80\x01", 6);  // the name points at itself
     CHECK(!parse(in, q));
+}
+
+// The probe of RFC 6762 section 8.1: one ANY question per unique name --
+// the host name and each instance name -- with the unicast-response bit; in
+// the Authority Section the proposed records (section 8.2), which are
+// exactly what the announcement will carry.
+TEST(mdns_probe) {
+    Host host;
+    host.name = "myhost";
+    host.ip = 0xC0A8012A;  // 192.168.1.42
+    Service http;
+    http.type = "_http._tcp";
+    http.port = 80;
+    http.txt = {"api=/api", "ws=/ws"};
+    host.services.push_back(http);
+
+    Message m;
+    CHECK(probe(host, m));
+    std::string want;
+    raw(want, "\x00\x00", 2);  // ID zero (RFC 6762 section 18.4)
+    raw(want, "\x00\x00", 2);  // flags: a query
+    raw(want, "\x00\x02"       // QDCOUNT: the host name and the instance
+               "\x00\x00"      // ANCOUNT
+               "\x00\x03"      // NSCOUNT: the proposed A, SRV and TXT
+               "\x00\x00", 8); // ARCOUNT
+    raw(want, "\x06" "myhost" "\x05" "local" "\x00", 14);  // myhost.local
+    raw(want, "\x00\xff" "\x80\x01", 4);  // ANY, IN | QU (section 8.1)
+    raw(want, "\x06" "myhost" "\x05" "_http" "\x04" "_tcp" "\xC0\x13", 20);  // the instance; "local" at offset 19
+    raw(want, "\x00\xff" "\x80\x01", 4);  // ANY, IN | QU
+    raw(want, "\xC0\x0C", 2);             // myhost.local: the proposed A (section 8.2)
+    raw(want, "\x00\x01" "\x80\x01" "\x00\x00\x00\x78" "\x00\x04", 10);  // A, flush, TTL 120
+    raw(want, "\xC0\xA8\x01\x2A", 4);     // 192.168.1.42
+    raw(want, "\xC0\x1E", 2);             // the instance (offset 30): the proposed SRV
+    raw(want, "\x00\x21" "\x80\x01" "\x00\x00\x11\x94" "\x00\x08", 10);  // SRV, flush, TTL 4500
+    raw(want, "\x00\x00" "\x00\x00" "\x00\x50", 6);  // priority 0, weight 0, port 80
+    raw(want, "\xC0\x0C", 2);             // target myhost.local
+    raw(want, "\xC0\x1E", 2);             // the instance: the proposed TXT
+    raw(want, "\x00\x10" "\x80\x01" "\x00\x00\x11\x94" "\x00\x10", 10);  // TXT, flush, TTL 4500
+    raw(want, "\x08" "api=/api" "\x06" "ws=/ws", 16);
+    expectBytes(m.bytes(), want);
+
+    // And the questions parse back: both ANY with the unicast-response bit.
+    std::vector<Question> q;
+    CHECK(parseQuestions(reinterpret_cast<const uint8_t*>(m.bytes().data()), m.bytes().size(), q));
+    CHECK_EQ(q.size(), size_t(2));
+    if (q.size() != 2) return;
+    CHECK_EQ(q[0].name, std::string("myhost.local"));
+    CHECK_EQ(q[1].name, std::string("myhost._http._tcp.local"));
+    CHECK_EQ(q[0].type, Type::ANY);
+    CHECK_EQ(q[1].type, Type::ANY);
+    CHECK(q[0].qu);
+    CHECK(q[1].qu);
+}
+
+// An invalid name refuses the whole message and leaves `out` at its header.
+TEST(mdns_probe_refused) {
+    Message out;
+    Host host;
+    host.ip = 0xC0A8012A;
+    Service http;
+    http.type = "_http._tcp";
+    http.port = 80;
+    http.txt = {"api=/api"};
+
+    CHECK(!probe(host, out));  // no host name: an empty label in .local
+    CHECK_EQ(out.bytes().size(), size_t(12));
+
+    host.name = "myhost";
+    host.services.push_back(http);
+    Service bad;
+    bad.type = "";  // myhost..local has an empty label
+    host.services.push_back(bad);
+    CHECK(!probe(host, out));
+    CHECK_EQ(out.bytes().size(), size_t(12));
 }
 
 }  // namespace mdns_wire_cases

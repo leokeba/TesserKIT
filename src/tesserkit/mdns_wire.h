@@ -46,6 +46,31 @@ struct Question {
 // other sections -- a query's known answers -- are never read.
 bool parseQuestions(const uint8_t* data, size_t n, std::vector<Question>& out);
 
+class Message;
+
+// What a Tesser node registers over mDNS (DESIGN section 5.2): its host
+// record and one set of records per service.
+struct Service {
+    std::string type;  // "_http._tcp": without the .local suffix
+    uint16_t port = 0;
+    std::vector<std::string> txt;  // "api=/api", ...
+};
+
+struct Host {
+    std::string name;  // the hostname, without the .local suffix
+    uint32_t ip = 0;   // a.b.c.d as (a << 24) | (b << 16) | (c << 8) | d
+    std::vector<Service> services;
+};
+
+// The probe of RFC 6762 section 8.1: one question per unique name -- the
+// host name and each instance name -- of type ANY with the unicast-response
+// bit, and in the Authority Section the proposed records (section 8.2):
+// exactly the records the announcement will carry, so a simultaneous probe
+// is tiebroken on the rdata that will be used. A service without TXT
+// strings gets no TXT record: an empty one must not be created (RFC 6763
+// section 6). False if a name is invalid; `out` is left untouched then.
+bool probe(const Host& host, Message& out);
+
 class Message {
 public:
     enum class Section : uint8_t { Question, Answer, Authority, Additional };

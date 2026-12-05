@@ -110,6 +110,40 @@ bool parseQuestions(const uint8_t* data, size_t n, std::vector<Question>& out) {
     return true;
 }
 
+namespace {
+
+// The full mDNS names of a host and its services (RFC 6763 section 6.3):
+// <hostname>.local and <hostname>.<type>.local.
+std::string hostName(const Host& h) { return h.name + ".local"; }
+std::string instanceName(const Host& h, const Service& s) { return h.name + "." + s.type + ".local"; }
+
+}  // namespace
+
+bool probe(const Host& host, Message& out) {
+    Message m;
+    m.query();
+    // One question per unique name, type ANY so a single question covers all
+    // record types at the name (RFC 6762 section 8.1), with the
+    // unicast-response bit so a defending host can answer at once.
+    if (!m.addQuestion(hostName(host), Type::ANY, true)) return false;
+    for (const Service& s : host.services)
+        if (!m.addQuestion(instanceName(host, s), Type::ANY, true)) return false;
+    // The proposed records: exactly what the announcement will carry, so a
+    // simultaneous probe is tiebroken on the rdata that will be used (RFC
+    // 6762 section 8.2).
+    const uint8_t ip[4] = {static_cast<uint8_t>(host.ip >> 24), static_cast<uint8_t>(host.ip >> 16),
+                           static_cast<uint8_t>(host.ip >> 8), static_cast<uint8_t>(host.ip)};
+    if (!m.addA(Message::Section::Authority, hostName(host), ip, kHostTtl, true)) return false;
+    for (const Service& s : host.services) {
+        const std::string instance = instanceName(host, s);
+        // A single-instance service: priority and weight zero.
+        if (!m.addSrv(Message::Section::Authority, instance, hostName(host), 0, 0, s.port, kServiceTtl, true)) return false;
+        if (!s.txt.empty() && !m.addTxt(Message::Section::Authority, instance, s.txt, kServiceTtl, true)) return false;
+    }
+    out = m;
+    return true;
+}
+
 void Message::query() {
     flags_ = 0;
     patchHeader();
