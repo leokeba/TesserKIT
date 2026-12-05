@@ -17,3 +17,6 @@ CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
 # sACN beside Art-Net (2026-10-23): the full set leaves it out for room.
 CONFIG_FULL_SACN=y
+# A node's part played on network time (2026-12-05, DESIGN 5.27): the timeline
+# plays a file of timed writes on the clock, off in the full set for room.
+CONFIG_FULL_TIMELINE=y

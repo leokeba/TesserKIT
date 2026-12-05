@@ -175,6 +175,9 @@ tesserkit::NetworkClock netClock(dev, &udp);  // /sys/clock: one time over UDP a
 #elif CONFIG_FULL_CLOCK
 tesserkit::NetworkClock netClock(dev, nullptr);
 #endif
+#if CONFIG_FULL_TIMELINE
+tesserkit::Timeline part(dev, "part");  // /part: a file of timed writes, played on network time
+#endif
 #if CONFIG_FULL_SEQUENCER
 tesserkit::Sequencer sequencer(dev);  // /sequencer: steps played in turn
 #endif

@@ -81,6 +81,16 @@ config FULL_CLOCK
     depends on FULL_NOWTP || FULL_UDP
     default y
 
+config FULL_TIMELINE
+    bool "Timeline: a node's part played on network time"
+    depends on FULL_CLOCK
+    default n
+    help
+        In the classic and psram profiles. Off by default: a part is a
+        file rendered by the application (DESIGN.md 5.27), and the
+        service costs code and a window's heap per part until one is
+        declared.
+
 config FULL_SEQUENCER
     bool "Sequencer: steps played in turn"
     default y
