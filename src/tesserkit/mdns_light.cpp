@@ -207,10 +207,11 @@ bool MdnsLight::respond(const std::vector<mdns::Question>& questions, NetIf n, u
     const uint32_t ip = ifaces_[static_cast<size_t>(n)].ip;
     mdns::Message m;
     m.answer();  // QR | AA: an authoritative response
+    // RFC 6762 section 6: a response carries no questions (avahi drops one
+    // that does); the first loop only says whether anything is held.
     bool any = false;
     for (const mdns::Question& q : questions) {
         if (!holds(q.name, q.type)) continue;
-        if (!m.addQuestion(q.name, q.type, q.qu)) return false;
         any = true;
     }
     if (!any) return true;  // nothing to answer: no empty response

@@ -325,6 +325,63 @@ TEST(mdns_light_qu_unicast) {
     }
 }
 
+TEST(mdns_light_response_has_no_questions) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+    announceRound(mdns, 0);
+    CHECK_EQ(sock.out.size(), size_t(5));
+
+    // RFC 6762 section 6: a response MUST NOT contain questions; avahi drops
+    // a whole response whose QDCOUNT is not zero. Bytes 4-5 of the header
+    // hold that count (RFC 1035 section 4.1.1).
+    Message q;
+    q.query();
+    CHECK(q.addQuestion("myhost.local", Type::A));
+    hear(sock, NetIf::Station, kOther, 5353, q);
+
+    mdns.tick(2000);
+    CHECK_EQ(sock.out.size(), size_t(6));
+    CHECK_EQ(sock.out.back().toIp, kGroup);  // no unicast-response bit: the group
+    CHECK_EQ(sock.out.back().toPort, uint16_t(5353));
+    const std::vector<uint8_t>& d = sock.out.back().data;
+    CHECK(d.size() >= size_t(6));
+    CHECK_EQ(d[4], uint8_t(0));  // QDCOUNT high byte
+    CHECK_EQ(d[5], uint8_t(0));  // QDCOUNT low byte
+    std::vector<Record> r;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
+    CHECK_EQ(r.size(), size_t(1));
+    if (!r.empty()) {
+        CHECK_EQ(r[0].name, std::string("myhost.local"));
+        CHECK_EQ(r[0].type, Type::A);
+        CHECK_EQ(r[0].ip, kIp1);
+    }
+
+    // The unicast-response bit: the same answer, to the querier.
+    Message q2;
+    q2.query();
+    CHECK(q2.addQuestion("myhost.local", Type::A, true));
+    hear(sock, NetIf::Station, kOther, 5354, q2);
+
+    mdns.tick(2100);
+    CHECK_EQ(sock.out.size(), size_t(7));
+    CHECK_EQ(sock.out.back().toIp, kOther);
+    CHECK_EQ(sock.out.back().toPort, uint16_t(5354));
+    const std::vector<uint8_t>& d2 = sock.out.back().data;
+    CHECK(d2.size() >= size_t(6));
+    CHECK_EQ(d2[4], uint8_t(0));  // QDCOUNT high byte
+    CHECK_EQ(d2[5], uint8_t(0));  // QDCOUNT low byte
+    std::vector<Record> r2;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r2));
+    CHECK_EQ(r2.size(), size_t(1));
+    if (!r2.empty()) {
+        CHECK_EQ(r2[0].name, std::string("myhost.local"));
+        CHECK_EQ(r2[0].type, Type::A);
+        CHECK_EQ(r2[0].ip, kIp1);
+    }
+}
+
 TEST(mdns_light_goodbye_on_down) {
     fake::MdnsSocket sock;
     MdnsLight mdns(&sock);
