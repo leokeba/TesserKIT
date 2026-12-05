@@ -17,6 +17,7 @@ constexpr uint32_t kProbeIntervalMs = 250;   // RFC 6762 section 8.1
 constexpr uint32_t kAnnounceGapMs = 1000;    // two announcements a second apart (sections 8.1 and 8.3)
 constexpr uint32_t kMulticastIp = 0xE00000FB;  // 224.0.0.251
 constexpr uint16_t kMdnsPort = 5353;
+constexpr uint32_t kReprobeDelayMs = 1000;  // the loser of a simultaneous probe waits this long (RFC 6762 section 8.2)
 
 // The shape of a probe (RFC 6762 section 8.1): ID zero, QR clear, the
 // questions plus proposed records in the Authority Section only, and every
@@ -121,13 +122,13 @@ void MdnsLight::tick(uint32_t nowMs) {
     }
 }
 
-void MdnsLight::startRound(size_t i) {
+void MdnsLight::startRound(size_t i, uint32_t delayMs) {
     Iface& f = ifaces_[i];
     f.probing = true;
     f.sent = 0;
     f.announces = 0;
     f.announced = false;
-    f.nextMs = now_;
+    f.nextMs = now_ + delayMs;
 }
 
 bool MdnsLight::sendProbe(NetIf n, uint32_t ip) {
@@ -191,7 +192,14 @@ void MdnsLight::handle(const uint8_t* data, size_t len, NetIf n, uint32_t from, 
         for (const mdns::Question& q : questions) {
             if (!named(q.name)) continue;
             if (!here) return;
-            if (from > here) { conflict(); return; }  // they keep the name
+            if (from > here) {
+                // RFC 6762 section 8.2: they keep the name, but we do not
+                // rename at once -- nothing was announced yet.  A new round
+                // for the same name a second later; a response defending the
+                // name (the conflict check at the top) renames us.
+                startRound(static_cast<size_t>(n), kReprobeDelayMs);
+                return;
+            }
             respond(questions, n, from, port, id, port);  // we keep it: tell them our address
             return;
         }

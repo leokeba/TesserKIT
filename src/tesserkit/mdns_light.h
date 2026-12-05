@@ -26,7 +26,8 @@ public:
 private:
     // One interface's protocol state (RFC 6762 section 8): three probes 250 ms
     // apart, then -- once no conflict is heard -- two announcements a second
-    // apart. A conflict reopens the round under a renamed name.
+    // apart. A conflict reopens the round under a renamed name; a probe lost
+    // to a higher address reopens it under the same name a second later.
     struct Iface {
         uint32_t ip = 0;      // 0: down
         bool probing = false;  // a probe/announce round is in progress
@@ -42,7 +43,7 @@ private:
     void handle(const uint8_t* data, size_t len, NetIf n, uint32_t from, uint16_t port);
     void conflict();  // a different address holds the name: rename and re-probe
     void reAnnounce();  // the records changed: announce again on every announced interface
-    void startRound(size_t i);  // a probe-announce round for one up interface, from now_
+    void startRound(size_t i, uint32_t delayMs = 0);  // a probe-announce round for one up interface, from now_ (+ delayMs)
     // A response to `questions` (the ones we can answer), out of interface
     // `n` to `to:port`. The query's ID and the port it was heard from: a
     // query from a port other than 5353 is a legacy unicast one (RFC 6762
