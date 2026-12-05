@@ -106,6 +106,31 @@ bool Message::addTxt(Section section, std::string_view owner, const std::vector<
     return true;
 }
 
+bool Message::addNsec(Section section, std::string_view owner, const std::vector<Type>& present, uint32_t ttl, bool flush) {
+    if (present.empty()) return false;  // a block with no types must not be included (RFC 4034 section 4.1.2)
+    unsigned maxType = 0;
+    for (Type t : present) {
+        if (t == Type::NSEC || t == Type::ANY) return false;  // those bits must stay clear
+        unsigned v = static_cast<unsigned>(t);
+        if (v > maxType) maxType = v;
+    }
+    size_t rdlengthAt = 0;
+    if (!recordHeader(owner, Type::NSEC, ttl, flush, rdlengthAt)) return false;
+    size_t rdataStart = buf_.size();
+    name(owner);  // the 'next domain name' is the owner itself: a two-byte pointer
+    buf_.push_back(0);  // window block zero only (RFC 6762 section 6.1)
+    unsigned len = maxType / 8 + 1;  // trailing zero octets are omitted
+    buf_.push_back(static_cast<uint8_t>(len));
+    std::vector<uint8_t> bitmap(len, 0);
+    for (Type t : present) {
+        unsigned off = static_cast<unsigned>(t);
+        bitmap[off / 8] |= static_cast<uint8_t>(0x80 >> (off % 8));  // network bit order
+    }
+    buf_.insert(buf_.end(), bitmap.begin(), bitmap.end());
+    finishRecord(section, rdlengthAt, rdataStart);
+    return true;
+}
+
 bool Message::record(Section section, std::string_view owner, Type type, uint32_t ttl, bool flush, const uint8_t* rdata, size_t n) {
     if (n > 0xFFFF) return false;
     size_t rdlengthAt = 0;

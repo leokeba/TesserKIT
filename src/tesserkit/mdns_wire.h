@@ -69,6 +69,15 @@ public:
     // cache-flush bit.
     bool addTxt(Section section, std::string_view name, const std::vector<std::string>& items, uint32_t ttl, bool flush);
 
+    // An NSEC record in the restricted mDNS form (RFC 6762 section 6.1):
+    // the 'next domain name' is the record's own name, so it takes exactly
+    // two bytes as a pointer; one type bit map, block zero only; the
+    // bitmap lists the types that exist at the owner name -- present must
+    // not be empty, and the NSEC and ANY bits must stay clear. The ttl is
+    // what the missing record would have had. Unique: its class carries
+    // the cache-flush bit.
+    bool addNsec(Section section, std::string_view name, const std::vector<Type>& present, uint32_t ttl, bool flush);
+
     const std::vector<uint8_t>& bytes() const { return buf_; }
 
 private:

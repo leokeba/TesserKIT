@@ -265,4 +265,55 @@ TEST(mdns_txt_refused) {
     CHECK_EQ(m.bytes().size(), size_t(12));  // the header only
 }
 
+// An NSEC in the restricted mDNS form (RFC 6762 section 6.1): the 'next
+// domain name' is the owner itself, a two-byte pointer to offset 12; block
+// zero only; the bitmap lists what exists at the owner -- here just A, so
+// one byte with bit 1 (network bit order: 0x40). The TTL is what the
+// missing record would have had.
+TEST(mdns_nsec_record) {
+    Message m;
+    m.answer();
+    CHECK(m.addNsec(Message::Section::Additional, "myhost.local", {Type::A}, kHostTtl, true));
+    std::string want;
+    raw(want, "\x00\x00" "\x84\x00"
+               "\x00\x00" "\x00\x00" "\x00\x00" "\x00\x01", 12);  // one additional
+    raw(want, "\x06" "myhost" "\x05" "local" "\x00", 14);  // owner name
+    raw(want, "\x00\x2f", 2);                 // type NSEC (47)
+    raw(want, "\x80\x01", 2);                 // class IN | cache-flush
+    raw(want, "\x00\x00\x00\x78", 4);         // TTL: what an A record would have had
+    raw(want, "\x00\x05", 2);                 // rdlength
+    raw(want, "\xC0\x0C" "\x00" "\x01" "\x40", 5);  // pointer to offset 12; block 0, len 1, bit A
+    expectBytes(m.bytes(), want);
+}
+
+// Two types in the bitmap: TXT (16) sets byte 2's top bit, SRV (33) sets
+// byte 4's next bit down; trailing zero octets are omitted, so the length
+// is 5.
+TEST(mdns_nsec_bitmap) {
+    Message m;
+    m.answer();
+    CHECK(m.addNsec(Message::Section::Additional, "myhost._http._tcp.local", {Type::SRV, Type::TXT}, kServiceTtl, true));
+    std::string want;
+    raw(want, "\x00\x00" "\x84\x00"
+               "\x00\x00" "\x00\x00" "\x00\x00" "\x00\x01", 12);  // one additional
+    raw(want, "\x06" "myhost" "\x05" "_http" "\x04" "_tcp" "\x05" "local" "\x00", 25);  // owner name
+    raw(want, "\x00\x2f", 2);                 // type NSEC (47)
+    raw(want, "\x80\x01", 2);                 // class IN | cache-flush
+    raw(want, "\x00\x00\x11\x94", 4);         // TTL 4500 s
+    raw(want, "\x00\x09", 2);                 // rdlength
+    raw(want, "\xC0\x0C" "\x00" "\x05" "\x00\x00\x80\x00\x40", 9);  // pointer; block 0, len 5
+    expectBytes(m.bytes(), want);
+}
+
+// A block with no types must not be included, and the NSEC bit itself must
+// stay clear of the bitmap (RFC 6762 section 6.1).
+TEST(mdns_nsec_refused) {
+    Message m;
+    m.answer();
+    CHECK(!m.addNsec(Message::Section::Additional, "myhost.local", {}, kHostTtl, true));
+    const std::vector<Type> withNsec = {Type::A, Type::NSEC};
+    CHECK(!m.addNsec(Message::Section::Additional, "myhost.local", withNsec, kHostTtl, true));
+    CHECK_EQ(m.bytes().size(), size_t(12));  // the header only
+}
+
 }  // namespace mdns_wire_cases
