@@ -184,14 +184,14 @@ void MdnsLight::handle(const uint8_t* data, size_t len, NetIf n, uint32_t from, 
     const uint16_t id = static_cast<uint16_t>((static_cast<unsigned>(data[0]) << 8) | data[1]);
 
     // A probe for one of our names from another address: a simultaneous
-    // start. The lower address keeps the name (section 3.1, with the
-    // addresses standing in for the proposed records' rdata).
+    // start. RFC 6762 section 8.2: the lexicographically later data wins,
+    // so the higher address keeps the name.
     if (isProbe(data, len) && from != 0 && !ours(from)) {
         const uint32_t here = ifaces_[static_cast<size_t>(n)].ip;
         for (const mdns::Question& q : questions) {
             if (!named(q.name)) continue;
             if (!here) return;
-            if (from < here) { conflict(); return; }  // they keep the name
+            if (from > here) { conflict(); return; }  // they keep the name
             respond(questions, n, from, port, id, port);  // we keep it: tell them our address
             return;
         }
