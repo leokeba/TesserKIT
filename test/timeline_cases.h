@@ -1,10 +1,12 @@
 // The timeline part's reader (docs/DESIGN.md section 5.27): a file of timed
-// writes, one per line, "<ms> <path> <json>", sorted by time.
+// writes, one per line, "<ms> <path> <json>", sorted by time. Beside it, the
+// Timeline service: a node's part played on network time.
 #pragma once
 
 #include <stdio.h>
 
 #include "fake_platform.h"
+#include "rig.h"
 #include "tesserkit/timeline.h"
 
 namespace timeline_cases {
@@ -425,6 +427,252 @@ TEST(timeline_indexed_seek_to_a_time_many_lines_share) {
     CHECK_EQ(count, 200);
     CHECK_EQ(std::string(l.path), "/end");
     CHECK(r.error().empty());
+}
+
+// ---- the Timeline service (docs/DESIGN.md section 5.27) -------------------
+
+// A device with a clock of its own (its own reference, synced at once), Files
+// at the fake filesystem's root, and one Timeline at /part. The clock is
+// declared before the part: services tick in construction order, so the clock
+// fires what it holds before the part reads on.
+struct TimelineRig : rig::Rig {
+    tesserkit::NetworkClock clock{dev, nullptr};
+    tesserkit::Files files{dev};
+    tesserkit::Timeline part{dev, "part"};
+
+    TimelineRig() {
+        clock.reference("this");
+        files.root(fake.fs.dir.c_str());
+    }
+    void begin() {
+        CHECK(dev.begin());
+        run(100);
+    }
+    // The part's file, below the Files root: /part/file points at it.
+    void writePart(const char* name, const std::string& text) { timeline_cases::part(fake.fs, name, text); }
+    uint64_t num(std::string_view path) { return std::stoull(value(path)); }
+};
+
+// The node and its defaults: the part's file below /timelines, no loop, idle.
+TEST(timeline_the_node_and_its_defaults) {
+    TimelineRig r;
+    r.begin();
+    CHECK_EQ(r.value("/part/file"), "\"/timelines/part.tl\"");
+    CHECK_EQ(r.value("/part/loop"), "false");
+    CHECK_EQ(r.value("/part/state"), "\"idle\"");
+    CHECK_EQ(r.num("/part/position"), 0u);
+    CHECK_EQ(r.num("/part/length"), 0u);
+    CHECK_EQ(r.num("/part/startedAt"), 0u);
+    CHECK_EQ(r.num("/part/missed"), 0u);
+    CHECK_EQ(r.value("/part/error"), "\"\"");
+}
+
+// file and loop are the admin's: a user's write is refused, a path that goes
+// on too long is refused, and what is set stays.
+TEST(timeline_file_and_loop_are_admin_settings) {
+    TimelineRig r;
+    r.begin();
+    CHECK_EQ(r.as(tesser::Access::User, rig::Op::Set, "/part/file", "\"/other.tl\"").status,
+             rig::Status::Unauthorized);
+    CHECK_EQ(r.as(tesser::Access::User, rig::Op::Set, "/part/loop", "true").status, rig::Status::Unauthorized);
+    CHECK(r.set("/part/file", "\"/other.tl\"").done);
+    CHECK_EQ(r.value("/part/file"), "\"/other.tl\"");
+    CHECK(r.set("/part/loop", "true").done);
+    CHECK_EQ(r.value("/part/loop"), "true");
+    std::string tooLong(100, 'a');
+    CHECK_EQ(r.set("/part/file", "\"" + tooLong + "\"").status, rig::Status::InvalidValue);
+    CHECK_EQ(r.value("/part/file"), "\"/other.tl\"");  // unchanged
+}
+
+// A part played at a network time in the future: waiting until its time,
+// playing from it, ended at its last line's time. The readouts say so.
+TEST(timeline_a_part_goes_through_its_states) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on true\n100 /lamp/on false\n200 /lamp/on true\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t at = r.clock.networkTimeUs() + 200000;  // 200 ms ahead
+    CHECK(r.set("/part/play", "{\"at\":" + std::to_string(at) + "}").done);
+    CHECK_EQ(r.value("/part/state"), "\"idle\"");  // the request waits for the period
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"waiting\"");
+    CHECK_EQ(r.num("/part/startedAt"), at);
+    CHECK_EQ(r.num("/part/position"), 0u);
+    r.run(160);  // up to before its start
+    CHECK_EQ(r.value("/part/state"), "\"waiting\"");
+    r.run(40);  // 20 ms past it: playing, position 20
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK_EQ(r.num("/part/position"), 20u);
+    r.run(380);  // past its last line's time: ended
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+    CHECK_EQ(r.num("/part/position"), 200u);
+    CHECK_EQ(r.num("/part/length"), 200u);
+}
+
+// An empty part: ended at its start, its length 0.
+TEST(timeline_an_empty_part_ends_at_its_start) {
+    TimelineRig r;
+    r.writePart("part.tl", "");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    r.set("/part/play", "{}");  // now: the clock's time plus the window's lead
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"waiting\"");
+    r.run(320);  // past the lead: playing, and ended at once
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+    CHECK_EQ(r.num("/part/length"), 0u);
+    CHECK_EQ(r.num("/part/position"), 0u);
+}
+
+// No file: the part is an error, and says why.
+TEST(timeline_a_missing_file_is_an_error) {
+    TimelineRig r;
+    r.begin();  // nothing at /timelines/part.tl
+    CHECK(r.set("/part/play", "{}").done);
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"error\"");
+    CHECK_EQ(r.value("/part/error"), "\"no such file\"");
+}
+
+// A line that is not a time: the part stops there, in error, and names the
+// line.
+TEST(timeline_a_bad_line_is_an_error) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on true\nxx /lamp/on false\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    CHECK(r.set("/part/play", "{\"at\":" + std::to_string(r.clock.networkTimeUs()) + "}").done);
+    r.step();  // its time is past: playing from 0; the seek lands past the
+               // first line's time, and the second line faults on its read
+    CHECK_EQ(r.value("/part/state"), "\"error\"");
+    CHECK_EQ(r.value("/part/error"), "\"line 2: not a time\"");
+}
+
+// Stop ends a part where it is: idle, its position kept, and it plays again.
+TEST(timeline_stop_ends_a_part_and_keeps_its_position) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on true\n1000 /lamp/on false\n2000 /lamp/on true\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t t0 = r.clock.networkTimeUs();
+    CHECK(r.set("/part/play", "{\"at\":" + std::to_string(t0) + "}").done);
+    r.step();  // its time is past: playing from 0 (the period's 20 ms in)
+    r.run(100);
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK_EQ(r.num("/part/position"), 120u);  // 20 from the start + 100 played
+    CHECK(r.set("/part/stop", "{}").done);
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"idle\"");
+    CHECK_EQ(r.num("/part/position"), 120u);  // kept
+    CHECK_EQ(r.num("/part/length"), 0u);      // not read through: unknown
+    // And it plays again.
+    CHECK(r.set("/part/play", "{\"at\":" + std::to_string(r.clock.networkTimeUs()) + "}").done);
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK_EQ(r.num("/part/position"), 20u);  // from its start, the period's 20 ms in
+}
+
+// A cue moves a playing part: the position jumps, the part goes on from there,
+// and the lines behind the cue are skipped.
+TEST(timeline_cue_moves_a_playing_part) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on true\n1000 /lamp/on false\n2000 /lamp/on true\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t t0 = r.clock.networkTimeUs();
+    CHECK(r.set("/part/play", "{\"at\":" + std::to_string(t0) + "}").done);
+    r.step();
+    r.run(100);  // position 120
+    CHECK(r.set("/part/cue", "{\"ms\":1500}").done);
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");  // the cue waits for the period
+    r.step();
+    CHECK_EQ(r.num("/part/position"), 1500u);
+    r.run(480);  // 480 ms past the cue: position 1980, the 2000 line not yet
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK_EQ(r.num("/part/position"), 1980u);
+}
+
+// A cue when not playing is refused.
+TEST(timeline_cue_is_refused_when_not_playing) {
+    TimelineRig r;
+    r.begin();
+    auto reply = r.set("/part/cue", "{\"ms\":500}");
+    CHECK_EQ(reply.status, rig::Status::NotAllowed);
+    CHECK(reply.body.find("not playing") != std::string::npos);
+}
+
+// A play from a position: the part starts there, the lines before it are
+// behind, and it ends at its last line's time.
+TEST(timeline_play_from_a_position) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on true\n1000 /lamp/on false\n2000 /lamp/on true\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t t0 = r.clock.networkTimeUs();
+    CHECK(r.set("/part/play", "{\"at\":" + std::to_string(t0) + ",\"from\":1000}").done);
+    r.step();  // its time is past: playing from 1000 + the period's 20 ms
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK_EQ(r.num("/part/position"), 1020u);
+    r.run(1000);  // the 2000 line is due 980 ms after the start
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+    CHECK_EQ(r.num("/part/position"), 2000u);
+    CHECK_EQ(r.num("/part/length"), 2000u);
+}
+
+// A play at a past time starts from the position network time gives: two
+// seconds ago here, the part is at its 2020 ms mark (folding the lines behind
+// it into their last value is later, milestone 3).
+TEST(timeline_a_past_start_begins_where_network_time_puts_it) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on true\n1000 /lamp/on false\n2000 /lamp/on true\n3000 /lamp/on false\n");
+    r.begin();
+    r.run(2000);  // well past two seconds, so the past time does not wrap
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t t0 = r.clock.networkTimeUs();
+    CHECK(r.set("/part/play", "{\"at\":" + std::to_string(t0 - 2000000) + "}").done);
+    r.step();  // 20 ms on: 2020 ms into the part
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK_EQ(r.num("/part/position"), 2020u);
+    CHECK_EQ(r.num("/part/startedAt"), t0 + 20000u);  // when it began, not when it was set
+}
+
+// A play with no time: now, the clock's network time plus the window's lead,
+// so the first line is queued ahead of the clock and is not late. It waits
+// for the lead.
+TEST(timeline_play_now_waits_for_the_window_lead) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on true\n100000 /lamp/on false\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t t0 = r.clock.networkTimeUs();
+    CHECK(r.set("/part/play", "{}").done);
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"waiting\"");
+    CHECK_EQ(r.num("/part/startedAt"), t0 + tesserkit::Timeline::kWindowLeadMs * 1000u);
+    r.run(260);  // still within the lead
+    CHECK_EQ(r.value("/part/state"), "\"waiting\"");
+    r.run(40);  // past it: playing
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+}
+
+// A play takes over a part that is playing: it reopens from the new position.
+TEST(timeline_play_takes_over_a_playing_part) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on true\n1000 /lamp/on false\n2000 /lamp/on true\n3000 /lamp/on false\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t t0 = r.clock.networkTimeUs();
+    CHECK(r.set("/part/play", "{\"at\":" + std::to_string(t0) + "}").done);
+    r.step();
+    r.run(100);
+    CHECK_EQ(r.num("/part/position"), 120u);
+    // Take over from 2000, now.
+    uint64_t t1 = r.clock.networkTimeUs();
+    CHECK(r.set("/part/play", "{\"at\":" + std::to_string(t1) + ",\"from\":2000}").done);
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK_EQ(r.num("/part/position"), 2020u);
+    CHECK_EQ(r.num("/part/startedAt"), t1 + 20000u);
 }
 
 }  // namespace timeline_cases

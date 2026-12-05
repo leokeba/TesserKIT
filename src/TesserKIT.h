@@ -34,5 +34,6 @@
 #include "tesserkit/sleep.h"
 #include "tesserkit/system.h"
 #include "tesserkit/time_service.h"
+#include "tesserkit/timeline.h"
 #include "tesserkit/timers.h"
 #include "tesserkit/udp_api.h"

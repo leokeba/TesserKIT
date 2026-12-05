@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "tesserkit/device.h"
+
 namespace tesserkit {
 
 // The reader of a timeline part (docs/DESIGN.md section 5.27): a file of
@@ -79,6 +81,105 @@ private:
     long lineOffset_ = 0;  // the file offset of the line being read
     std::vector<IndexEntry> index_;  // the sparse index, built as lines are read
     std::string error_;
+};
+
+// /<name>/play's argument: when to start and from where (docs/DESIGN.md
+// section 5.27). Both fields are optional: at 0 means now, from 0 means the
+// part's start.
+struct TimelinePlay {
+    uint64_t at = 0;    // the network time (µs) to start at; 0: now
+    uint32_t from = 0;  // the position (ms) to start from
+};
+void describe(tesser::Object& o, TimelinePlay& p);
+
+// /<name>/cue's argument: the position (ms) to move to; playing goes on from
+// there.
+struct TimelineCue {
+    uint32_t ms = 0;
+};
+void describe(tesser::Object& o, TimelineCue& c);
+
+// A node's own part, played on network time (docs/DESIGN.md section 5.27): a
+// file of timed writes, one per line, started at a network time, each node
+// playing its own part on its own clock, so a lost datagram can't delay a
+// note and no crystal drifts. Mounted at the root as /<name>, as the
+// Sequencer (§5.13), so an application has one per subject:
+//   Timeline part(dev, "part");
+// Each line becomes a timed write (§5.26) at its network time, through the
+// device's NetworkClock, unsaved (persist false, as the Sequencer's steps).
+// A window of lines ahead of the clock is queued at a time and refilled from
+// the device's task as time passes, so a part of any length plays in a small
+// heap: the reader takes a line at a time (§5.27), and only the window is
+// held.
+class Timeline : public Service {
+public:
+    // The window ahead of the clock: a line is queued when its network time
+    // is within kWindowLeadMs of the clock's, at most kWindowWrites of them
+    // waiting — a few hundred ms, a few dozen lines, well inside the clock's
+    // queue (64 writes, 8 KB of paths and values, §5.26), which keeps most of
+    // its room for other writers.
+    static constexpr uint32_t kWindowLeadMs = 300;
+    static constexpr size_t kWindowWrites = 24;
+
+    explicit Timeline(Device& dev, const char* name = "part") : Service(dev, name) {
+        file_ = std::string("/timelines/") + name + ".tl";
+    }
+
+    void attach(tesser::Object& sys) override;
+    void describe(tesser::Object& o) override;
+
+protected:
+    void tick(uint32_t nowMs) override;
+
+private:
+    // The part's state, as /<name>/state says it.
+    enum class Mode : uint8_t { Idle, Waiting, Playing, Ended, Error };
+    tesser::Check requestPlay(const TimelinePlay& p);
+    tesser::Check requestStop();
+    tesser::Check requestCue(const TimelineCue& c);
+    // Applies a play request in the device's task: opens the part, seeks,
+    // sets the start. False on an error, which error_ names.
+    bool beginPlay(uint64_t at, uint32_t from);
+    void endPart();
+    void failed(const std::string& error);
+    // The network time of a line at `ms` of the part, as the mapping stands.
+    uint64_t lineAtUs(uint32_t ms) const;
+    // Reads the part on as the clock passes its lines, to its end. Called
+    // every period while playing.
+    void advance();
+    std::string stateName() const;
+
+    std::string file_;   // the part's path on Files
+    bool loop_ = false;  // stored, not acted on: looping is later (§5.27)
+
+    Mode mode_ = Mode::Idle;
+    // The mapping of the part's times to network times: a line at `ms` is
+    // due at lineAtUs(ms). A play sets it to (at, from); a cue rebases it to
+    // (now, ms). startedAt_ is when the part began, kept across cues.
+    uint64_t baseAtUs_ = 0;
+    uint32_t baseMs_ = 0;
+    uint64_t startedAt_ = 0;  // network µs the part began; 0: never played
+    uint64_t endUs_ = 0;      // the last line's network time, once known
+    uint32_t lengthMs_ = 0;   // the part's length, once read through; 0 before
+    uint32_t positionMs_ = 0;
+    uint32_t missed_ = 0;  // lines the clock dropped as late
+    bool atEnd_ = false;  // the reader read through to the end
+    std::string error_;
+
+    // Requests from the actions, applied in the next period, in this order.
+    bool stopPending_ = false;
+    bool playPending_ = false;
+    uint64_t playAtUs_ = 0;
+    uint32_t playFromMs_ = 0;
+    bool cuePending_ = false;
+    uint32_t cueMs_ = 0;
+
+    TimelineReader reader_;
+    // The line read ahead, held until its time comes: its text points into
+    // the reader's buffer, which holds it until the next read.
+    TimelineReader::Line held_;
+    bool haveHeld_ = false;
+    uint64_t nowUs_ = 0;  // the clock's network time, as of the last period
 };
 
 }  // namespace tesserkit

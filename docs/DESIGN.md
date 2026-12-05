@@ -1434,7 +1434,7 @@ Writes applied at a network time rather than when they arrive (2026-11-13, balle
   Whatever holds the lock for long delays them all: an application's save (ballet-photophonique's recorder) copies under the lock and writes outside it.
 - **The master's own outputs** go through the same queue (a timed set from a `LocalClient`), so they play with the nodes.
 
-### 5.27 Timelines *(the reader; playing later)*
+### 5.27 Timelines *(the reader; the part's state; writing later)*
 
 A node's own part, played on network time (2026-11-13, ballet-photophonique's DESIGN §5.8 mode 3, and ballet-motophonique's motor speeds): a file of timed writes, started at a network time, played by each node on its own clock, so a lost datagram can't delay a note and no crystal drifts.
 `Timeline part(dev, "part")`, one per subject, as `Sequencer` (§5.13), mounted at `/<name>`:
@@ -1442,15 +1442,19 @@ A node's own part, played on network time (2026-11-13, ballet-photophonique's DE
 ```
 /part
   file *(p)             path on Files (§5.12), "/timelines/part.tl"
-  loop *(p)             boolean
+  loop *(p)             boolean (stored, not acted on: looping is later)
   play                  action {at: network µs (0: now), from: ms}
   stop                  action
   cue                   action {ms}: the position; playing goes on from there
   state                 idle, waiting (for its start), playing, ended, error
-  position (ms), length (ms), startedAt (network µs, persisted while playing), missed
+  position (ms), length (ms), startedAt (network µs; kept across a restart: later), missed
   error                 why it can't play: no such file, line 12: not JSON, clock not synchronized
 ```
 
+- **The state:** `play` waits for the device's next period, then opens the part and seeks: waiting until its `at` (0: now, the clock's network time plus the window's lead), then playing, its position counting from `from` — a past `at` starts from the position network time gives, the lines behind it folded into their last value later — ended at its last line's time, its length then known.
+  `stop` ends the part where it is: idle, its position kept.
+  `cue` moves a playing part: the position jumps to `ms`, the part goes on from there, the lines behind the cue are skipped; refused when not playing.
+  A fault — no such file, a line's own error — sets `error` and the state error, until the next play.
 - **The file:** one write per line, `<ms> <path> <json>` (`120 /outputs/3 {"on":true,"duty":78}`), sorted by time (the same time allowed), uploaded through Files (`/sys/files`) by the master, which renders each node's part (the rendering is the application's).
   The reader (`TimelineReader`, host-tested) takes a line at a time from stdio into a fixed 256-byte buffer, never the whole file, and hands out its time, path and JSON value in that buffer, without copies (each value is parsed once to check it, in a document's worth of heap).
   A fault stops the read until the part is closed or reopened, and `error()` names it with its line number: `line N: empty`, `line N: not a time`, `line N: missing path`, `line N: missing json`, `line N: too long` (a line, text and newline, longer than the buffer), `line N: time goes back` (a time less than the one before) or `line N: not JSON`; an unreadable file is `no such file`.

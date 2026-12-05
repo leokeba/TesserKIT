@@ -4,6 +4,10 @@
 #include <string.h>
 
 #include "tesser/json_writer.h"
+#include "tesser/platform.h"
+#include "tesserkit/files.h"
+#include "tesserkit/limits.h"
+#include "tesserkit/network_clock.h"
 
 namespace tesserkit {
 
@@ -172,6 +176,221 @@ bool TimelineReader::readLine(Line& out) {
         index_.push_back({ms, lineOffset_});
     }
     return true;
+}
+
+void describe(tesser::Object& o, TimelinePlay& p) {
+    o.value("at", p.at).doc("The network time (µs) to start at; 0: now");
+    o.value("from", p.from).unit("ms").doc("The position to start from");
+}
+
+void describe(tesser::Object& o, TimelineCue& c) {
+    o.value("ms", c.ms).unit("ms").doc("The position to move to");
+}
+
+void Timeline::attach(tesser::Object& sys) {
+    (void)sys;  // the application's: at the root, beside its own tree
+    describe(dev_.api().object(name()));
+}
+
+void Timeline::describe(tesser::Object& o) {
+    o.label("Timeline")
+        .doc("A node's part, played on network time")
+        .ui("icon", "play");
+    o.value("file", file_)
+        .validate(limits::atMost<limits::kPath>)
+        .label("Part file")
+        .doc("The part's file, a path on Files: one write per line, \"<ms> <path> <json>\", sorted by time")
+        .writeAccess(tesser::Access::Admin)
+        .persist();
+    o.value("loop", loop_)
+        .label("Loop")
+        .doc("Play the part again from its start when it ends (looping on network time is later)")
+        .writeAccess(tesser::Access::Admin)
+        .persist();
+    o.action("play", [this](const TimelinePlay& a) { return requestPlay(a); })
+        .label("Play")
+        .doc("Play the part from a network time (0: now) and a position")
+        .writeAccess(tesser::Access::User);
+    o.action("stop", [this] { return requestStop(); })
+        .label("Stop")
+        .doc("Stop the part; what the clock holds goes on until its time")
+        .writeAccess(tesser::Access::User);
+    o.action("cue", [this](const TimelineCue& c) { return requestCue(c); })
+        .label("Cue")
+        .doc("Move the position while playing; the part goes on from there")
+        .writeAccess(tesser::Access::User);
+    o.value("state", [this] { return stateName(); }).label("State").watch();
+    o.value("position", [this] { return positionMs_; }).unit("ms").label("Position").watch();
+    o.value("length", [this] { return lengthMs_; })
+        .unit("ms")
+        .label("Length")
+        .doc("The part's length, its last line's time, once it is read through");
+    o.value("startedAt", [this] { return startedAt_; })
+        .unit("µs")
+        .label("Started at")
+        .doc("The network time the part began");
+    o.value("missed", [this] { return missed_; })
+        .label("Missed")
+        .doc("Lines the clock dropped as late")
+        .watch();
+    o.value("error", [this] { return error_; }).label("Error").watch();
+}
+
+void Timeline::tick(uint32_t nowMs) {
+    NetworkClock* clock = dev_.networkClock();
+    nowUs_ = clock ? clock->networkTimeUs() : (uint64_t)nowMs * 1000;
+
+    // Requests from the actions, in order: a stop cancels what is pending
+    // and ends a part; a play takes over; a cue moves a playing part.
+    if (stopPending_) {
+        stopPending_ = false;
+        playPending_ = false;
+        cuePending_ = false;
+        endPart();
+    }
+    if (playPending_) {
+        playPending_ = false;
+        beginPlay(playAtUs_, playFromMs_);
+    }
+    if (cuePending_) {
+        cuePending_ = false;
+        if (mode_ == Mode::Playing) {
+            baseAtUs_ = nowUs_;
+            baseMs_ = cueMs_;
+            positionMs_ = cueMs_;
+            reader_.seek(cueMs_);
+            haveHeld_ = false;  // the line held is behind the cue
+            atEnd_ = false;
+            lengthMs_ = 0;  // read through again from there
+        }
+    }
+    if (mode_ == Mode::Waiting && nowUs_ >= baseAtUs_) mode_ = Mode::Playing;
+    if (mode_ == Mode::Playing) {
+        advance();
+        if (mode_ != Mode::Playing) return;  // a fault took over
+        uint64_t elapsed = nowUs_ >= baseAtUs_ ? (nowUs_ - baseAtUs_) / 1000 : 0;
+        uint64_t pos = (uint64_t)baseMs_ + elapsed;
+        if (atEnd_ && pos > lengthMs_) pos = lengthMs_;
+        positionMs_ = pos > UINT32_MAX ? UINT32_MAX : (uint32_t)pos;
+        if (atEnd_ && nowUs_ >= endUs_) {
+            mode_ = Mode::Ended;
+            positionMs_ = lengthMs_;
+        }
+    }
+}
+
+tesser::Check Timeline::requestPlay(const TimelinePlay& p) {
+    uint64_t at = p.at;
+    if (at == 0) {
+        // Now: the clock's network time plus the window's lead, so the
+        // first line is queued ahead of the clock and is not late.
+        NetworkClock* clock = dev_.networkClock();
+        at = (clock ? clock->networkTimeUs() : 0) + (uint64_t)kWindowLeadMs * 1000;
+    }
+    playAtUs_ = at;
+    playFromMs_ = p.from;
+    playPending_ = true;
+    return tesser::Check::ok();
+}
+
+tesser::Check Timeline::requestStop() {
+    stopPending_ = true;
+    return tesser::Check::ok();
+}
+
+tesser::Check Timeline::requestCue(const TimelineCue& c) {
+    if (mode_ != Mode::Playing) return tesser::Check::fail(tesser::Status::NotAllowed, "not playing");
+    cueMs_ = c.ms;
+    cuePending_ = true;
+    return tesser::Check::ok();
+}
+
+bool Timeline::beginPlay(uint64_t at, uint32_t from) {
+    // A path on Files, below its root; without Files, the path as it is.
+    std::string path = file_;
+    if (Files* files = dev_.files()) path = files->root() + file_;
+    if (!reader_.open(path.c_str())) {
+        failed(reader_.error());
+        return false;
+    }
+    uint64_t startAt = at;
+    uint32_t startMs = from;
+    if (at > nowUs_) {
+        // Waits for its start: the part begins at `at`, from `from`.
+        mode_ = Mode::Waiting;
+        startedAt_ = at;
+    } else {
+        // At now or past: it starts from the position network time gives.
+        // Folding the lines behind it into their last value is later.
+        startAt = nowUs_;
+        uint64_t pos = (uint64_t)from + (nowUs_ - at) / 1000;
+        startMs = pos > UINT32_MAX ? UINT32_MAX : (uint32_t)pos;
+        mode_ = Mode::Playing;
+        startedAt_ = nowUs_;
+    }
+    baseAtUs_ = startAt;
+    baseMs_ = startMs;
+    positionMs_ = startMs;
+    reader_.seek(startMs);
+    lengthMs_ = 0;
+    atEnd_ = false;
+    haveHeld_ = false;
+    missed_ = 0;
+    error_.clear();
+    return true;
+}
+
+void Timeline::endPart() {
+    mode_ = Mode::Idle;
+    reader_.close();
+    atEnd_ = false;
+    haveHeld_ = false;
+}
+
+void Timeline::failed(const std::string& error) {
+    error_ = error;
+    mode_ = Mode::Error;
+    tesser::logWarning("tesserkit: %s: %s", name(), error.c_str());
+}
+
+uint64_t Timeline::lineAtUs(uint32_t ms) const {
+    int64_t rest = (int64_t)ms - (int64_t)baseMs_;
+    return rest >= 0 ? baseAtUs_ + (uint64_t)rest * 1000 : baseAtUs_ - (uint64_t)(-rest) * 1000;
+}
+
+void Timeline::advance() {
+    for (;;) {
+        if (!haveHeld_) {
+            if (!reader_.next(held_)) {
+                if (!reader_.error().empty()) {
+                    failed(reader_.error());
+                    return;
+                }
+                // The end of the part: its length is known from here, and
+                // the last line's network time is when it ends.
+                atEnd_ = true;
+                lengthMs_ = reader_.length();
+                int64_t rest = (int64_t)lengthMs_ - (int64_t)baseMs_;
+                endUs_ = rest > 0 ? baseAtUs_ + (uint64_t)rest * 1000 : baseAtUs_;
+                return;
+            }
+            haveHeld_ = true;
+        }
+        if (lineAtUs(held_.ms) > nowUs_) return;  // not due yet
+        haveHeld_ = false;
+        // The line is due: milestone 2 queues it as a timed write here.
+    }
+}
+
+std::string Timeline::stateName() const {
+    switch (mode_) {
+        case Mode::Idle: return "idle";
+        case Mode::Waiting: return "waiting";
+        case Mode::Playing: return "playing";
+        case Mode::Ended: return "ended";
+        case Mode::Error: return "error";
+    }
+    return "idle";
 }
 
 }  // namespace tesserkit
