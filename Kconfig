@@ -1,12 +1,24 @@
 menu "TesserKIT"
 
-config TESSERKIT_MDNS
-    bool "mDNS (<hostname>.local)"
-    default y
+choice TESSERKIT_MDNS
+    prompt "mDNS (<hostname>.local)"
+    default TESSERKIT_MDNS_EXPRESSIF
     help
         Network answers <hostname>.local and advertises its HTTP service, on
-        ESP-IDF's mdns component (about 34 KB of flash). Off: the same as
-        building with -DTESSERKIT_NO_MDNS.
+        ESP-IDF's mdns component (about 34 KB of flash) or TesserKIT's own
+        light responder (about 5.5 KB, which serves every interface: station,
+        Ethernet and the access point). Off: the same as building with
+        -DTESSERKIT_NO_MDNS.
+
+config TESSERKIT_MDNS_EXPRESSIF
+    bool "ESP-IDF's mdns component"
+
+config TESSERKIT_MDNS_LIGHT
+    bool "TesserKIT's light responder"
+
+config TESSERKIT_MDNS_NONE
+    bool "off"
+endchoice
 
 config TESSERKIT_HOME_ASSISTANT
     bool "Home Assistant discovery (Mqtt)"
