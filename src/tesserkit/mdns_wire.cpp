@@ -90,9 +90,11 @@ bool equalName(std::string_view a, std::string_view b) {
     return true;
 }
 
-bool parseQuestions(const uint8_t* data, size_t n, std::vector<Question>& out) {
+bool parseQuestions(const uint8_t* data, size_t n, std::vector<Question>& out, bool legacy) {
     if (n < 12) return false;
-    if (data[0] != 0 || data[1] != 0) return false;  // mDNS IDs are zero (RFC 6762 section 18.4)
+    // mDNS IDs are zero (RFC 6762 section 18.4); a legacy unicast query
+    // carries its own (section 6.7).
+    if (!legacy && (data[0] != 0 || data[1] != 0)) return false;
     if (data[2] & 0x80) return false;  // the QR bit: a response, not a query
     out.clear();
     size_t at = 12;
@@ -210,6 +212,10 @@ void Message::query() {
 void Message::answer(bool authoritative) {
     flags_ = kFlagQr | (authoritative ? kFlagAuthoritative : 0);
     patchHeader();
+}
+
+void Message::setId(uint16_t id) {
+    patch16(0, id);
 }
 
 bool Message::addQuestion(std::string_view n, Type type, bool qu) {
@@ -353,7 +359,8 @@ bool Message::name(std::string_view name) {
 }
 
 void Message::patchHeader() {
-    // ID zero, the flags, and the four section counts (RFC 1035 section 4.1.1).
+    // The flags and the four section counts (RFC 1035 section 4.1.1); the ID
+    // stays as constructed or set by setId().
     buf_[2] = static_cast<uint8_t>(flags_ >> 8);
     buf_[3] = static_cast<uint8_t>(flags_ & 0xFF);
     for (size_t i = 0; i < 4; i++) {

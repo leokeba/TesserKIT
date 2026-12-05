@@ -28,6 +28,10 @@ constexpr uint16_t kFlush = 0x8000;
 constexpr uint32_t kHostTtl = 120;
 constexpr uint32_t kServiceTtl = 4500;
 
+// A legacy unicast response's records keep their TTLs at this or below
+// (RFC 6762 section 6.7): the querier is a plain DNS client that caches them.
+constexpr uint32_t kLegacyUnicastTtl = 10;
+
 // All mDNS names are case-insensitive (RFC 6762 section 2).
 bool equalName(std::string_view a, std::string_view b);
 
@@ -42,9 +46,10 @@ struct Question {
 // The questions of a Multicast DNS query: the 12-byte header, then QDCOUNT
 // questions, with compression pointers followed loop-safely. False if the
 // bytes hold fewer than that, a name runs past the end or loops, or the
-// message is not an mDNS query (a non-zero ID, or the QR bit set). The
-// other sections -- a query's known answers -- are never read.
-bool parseQuestions(const uint8_t* data, size_t n, std::vector<Question>& out);
+// message is not an mDNS query (the QR bit set, or -- when `legacy` is false
+// -- a non-zero ID: RFC 6762 sections 18.4 and 6.7). The other sections --
+// a query's known answers -- are never read.
+bool parseQuestions(const uint8_t* data, size_t n, std::vector<Question>& out, bool legacy = false);
 
 // A record of a response's Answer Section (RFC 1035 section 4.1.3): the
 // owner name expanded; and for an A record, its IPv4 address as
@@ -109,6 +114,11 @@ public:
     // A response with the authoritative bit set (announcements, RFC 6762
     // section 8.3).
     void answer(bool authoritative = true);
+
+    // The header's ID (RFC 1035 section 4.1.1): zero in every multicast DNS
+    // message (RFC 6762 section 18.4), and the echoed query's ID in a legacy
+    // unicast response (RFC 6762 section 6.7).
+    void setId(uint16_t id);
 
     bool addQuestion(std::string_view name, Type type, bool qu = false);
 
