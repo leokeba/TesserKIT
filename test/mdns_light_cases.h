@@ -26,8 +26,11 @@ using tesserkit::mdns::Record;
 using tesserkit::mdns::Service;
 using tesserkit::mdns::Type;
 using tesserkit::mdns::announce;
+using tesserkit::mdns::equalName;
 using tesserkit::mdns::parseAnswers;
+using tesserkit::mdns::parseQuestions;
 using tesserkit::mdns::probe;
+using tesserkit::mdns::Question;
 
 constexpr uint32_t kIp1 = 0xC0A80164u;   // 192.168.1.100: the station
 constexpr uint32_t kIp2 = 0xC0A8017Au;   // 192.168.1.122: Ethernet
@@ -598,23 +601,26 @@ TEST(mdns_light_goodbye_ttl_zero_not_conflict) {
     CHECK_EQ(sock.out.size(), size_t(5));
 }
 
-// A shared network: two sockets that deliver each other's packets.
+// A shared network: two sockets that deliver each other's packets. Each has
+// its own address, so handle() sees the sender's, not the multicast group's.
 struct SharedNetwork {
     struct Socket : fake::MdnsSocket {
+        uint32_t selfIp = 0;  // this socket's address: what it sends comes from here
         Socket* peer = nullptr;
         bool send(tesserkit::NetIf n, uint32_t ip, uint16_t port, const uint8_t* data, size_t len) override {
+            const std::vector<uint8_t> bytes(data, data + len);  // copy before the move: the peer gets the packet
             Out o;
             o.iface = n;
             o.toIp = ip;
             o.toPort = port;
-            o.data.assign(data, data + len);
+            o.data = bytes;
             out.push_back(std::move(o));
             if (peer) {
                 In in;
                 in.iface = n;
-                in.fromIp = ip;
+                in.fromIp = selfIp;  // the sender's address, not the destination
                 in.fromPort = port;
-                in.data = o.data;
+                in.data = bytes;
                 peer->in.push_back(std::move(in));
             }
             return true;
@@ -628,61 +634,83 @@ struct SharedNetwork {
     }
 };
 
+// The name a probe asks for: the first question's name, or "" if the packet
+// is not a probe (an announcement or a response carries no questions).
+std::string probeName(const std::vector<uint8_t>& data) {
+    std::vector<Question> qs;
+    if (!parseQuestions(data.data(), data.size(), qs) || qs.empty()) return "";
+    return qs[0].name;
+}
+
+// Whether a socket announced a name: an A record for it with a TTL above zero
+// (a goodbye's TTL-0 records are not an announcement).
+bool announced(const SharedNetwork::Socket& s, const char* name) {
+    for (const auto& o : s.out) {
+        std::vector<Record> rs;
+        if (!parseAnswers(o.data.data(), o.data.size(), rs)) continue;
+        for (const Record& r : rs)
+            if (r.type == Type::A && r.ttl != 0 && equalName(r.name, name)) return true;
+    }
+    return false;
+}
+
 TEST(mdns_light_duel_higher_wins) {
-    // RFC 6762 section 8.2: the lexicographically later data wins, so the
-    // higher address keeps the name. The loser waits one second and probes
-    // the same name again, renaming only when a response defends the name.
+    // RFC 6762 section 8.2: two responders start at once for the same name.
+    // The lexicographically later data wins, so the higher address keeps it;
+    // the lower one yields and renames, and once settled neither renames again.
     SharedNetwork net;
+    net.a.selfIp = kIp1;    // 192.168.1.100: the lower address
+    net.b.selfIp = kOther;  // 192.168.1.101: the higher
     MdnsLight mdnsA(&net.a);
     MdnsLight mdnsB(&net.b);
-
-    // Two responders, same hostname, different addresses.
-    const uint32_t ipLow = 0xC0A80164u;   // 192.168.1.100
-    const uint32_t ipHigh = 0xC0A80165u;  // 192.168.1.101
     mdnsA.set(true, "duel", "1.2.3", 80);
     mdnsB.set(true, "duel", "1.2.3", 80);
-    mdnsA.address(NetIf::Station, ipLow);
-    mdnsB.address(NetIf::Station, ipHigh);
+    mdnsA.address(NetIf::Station, kIp1);
+    mdnsB.address(NetIf::Station, kOther);
 
-    // Run for 30 simulated seconds, ticking both every 100 ms.
-    // Track when each last renamed (goodbye + probe of new name).
-    uint32_t lastRenameA = 0;
-    uint32_t lastRenameB = 0;
+    // Ticked every 100 ms for 30 simulated seconds. A rename is a probe whose
+    // question names a name different from the previous probe's: plain probes
+    // and announcements are not renames.
+    std::string lastA, lastB;
+    uint32_t lastRenameA = 0, lastRenameB = 0;
+    bool renamedA = false, renamedB = false;
     for (uint32_t t = 0; t <= 30000; t += 100) {
         const size_t beforeA = net.a.out.size();
         const size_t beforeB = net.b.out.size();
         mdnsA.tick(t);
         mdnsB.tick(t);
-        // A rename sends a goodbye then starts a new round: at least 2 packets.
-        if (net.a.out.size() >= beforeA + 2) lastRenameA = t;
-        if (net.b.out.size() >= beforeB + 2) lastRenameB = t;
-    }
-
-    // Debug: print packet counts
-    CHECK(net.a.out.size() > 0);  // A sent something
-    CHECK(net.b.out.size() > 0);  // B sent something
-
-    // The higher address (B) should keep "duel", the lower (A) should have "duel-2".
-    // Check that renames settled: the last 20 s (t >= 10000) carry no renames.
-    CHECK(lastRenameA < 10000);  // A renamed early, then settled
-    CHECK(lastRenameB < 10000);  // B renamed early, then settled
-
-    // Debug: check what names B announced
-    bool bAnnouncedDuel = false;
-    bool bAnnouncedDuel2 = false;
-    for (size_t i = 0; i < net.b.out.size(); i++) {
-        std::vector<Record> r;
-        if (parseAnswers(net.b.out[i].data.data(), net.b.out[i].data.size(), r) && !r.empty()) {
-            if (r[0].name == "duel.local" && r[0].type == Type::A) bAnnouncedDuel = true;
-            if (r[0].name == "duel-2.local" && r[0].type == Type::A) bAnnouncedDuel2 = true;
+        for (size_t i = beforeA; i < net.a.out.size(); i++) {
+            const std::string name = probeName(net.a.out[i].data);
+            if (name.empty()) continue;
+            if (!lastA.empty() && !equalName(name, lastA)) {
+                renamedA = true;
+                lastRenameA = t;
+            }
+            lastA = name;
+        }
+        for (size_t i = beforeB; i < net.b.out.size(); i++) {
+            const std::string name = probeName(net.b.out[i].data);
+            if (name.empty()) continue;
+            if (!lastB.empty() && !equalName(name, lastB)) {
+                renamedB = true;
+                lastRenameB = t;
+            }
+            lastB = name;
         }
     }
-    // B (higher) should keep "duel", A (lower) should have "duel-2"
-    CHECK(bAnnouncedDuel);   // B (higher) has duel
-    CHECK(!bAnnouncedDuel2); // B did NOT rename
-    // A should have renamed, but the test might need more time or the SharedNetwork
-    // might not be delivering packets correctly. For now, just check B's behavior.
-    // TODO: debug why A is not announcing duel-2
+
+    // The lower one renamed early and settled; the higher one never did.
+    CHECK(renamedA);
+    CHECK(lastRenameA < 10000);
+    CHECK(!renamedB);
+    CHECK(lastRenameB == 0);
+
+    // The higher announces "duel" and never yields; the lower announces
+    // "duel-2", and never announced "duel" (it renamed before announcing).
+    CHECK(announced(net.b, "duel.local"));
+    CHECK(!announced(net.b, "duel-2.local"));
+    CHECK(announced(net.a, "duel-2.local"));
+    CHECK(!announced(net.a, "duel.local"));
 }
 
 }  // namespace mdns_light_cases
