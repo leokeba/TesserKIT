@@ -442,8 +442,8 @@ struct TimelineRig : rig::Rig {
     tesserkit::Timeline part{dev, "part"};
     bool lamp = false;
 
-    TimelineRig() {
-        clock.reference("this");
+    TimelineRig(bool synced = true) {
+        clock.reference(synced ? "this" : "aa:bb:cc:dd:ee:ff");  // false: a reference that never answers
         files.root(fake.fs.dir.c_str());
         dev.api().object("lamp").value("on", [this] { return lamp; }, [this](bool on) { lamp = on; });
     }
@@ -820,6 +820,41 @@ TEST(timeline_counts_the_lines_the_clock_dropped_as_late) {
     r.run(1000);  // the rest plays out
     CHECK_EQ(r.value("/part/state"), "\"ended\"");
     CHECK_EQ(r.num("/part/missed"), 7u);
+}
+
+// A play before the clock is synchronized is refused: the reply says why,
+// and the part is in error until the clock syncs.
+TEST(timeline_play_before_the_clock_syncs_is_refused) {
+    TimelineRig r(false);  // a reference that never answers
+    r.begin();
+    r.writePart("part.tl", "0 /lamp/on true\n");
+    r.set("/part/file", "\"/part.tl\"");
+    auto reply = r.set("/part/play", "{}");
+    CHECK_EQ(reply.status, rig::Status::NotAllowed);
+    CHECK(reply.body.find("clock not synchronized") != std::string::npos);
+    CHECK_EQ(r.value("/part/state"), "\"error\"");
+    CHECK_EQ(r.value("/part/error"), "\"clock not synchronized\"");
+    CHECK(!r.lamp);  // nothing was queued
+}
+
+// Once the clock is synchronized, the same part plays: the error is gone and
+// the writes are queued.
+TEST(timeline_plays_once_the_clock_syncs) {
+    TimelineRig r(false);
+    r.begin();
+    r.writePart("part.tl", "100 /lamp/on true\n200 /lamp/on false\n");
+    r.set("/part/file", "\"/part.tl\"");
+    CHECK_EQ(r.set("/part/play", "{}").status, rig::Status::NotAllowed);
+    CHECK_EQ(r.value("/part/state"), "\"error\"");
+    r.set("/sys/clock/reference", "\"this\"");  // its own reference: synced at once
+    r.step();
+    CHECK(r.clock.timeSynced());
+    r.set("/part/play", "{\"at\":" + std::to_string(r.clock.networkTimeUs()) + "}");
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK_EQ(r.value("/part/error"), "\"\"");
+    r.run(120);  // the 0 line's time passed
+    CHECK(r.lamp);
 }
 
 }  // namespace timeline_cases

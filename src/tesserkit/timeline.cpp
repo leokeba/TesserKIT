@@ -286,11 +286,17 @@ void Timeline::tick(uint32_t nowMs) {
 }
 
 tesser::Check Timeline::requestPlay(const TimelinePlay& p) {
+    NetworkClock* clock = dev_.networkClock();
+    if (clock && !clock->timeSynced()) {
+        // A part plays on network time: before the clock is synchronized
+        // there is none to play on (§5.26's timed writes are refused then).
+        failed("clock not synchronized");
+        return tesser::Check::fail(tesser::Status::NotAllowed, "clock not synchronized");
+    }
     uint64_t at = p.at;
     if (at == 0) {
         // Now: the clock's network time plus the window's lead, so the
         // first line is queued ahead of the clock and is not late.
-        NetworkClock* clock = dev_.networkClock();
         at = (clock ? clock->networkTimeUs() : 0) + (uint64_t)kWindowLeadMs * 1000;
     }
     playAtUs_ = at;
