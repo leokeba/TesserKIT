@@ -15,7 +15,9 @@ namespace mdns_wire_cases {
 using tesserkit::mdns::kHostTtl;
 using tesserkit::mdns::kServiceTtl;
 using tesserkit::mdns::Message;
+using tesserkit::mdns::Question;
 using tesserkit::mdns::Type;
+using tesserkit::mdns::parseQuestions;
 
 std::string hex(uint8_t v) {
     static const char* d = "0123456789abcdef";
@@ -314,6 +316,71 @@ TEST(mdns_nsec_refused) {
     const std::vector<Type> withNsec = {Type::A, Type::NSEC};
     CHECK(!m.addNsec(Message::Section::Additional, "myhost.local", withNsec, kHostTtl, true));
     CHECK_EQ(m.bytes().size(), size_t(12));  // the header only
+}
+
+// What dns-sd sends for `dns-sd -Q myhost.local A` (RFC 1035 section
+// 4.1.2): ID zero, no flags, one question; dns-sd sets the unicast-response
+// bit in the class field.
+TEST(mdns_query_question) {
+    std::string in;
+    raw(in, "\x00\x00" "\x00\x00" "\x00\x01" "\x00\x00" "\x00\x00" "\x00\x00", 12);
+    raw(in, "\x06" "myhost" "\x05" "local" "\x00", 14);
+    raw(in, "\x00\x01" "\x80\x01", 4);  // A, IN | QU
+    std::vector<Question> q;
+    CHECK(parseQuestions(reinterpret_cast<const uint8_t*>(in.data()), in.size(), q));
+    CHECK_EQ(q.size(), size_t(1));
+    if (q.empty()) return;  // a failed parse leaves nothing to look at
+    CHECK_EQ(q[0].name, std::string("myhost.local"));
+    CHECK_EQ(q[0].type, Type::A);
+    CHECK(q[0].qu);
+}
+
+// A probe whose second question compresses its "local" label against the
+// first (it starts at offset 19 = 0x13), as avahi sends one.
+TEST(mdns_query_compressed) {
+    std::string in;
+    raw(in, "\x00\x00" "\x00\x00" "\x00\x02" "\x00\x00" "\x00\x00" "\x00\x00", 12);
+    raw(in, "\x06" "myhost" "\x05" "local" "\x00", 14);
+    raw(in, "\x00\x01" "\x80\x01", 4);  // A, IN | QU
+    raw(in, "\x05" "other" "\xC0\x13", 8);  // other. + pointer to offset 19
+    raw(in, "\x00\x0c" "\x00\x01", 4);  // PTR, IN (no QU)
+    std::vector<Question> q;
+    CHECK(parseQuestions(reinterpret_cast<const uint8_t*>(in.data()), in.size(), q));
+    CHECK_EQ(q.size(), size_t(2));
+    if (q.size() != 2) return;
+    CHECK_EQ(q[0].name, std::string("myhost.local"));
+    CHECK_EQ(q[1].name, std::string("other.local"));
+    CHECK_EQ(q[1].type, Type::PTR);
+    CHECK(!q[1].qu);
+}
+
+// Not a query: shorter than the header, a non-zero ID (RFC 6762 section
+// 18.4), the QR bit set -- and a name whose pointer loops on itself.
+TEST(mdns_query_refused) {
+    std::vector<Question> q;
+    auto parse = [](const std::string& in, std::vector<Question>& out) {
+        return parseQuestions(reinterpret_cast<const uint8_t*>(in.data()), in.size(), out);
+    };
+
+    std::string in;
+    raw(in, "\x00\x00" "\x00\x00", 4);
+    CHECK(!parse(in, q));  // shorter than the header
+
+    in.clear();
+    raw(in, "\x12\x34" "\x00\x00" "\x00\x01" "\x00\x00" "\x00\x00" "\x00\x00", 12);
+    raw(in, "\x06" "myhost" "\x05" "local" "\x00", 14);
+    raw(in, "\x00\x01" "\x80\x01", 4);
+    CHECK(!parse(in, q));  // the ID is not zero
+
+    in[0] = 0;
+    in[1] = 0;
+    in[2] = static_cast<char>(0x84);
+    CHECK(!parse(in, q));  // the QR bit: a response, not a query
+
+    in.clear();
+    raw(in, "\x00\x00" "\x00\x00" "\x00\x01" "\x00\x00" "\x00\x00" "\x00\x00", 12);
+    raw(in, "\xC0\x0C" "\x00\x01" "\x80\x01", 6);  // the name points at itself
+    CHECK(!parse(in, q));
 }
 
 }  // namespace mdns_wire_cases

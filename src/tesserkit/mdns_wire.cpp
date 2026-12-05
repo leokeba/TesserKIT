@@ -35,12 +35,77 @@ bool validName(std::string_view name) {
     return total <= 255;
 }
 
+uint16_t get16(const uint8_t* p) {
+    return static_cast<uint16_t>((static_cast<unsigned>(p[0]) << 8) | p[1]);
+}
+
+// Reads one name at `at` in `data`, following compression pointers
+// (RFC 1035 section 4.1.4), into `out` with dots between the labels; the
+// offset after the name is reported in `next`. Once a pointer is followed,
+// the chain may end inside another record, so `next` is the offset after
+// the pointer itself. False if a label runs past the end, or a pointer
+// points past the end or loops back on itself.
+bool readName(const uint8_t* data, size_t n, size_t at, std::string& out, size_t& next) {
+    std::vector<size_t> followed;  // offsets jumped to: a second visit is a loop
+    size_t resume = 0;  // where the name ends in this record, after the pointer
+    bool jumped = false;
+    bool terminated = false;
+    while (!terminated) {
+        if (at >= n) return false;
+        uint8_t len = data[at];
+        if ((len & 0xC0) == 0xC0) {
+            if (at + 1 >= n) return false;
+            size_t off = static_cast<size_t>((len & 0x3F) << 8) | data[at + 1];
+            for (size_t seen : followed)
+                if (seen == off) return false;
+            followed.push_back(off);
+            if (!jumped) {
+                resume = at + 2;
+                jumped = true;
+            }
+            at = off;
+            continue;
+        }
+        if (len == 0) {
+            terminated = true;
+            at += 1;
+            break;
+        }
+        if (at + 1 + len > n) return false;
+        if (!out.empty()) out.push_back('.');  // a separator before each further label
+        out.append(reinterpret_cast<const char*>(data + at + 1), len);
+        at += 1 + len;
+    }
+    next = jumped ? resume : at;
+    return true;
+}
+
 }  // namespace
 
 bool equalName(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); i++) {
         if (lowerAt(a[i]) != lowerAt(b[i])) return false;
+    }
+    return true;
+}
+
+bool parseQuestions(const uint8_t* data, size_t n, std::vector<Question>& out) {
+    if (n < 12) return false;
+    if (data[0] != 0 || data[1] != 0) return false;  // mDNS IDs are zero (RFC 6762 section 18.4)
+    if (data[2] & 0x80) return false;  // the QR bit: a response, not a query
+    out.clear();
+    size_t at = 12;
+    for (uint16_t i = 0; i < get16(data + 4); i++) {
+        Question q;
+        size_t next = 0;
+        if (!readName(data, n, at, q.name, next)) return false;
+        at = next;
+        if (at + 4 > n) return false;
+        q.type = static_cast<Type>(get16(data + at));
+        q.qu = (get16(data + at + 2) & kQu) != 0;
+        at += 4;
+        out.push_back(std::move(q));
     }
     return true;
 }

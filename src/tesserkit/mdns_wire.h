@@ -31,6 +31,21 @@ constexpr uint32_t kServiceTtl = 4500;
 // All mDNS names are case-insensitive (RFC 6762 section 2).
 bool equalName(std::string_view a, std::string_view b);
 
+// One question of a query message (RFC 1035 section 4.1.2): the name,
+// expanded; the type; and the unicast-response bit from the class field.
+struct Question {
+    std::string name;
+    Type type = Type::A;
+    bool qu = false;
+};
+
+// The questions of a Multicast DNS query: the 12-byte header, then QDCOUNT
+// questions, with compression pointers followed loop-safely. False if the
+// bytes hold fewer than that, a name runs past the end or loops, or the
+// message is not an mDNS query (a non-zero ID, or the QR bit set). The
+// other sections -- a query's known answers -- are never read.
+bool parseQuestions(const uint8_t* data, size_t n, std::vector<Question>& out);
+
 class Message {
 public:
     enum class Section : uint8_t { Question, Answer, Authority, Additional };
