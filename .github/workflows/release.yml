@@ -59,6 +59,34 @@ jobs:
           cmake --build build-m32 -j
           ctest --test-dir build-m32 --output-on-failure
 
+  # Lint what the build jobs never look at: the Python test and tool scripts,
+  # the shell scripts, and the workflow files themselves. Versions are pinned
+  # so a new linter release can't break main overnight; bump them deliberately.
+  # actionlint checks each run: block with shellcheck only when it finds one on
+  # its PATH (it disables the rule silently without), so install it first.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Lint Python with pyflakes
+        run: pipx run 'pyflakes==4.1.0' test scripts
+      - name: Install shellcheck and actionlint (pinned)
+        run: |
+          curl -fsSL https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz \
+            | tar xJ -C "$RUNNER_TEMP"
+          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            | tar xz -C "$RUNNER_TEMP" actionlint
+      - name: Check shell scripts with shellcheck
+        if: hashFiles('**/*.sh') != ''
+        run: |
+          export PATH="$RUNNER_TEMP/shellcheck-v0.11.0:$PATH"
+          find . -name '*.sh' -not -path './.git/*' -print0 \
+            | xargs -0 shellcheck
+      - name: Check workflows with actionlint
+        run: |
+          export PATH="$RUNNER_TEMP/shellcheck-v0.11.0:$PATH"
+          "$RUNNER_TEMP/actionlint"
+
   # The Arduino examples, built with Arduino-ESP32 against the sibling
   # commits deps.lock pins, as PlatformIO and Arduino users get them through
   # library.json. Not a gate for the release: a red job here says Arduino
@@ -114,7 +142,7 @@ jobs:
           enable-deltas-report: false
 
   firmware:
-    needs: [host-tests, host-tests-32bit]
+    needs: [host-tests, host-tests-32bit, lint]
     permissions:
       contents: write
     uses: ./.github/workflows/firmware.yml
