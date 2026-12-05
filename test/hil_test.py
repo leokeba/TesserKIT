@@ -359,6 +359,54 @@ class HilMain(unittest.TestCase):
         self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
         self.assertEqual(self.suites, [])
 
+    def test_role_less_board_is_tolerated(self):
+        # A board without a "role" — an observer that exists only as a
+        # linkLocal target (lto-hil's Gledopto D on the bench during a run,
+        # 2026-12-05): main()'s by_role used to KeyError on it mid-run,
+        # after the build and the flash. Leo: tolerate it (no roles), so
+        # udp-only boards stay legal. It gets wait_up, the heap checks and
+        # e2e_udp's URL list, and the ethernet suite's --peer, but no
+        # role-targeted suite.
+        cfg = {
+            'work': self.tmp.name,
+            'builds': {'full': []},
+            'boards': [
+                {'name': 'B', 'role': 'gateway', 'mac': 'aa:bb:cc:dd:ee:ff',
+                 'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                 'hostname': 'tesserkit-eeff', 'build': 'full'},
+                {'name': 'E', 'role': 'ethernet', 'mac': 'aa:bb:cc:dd:ee:00',
+                 'port': '/dev/null2', 'url': 'http://127.0.0.1:10',
+                 'hostname': 'tesserkit-ee00', 'build': 'full', 'linkLocal': 'O'},
+                {'name': 'O', 'mac': 'aa:bb:cc:dd:ee:11',
+                 'port': '/dev/null3', 'url': 'http://127.0.0.1:11',
+                 'hostname': 'tesserkit-ee11', 'build': 'full'},
+            ],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                rc = hil.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(rc, 0, out.getvalue())  # no KeyError, no suite failure
+        by_name = {n: c for n, c in self.suites}
+        # The role-less board is in e2e_udp's URL list and the ethernet
+        # suite's --peer, and picks no role-targeted suite of its own.
+        self.assertIn('http://127.0.0.1:11', by_name['udp'])
+        self.assertEqual(len([u for u in by_name['udp'] if u.startswith('http://')]), 3)
+        self.assertIn('--link-local', by_name['ethernet'])
+        self.assertIn('http://127.0.0.1:11', by_name['ethernet'])
+        # Its own url reaches no suite keyed by role: device/files/secure/
+        # power run on the gateway's, ethernet on E's.
+        for name in ('device', 'files', 'secure', 'power'):
+            self.assertIn('http://127.0.0.1:9', by_name[name])
+            self.assertNotIn('http://127.0.0.1:11', by_name[name])
+
     def test_duplicate_name_is_a_boards_file_error(self):
         # Two boards with one name: a "linkLocal" naming it is ambiguous and
         # hil's own lines can't say which board they mean, so the boards

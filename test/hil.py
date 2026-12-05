@@ -16,8 +16,10 @@ from there (DESIGN.md section 12, docs/review-2026-10-14-open.md, Roadmap ›
 Phase 1).
 
 The boards file (test/hil_boards.example.json) names each board's role, MAC,
-serial port, address and build; a build for another chip than the ESP32 names
-it in "targets" ({"psram": "esp32s3"}), and esptool finds the chip itself.
+serial port, address and build; a board without a "role" (an observer that
+exists only as a linkLocal target) is legal: it gets wait_up, the heap checks
+and e2e_udp's URL list, but no role-targeted suite.
+A build for another chip than the ESP32 names it in "targets" ({"psram": "esp32s3"}), and esptool finds the chip itself.
 The services, power and dmx suites run when the boards file has what they
 need, and print a SKIP line saying what is missing otherwise:
   - "broker": "<host>[:port]", an anonymous MQTT broker (`uvx --from amqtt
@@ -69,6 +71,15 @@ FAILURES = []
 NODE = None  # the boards file's "bssid", checked after each suite too
 JOIN_POLL_S = 3  # how often a moved board is asked where it is
 ROLES = ('gateway', 'peer', 'ethernet', 'power')  # main()'s by_role picks these
+
+
+def board_roles(b):
+    """A board's roles as a list: "role" is a string or a list, and a board
+    without one (an observer that exists only as a linkLocal target, Leo
+    2026-12-05) holds none: it gets wait_up, the heap checks and e2e_udp's
+    URL list, but no role-targeted suite."""
+    role = b.get('role')
+    return [role] if isinstance(role, str) else (role if isinstance(role, list) else [])
 
 
 def log(msg):
@@ -427,9 +438,7 @@ def validate_boards(cfg):
             problems.append(f'{name}: missing "port"')
         if b.get('serialOpen', 'keep') not in ('keep', 'release'):
             problems.append(f'{name}: serialOpen {b["serialOpen"]!r} is not keep or release')
-        role = b.get('role')
-        roles = [role] if isinstance(role, str) else (role if isinstance(role, list) else [])
-        for r in roles:
+        for r in board_roles(b):
             if r not in ROLES:
                 problems.append(f'{name}: role {r!r} is not one of ' + ', '.join(ROLES))
         build = b.get('build')
@@ -465,8 +474,9 @@ def main():
         return cfg.get('heapFloors', {}).get(build, cfg.get('heapFloor', 8192))
     boards = cfg['boards']
     # A board may hold several roles ("role": ["gateway", "ethernet"]) when
-    # fewer boards are plugged in.
-    by_role = {r: b for b in boards for r in ([b['role']] if isinstance(b['role'], str) else b['role'])}
+    # fewer boards are plugged in; one without a role (an observer that is
+    # only a linkLocal target) simply holds none.
+    by_role = {r: b for b in boards for r in board_roles(b)}
 
     log('== siblings (deps.lock)')
     siblings = fetch_siblings(work)
