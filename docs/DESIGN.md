@@ -416,8 +416,9 @@ Where neither applies the subtree is absent and Network runs as without it; a mo
   OS connectivity probes (`/generate_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt`) thus all land on the UI, so phones open it on joining.
   This costs no URI handler slot.
 
-**mDNS:** `<hostname>.local`, with `_http._tcp` and TXT records `api=/api`, `ws=/ws`, `version=<version>`, `tesser=1`, and `_tesser._tcp` with `api` and `ws`, both with `group=<groups>` when the device has a discovery group (§5.19), what TesserAPI's `HttpServer::advertise()` announces and TesserUI's bridge lists for the launcher (§8), on ESP-IDF's `mdns` component (about 34 KB of flash).
-On by default, since it is how a provisioned device is found; `-DTESSERKIT_NO_MDNS` leaves it out, with the `mdns` setting.
+**mDNS:** `<hostname>.local`, with `_http._tcp` and TXT records `api=/api`, `ws=/ws`, `version=<version>`, `tesser=1`, and `_tesser._tcp` with `api` and `ws`, both with `group=<groups>` when the device has a discovery group (§5.19), what TesserAPI's `HttpServer::advertise()` announces and TesserUI's bridge lists for the launcher (§8).
+The responder is a build option (`CONFIG_TESSERKIT_MDNS`): ESP-IDF's `mdns` component (about 36 KB of flash) by default, or TesserKIT's light responder (about 10.6 KB), which serves every interface, station, Ethernet and the access point, with each one's address; off leaves it out, with the `mdns` setting.
+The light responder probes three times at 250 ms when an interface gets a new address, takes `name-2`, `name-3` and so on when another host answers with its name (a simultaneous probe is settled by the lower address), announces twice at 1 s apart, answers queries, unicast for questions that ask it, and says goodbye (TTL 0) when an interface goes down or the hostname changes.
 
 **Access point's max connections** (`maxConnections`, 1–10, default 4): the stations the access point accepts (ESP-IDF's soft-AP maximum is 10); a change restarts the access point like the other AP settings.
 
@@ -2081,8 +2082,8 @@ Leo's rule applies throughout: keep features, make large ones optional, and save
 
 Without losing a feature:
 
-- **An announce-only mDNS responder** (wire-format part measured 2026-12-05 at 5,568 B ≈ 5.4 KB in `full`/ESP32 on local ESP-IDF v6.1): `espressif/mdns` takes 35.9 KB there, and neither TesserKIT nor TesserAPI queries or browses (§5.2: the `.local` name, `_http` and `_tesser` with their TXT records).
-  The wire-format module (`src/tesserkit/mdns_wire`, encode + parse + probe + announce, no sockets) is built and host-tested on branch `nightly/2026-12-05-mdns-wire`; the rest of the responder (sockets, probing, conflict renaming) would take a few more KB.
+- **An announce-only mDNS responder** (done on branch `nightly/2026-12-05-mdns-responder`, measured 2026-12-05 in `full`/ESP32 on local ESP-IDF v6.1): `espressif/mdns` takes 35.9 KB there, TesserKIT's light responder 10.6 KB (the wire-format part 5,568 B), so choosing it over the default saves 25.4 KB; neither TesserKIT nor TesserAPI queries or browses (§5.2: the `.local` name, `_http` and `_tesser` with their TXT records).
+  It is a build option (`CONFIG_TESSERKIT_MDNS_LIGHT`) beside ESP-IDF's component (the default) and off; its protocol (`src/tesserkit/mdns_light`, on `mdns_wire`) is host-tested through a fake socket, its lwIP socket is in `platform/esp` (one UDP socket on 5353 per interface), and board verification is a separate card.
 - **Link-time optimisation of TesserKIT, TesserAPI and NowTP** (measured 2026-12-04: −48.5 KB on `full`/ESP32, 50 → 99 KB free; −47 to −49 KB on every profile, §11): `tesserkit_lto()` in `cmake/lto.cmake`, on in the examples since 2026-12-05 (§11).
   Bare `-flto` only: with `-flto=auto`, xtensa GCC 15.2 silently drops the LTO plugin when ESP-IDF's own `-fno-lto` is also on the link line.
   Its IRAM functions stay in `.iram0.text` (checked with `test/pulses_probe`), and `addr2line` still names TesserKIT's functions and lines in the LTO ELF.

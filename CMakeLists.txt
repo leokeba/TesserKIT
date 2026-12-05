@@ -64,6 +64,18 @@ if(ESP_PLATFORM)
     else()
         set(TESSERKIT_DRIVER_REQS driver)
     endif()
+    # One mDNS responder, chosen at build time (DESIGN section 5.2): only the
+    # selected file compiles, and only EXPRESSIF needs the mdns component --
+    # the light one's socket uses lwIP alone, and TesserAPI's advertise()
+    # finds the component through the build's list of components.
+    set(TESSERKIT_MDNS_SRC "")
+    set(TESSERKIT_MDNS_REQ "")
+    if(CONFIG_TESSERKIT_MDNS_EXPRESSIF)
+        set(TESSERKIT_MDNS_SRC src/tesserkit/platform/esp/mdns_esp.cpp)
+        set(TESSERKIT_MDNS_REQ mdns)
+    elseif(CONFIG_TESSERKIT_MDNS_LIGHT)
+        set(TESSERKIT_MDNS_SRC src/tesserkit/platform/esp/mdns_light_esp.cpp)
+    endif()
     idf_component_register(
         SRCS ${TESSERKIT_CORE_SRCS}
              src/tesserkit/platform/esp/device_esp.cpp
@@ -71,8 +83,7 @@ if(ESP_PLATFORM)
              src/tesserkit/platform/esp/wifi_esp.cpp
              src/tesserkit/platform/esp/eth_esp.cpp
              src/tesserkit/platform/esp/ip_stack_esp.cpp
-             src/tesserkit/platform/esp/mdns_esp.cpp
-             src/tesserkit/platform/esp/mdns_light_esp.cpp
+             ${TESSERKIT_MDNS_SRC}
              src/tesserkit/platform/esp/dns_server.cpp
              src/tesserkit/platform/esp/clock_esp.cpp
              src/tesserkit/platform/esp/ota_esp.cpp
@@ -94,7 +105,7 @@ if(ESP_PLATFORM)
              src/tesserkit/platform/esp/alarm_esp.cpp
         INCLUDE_DIRS "src"
         REQUIRES esp_http_server esp_wifi esp_netif nvs_flash
-        PRIV_REQUIRES esp_event esp_timer app_update esp_http_client mbedtls lwip mdns mqtt espcoredump joltwallet__littlefs
+        PRIV_REQUIRES esp_event esp_timer app_update esp_http_client mbedtls lwip ${TESSERKIT_MDNS_REQ} mqtt espcoredump joltwallet__littlefs
                       esp_partition spi_flash efuse esp_app_format esp_eth esp_adc bt ${TESSERKIT_DRIVER_REQS})
     if(CONFIG_TESSERKIT_MDNS_NONE)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE TESSERKIT_NO_MDNS=1)

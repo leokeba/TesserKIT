@@ -497,7 +497,9 @@ void Network::describe(tesser::Object& o) {
         .ui("visibleWhen", "override!=none");
 
     Platform& p = dev.platform();
-#if !defined(TESSERKIT_NO_MDNS)
+#if defined(TESSERKIT_MDNS_LIGHT)
+    if (!p.mdns) p.mdns = espMdnsLight();
+#elif !defined(TESSERKIT_NO_MDNS)
     if (!p.mdns) p.mdns = espMdns();
 #endif
     mdnsService_ = p.mdns;
@@ -1352,6 +1354,14 @@ void Network::tick(uint32_t nowMs) {
     reportState();
     updateAddress();
     updateStatus(nowMs);
+    // The light responder (DESIGN section 5.2) polls and re-probes from here;
+    // ESP-IDF's mdns does none of this, so the calls are no-ops by default.
+    if (mdnsService_) {
+        mdnsService_->address(NetIf::Station, staAddr_);
+        mdnsService_->address(NetIf::Ethernet, ethAddr_);
+        mdnsService_->address(NetIf::AccessPoint, apAddr_);
+        mdnsService_->tick(nowMs);
+    }
 }
 
 namespace {

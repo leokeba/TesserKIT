@@ -5,8 +5,8 @@ choice TESSERKIT_MDNS
     default TESSERKIT_MDNS_EXPRESSIF
     help
         Network answers <hostname>.local and advertises its HTTP service, on
-        ESP-IDF's mdns component (about 34 KB of flash) or TesserKIT's own
-        light responder (about 5.5 KB, which serves every interface: station,
+        ESP-IDF's mdns component (about 36 KB of flash) or TesserKIT's own
+        light responder (about 10.6 KB, which serves every interface: station,
         Ethernet and the access point). Off: the same as building with
         -DTESSERKIT_NO_MDNS.
 
