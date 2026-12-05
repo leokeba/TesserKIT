@@ -1,0 +1,473 @@
+// The light mDNS responder (docs/DESIGN.md section 5.2): the protocol,
+// driven through MdnsLight's public interface against the fake socket --
+// probes, announcements, conflicts and their renames, queries, goodbyes.
+// The clock is the test's nowMs: nothing here sleeps.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "check.h"
+#include "fake_platform.h"
+#include "tesserkit/mdns_light.h"
+#include "tesserkit/mdns_wire.h"
+
+namespace mdns_light_cases {
+
+using tesserkit::MdnsLight;
+using tesserkit::NetIf;
+using tesserkit::mdns::kHostTtl;
+using tesserkit::mdns::kServiceTtl;
+using tesserkit::mdns::Host;
+using tesserkit::mdns::Message;
+using tesserkit::mdns::Record;
+using tesserkit::mdns::Service;
+using tesserkit::mdns::Type;
+using tesserkit::mdns::announce;
+using tesserkit::mdns::parseAnswers;
+using tesserkit::mdns::probe;
+
+constexpr uint32_t kIp1 = 0xC0A80164u;   // 192.168.1.100: the station
+constexpr uint32_t kIp2 = 0xC0A8017Au;   // 192.168.1.122: Ethernet
+constexpr uint32_t kOther = 0xC0A80165u; // 192.168.1.101: not ours
+constexpr uint32_t kGroup = 0xE00000FBu; // 224.0.0.251
+
+// The services MdnsLight advertises on `port` (the TXT records ESP-IDF's
+// component carries): what the expected packets are built from, byte for
+// byte.
+Host hostOf(const std::string& name, uint32_t ip, const std::string& version, const std::string& group, uint16_t port) {
+    Host h;
+    h.name = name;
+    h.ip = ip;
+    if (port == 0) return h;  // no services: the host record alone
+    for (int i = 0; i < 2; i++) {
+        Service s;
+        s.type = i == 0 ? "_http._tcp" : "_tesser._tcp";
+        s.port = port;
+        s.txt.push_back("api=/api");
+        s.txt.push_back("ws=/ws");
+        if (i == 0) {
+            s.txt.push_back("version=" + version);
+            s.txt.push_back("tesser=1");
+        }
+        if (!group.empty()) s.txt.push_back("group=" + group);
+        h.services.push_back(std::move(s));
+    }
+    return h;
+}
+
+// Queues a datagram heard on `iface` from `from:port`, for the next tick.
+void hear(fake::MdnsSocket& sock, NetIf iface, uint32_t from, uint16_t port, const Message& m) {
+    fake::MdnsSocket::In in;
+    in.iface = iface;
+    in.fromIp = from;
+    in.fromPort = port;
+    in.data = m.bytes();
+    sock.in.push_back(std::move(in));
+}
+
+// The three probes 250 ms apart, then the two announcements a second apart,
+// starting at `t0`: one round per up interface.
+void announceRound(MdnsLight& mdns, uint32_t t0) {
+    for (uint32_t d : {0u, 250u, 500u, 750u, 1750u}) mdns.tick(t0 + d);
+}
+
+// Two packets, byte for byte (CHECK_EQ can't show a vector).
+void expectPacket(const char* what, const std::vector<uint8_t>& got, const std::vector<uint8_t>& want) {
+    if (got != want)
+        check::fail(__FILE__, __LINE__, std::string(what) + ": " + std::to_string(got.size()) +
+            " bytes differ from the expected " + std::to_string(want.size()));
+}
+
+TEST(mdns_light_probe_and_announce) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+
+    const Host want = hostOf("myhost", kIp1, "1.2.3", "", 80);
+    Message p;
+    CHECK(probe(want, p));
+    Message a;
+    CHECK(announce(want, a));
+
+    mdns.tick(0);
+    CHECK_EQ(sock.out.size(), size_t(1));
+    CHECK_EQ(sock.out.back().iface, NetIf::Station);
+    CHECK_EQ(sock.out.back().toIp, kGroup);
+    CHECK_EQ(sock.out.back().toPort, uint16_t(5353));
+    expectPacket("probe 1", sock.out.back().data, p.bytes());
+
+    mdns.tick(249);
+    CHECK_EQ(sock.out.size(), size_t(1));  // the second probe is not due yet
+    mdns.tick(250);
+    CHECK_EQ(sock.out.size(), size_t(2));
+    mdns.tick(500);
+    CHECK_EQ(sock.out.size(), size_t(3));
+
+    mdns.tick(749);
+    CHECK_EQ(sock.out.size(), size_t(3));  // the conflict window after the last probe
+    mdns.tick(750);
+    CHECK_EQ(sock.out.size(), size_t(4));
+    expectPacket("announcement 1", sock.out.back().data, a.bytes());
+
+    mdns.tick(1749);
+    CHECK_EQ(sock.out.size(), size_t(4));
+    mdns.tick(1750);
+    CHECK_EQ(sock.out.size(), size_t(5));
+    expectPacket("announcement 2", sock.out.back().data, a.bytes());
+
+    mdns.tick(2750);
+    CHECK_EQ(sock.out.size(), size_t(5));  // the round is done: nothing more
+}
+
+TEST(mdns_light_conflict_renames) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+
+    mdns.tick(0);
+    mdns.tick(250);
+    CHECK_EQ(sock.out.size(), size_t(2));
+
+    // An answer holding our name at another address: the name is taken.
+    Message c;
+    c.answer();
+    const uint8_t other[4] = {192, 168, 1, 101};
+    CHECK(c.addA(Message::Section::Answer, "myhost.local", other, kHostTtl, true));
+    hear(sock, NetIf::Station, kOther, 5353, c);
+
+    mdns.tick(500);
+    // The goodbye under the old name, then the first probe of myhost-2.
+    CHECK_EQ(sock.out.size(), size_t(4));
+    std::vector<Record> g;
+    CHECK(parseAnswers(sock.out[2].data.data(), sock.out[2].data.size(), g));
+    CHECK_EQ(g.size(), size_t(7));  // the A record + PTR, SRV, TXT per service
+    if (g.size() == 7) {
+        CHECK_EQ(g[0].name, std::string("myhost.local"));
+        CHECK_EQ(g[0].type, Type::A);
+        CHECK_EQ(g[0].ttl, uint32_t(0));
+        CHECK_EQ(g[0].ip, kIp1);
+        CHECK_EQ(g[1].name, std::string("_http._tcp.local"));
+    }
+    Message p;
+    CHECK(probe(hostOf("myhost-2", kIp1, "1.2.3", "", 80), p));
+    expectPacket("first probe of myhost-2", sock.out[3].data, p.bytes());
+
+    mdns.tick(750);
+    // A second conflict: myhost-2 is taken too.
+    Message c2;
+    c2.answer();
+    CHECK(c2.addA(Message::Section::Answer, "myhost-2.local", other, kHostTtl, true));
+    hear(sock, NetIf::Station, kOther, 5353, c2);
+
+    mdns.tick(1000);
+    // The goodbye under myhost-2, then the first probe of myhost-3.
+    CHECK_EQ(sock.out.size(), size_t(7));
+    std::vector<Record> g2;
+    CHECK(parseAnswers(sock.out[5].data.data(), sock.out[5].data.size(), g2));
+    if (!g2.empty()) {
+        CHECK_EQ(g2[0].name, std::string("myhost-2.local"));
+        CHECK_EQ(g2[0].ttl, uint32_t(0));
+    }
+    Message p3;
+    CHECK(probe(hostOf("myhost-3", kIp1, "1.2.3", "", 80), p3));
+    expectPacket("first probe of myhost-3", sock.out[6].data, p3.bytes());
+
+    // The round under myhost-3 finishes: announced as myhost-3.
+    mdns.tick(1250);
+    mdns.tick(1500);
+    Message a;
+    CHECK(announce(hostOf("myhost-3", kIp1, "1.2.3", "", 80), a));
+    mdns.tick(1750);
+    expectPacket("announcement of myhost-3", sock.out.back().data, a.bytes());
+}
+
+TEST(mdns_light_tiebreak_lower_keeps) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);  // 192.168.1.100
+
+    // A simultaneous probe from a lower address: it keeps the name.
+    Message p;
+    CHECK(probe(hostOf("myhost", 0xC0A80163u, "9.9.9", "", 80), p));
+    hear(sock, NetIf::Station, 0xC0A80163u, 5353, p);
+
+    mdns.tick(0);
+    CHECK_EQ(sock.out.size(), size_t(2));
+    std::vector<Record> g;
+    CHECK(parseAnswers(sock.out[0].data.data(), sock.out[0].data.size(), g));
+    if (!g.empty()) {
+        CHECK_EQ(g[0].name, std::string("myhost.local"));  // the goodbye under our name
+        CHECK_EQ(g[0].ttl, uint32_t(0));
+    }
+    Message p2;
+    CHECK(probe(hostOf("myhost-2", kIp1, "1.2.3", "", 80), p2));
+    expectPacket("first probe of myhost-2", sock.out[1].data, p2.bytes());
+
+    // The round goes on under myhost-2: announced there.
+    mdns.tick(250);
+    mdns.tick(500);
+    Message a;
+    CHECK(announce(hostOf("myhost-2", kIp1, "1.2.3", "", 80), a));
+    mdns.tick(750);
+    expectPacket("announcement of myhost-2", sock.out.back().data, a.bytes());
+}
+
+TEST(mdns_light_tiebreak_higher_yields) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, 0xC0A80163u);  // 192.168.1.99: the lower address
+
+    // A simultaneous probe from a higher address: we keep the name and tell
+    // them ours, so they rename on their side.
+    Message p;
+    CHECK(probe(hostOf("myhost", kIp1, "9.9.9", "", 80), p));
+    hear(sock, NetIf::Station, kIp1, 5353, p);
+
+    mdns.tick(0);
+    CHECK_EQ(sock.out.size(), size_t(2));
+    CHECK_EQ(sock.out[0].toIp, kIp1);  // unicast to the prober, not the group
+    CHECK_EQ(sock.out[0].toPort, uint16_t(5353));
+    // The probe asks the host name and the instance names only: the answer
+    // is the A record + SRV, TXT per service.
+    std::vector<Record> r;
+    CHECK(parseAnswers(sock.out[0].data.data(), sock.out[0].data.size(), r));
+    CHECK_EQ(r.size(), size_t(5));
+    if (r.size() == 5) {
+        CHECK_EQ(r[0].name, std::string("myhost.local"));
+        CHECK_EQ(r[0].type, Type::A);
+        CHECK_EQ(r[0].ip, 0xC0A80163u);
+        CHECK_EQ(r[1].name, std::string("myhost._http._tcp.local"));
+        CHECK_EQ(r[1].type, Type::SRV);
+    }
+
+    // The round goes on under the same name: no rename.
+    Message p2;
+    CHECK(probe(hostOf("myhost", 0xC0A80163u, "1.2.3", "", 80), p2));
+    expectPacket("first probe of myhost", sock.out[1].data, p2.bytes());
+}
+
+TEST(mdns_light_answers_queries) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+    announceRound(mdns, 0);
+    CHECK_EQ(sock.out.size(), size_t(5));
+
+    Message q;
+    q.query();
+    CHECK(q.addQuestion("myhost.local", Type::A));
+    CHECK(q.addQuestion("_http._tcp.local", Type::PTR));
+    CHECK(q.addQuestion("myhost._http._tcp.local", Type::SRV));
+    hear(sock, NetIf::Station, kOther, 5353, q);
+
+    mdns.tick(2000);
+    CHECK_EQ(sock.out.size(), size_t(6));
+    CHECK_EQ(sock.out.back().iface, NetIf::Station);
+    CHECK_EQ(sock.out.back().toIp, kGroup);  // no unicast-response bit: the group
+    CHECK_EQ(sock.out.back().toPort, uint16_t(5353));
+    std::vector<Record> r;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
+    CHECK_EQ(r.size(), size_t(3));
+    if (r.size() == 3) {
+        CHECK_EQ(r[0].name, std::string("myhost.local"));
+        CHECK_EQ(r[0].type, Type::A);
+        CHECK_EQ(r[0].ttl, kHostTtl);
+        CHECK_EQ(r[0].ip, kIp1);
+        CHECK_EQ(r[1].name, std::string("_http._tcp.local"));
+        CHECK_EQ(r[1].type, Type::PTR);
+        CHECK_EQ(r[1].ttl, kServiceTtl);
+        CHECK_EQ(r[2].name, std::string("myhost._http._tcp.local"));
+        CHECK_EQ(r[2].type, Type::SRV);
+        CHECK_EQ(r[2].ttl, kServiceTtl);
+    }
+
+    // A query for a name we don't hold: no answer, not even an empty one.
+    Message q2;
+    q2.query();
+    CHECK(q2.addQuestion("other.local", Type::A));
+    hear(sock, NetIf::Station, kOther, 5353, q2);
+    mdns.tick(2100);
+    CHECK_EQ(sock.out.size(), size_t(6));
+}
+
+TEST(mdns_light_qu_unicast) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+    announceRound(mdns, 0);
+
+    // The unicast-response bit: the answer goes to the querier, on its port.
+    Message q;
+    q.query();
+    CHECK(q.addQuestion("myhost.local", Type::A, true));
+    hear(sock, NetIf::Station, kOther, 5354, q);
+
+    mdns.tick(2000);
+    CHECK_EQ(sock.out.size(), size_t(6));
+    CHECK_EQ(sock.out.back().iface, NetIf::Station);
+    CHECK_EQ(sock.out.back().toIp, kOther);
+    CHECK_EQ(sock.out.back().toPort, uint16_t(5354));
+    std::vector<Record> r;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
+    CHECK_EQ(r.size(), size_t(1));
+    if (!r.empty()) {
+        CHECK_EQ(r[0].name, std::string("myhost.local"));
+        CHECK_EQ(r[0].type, Type::A);
+        CHECK_EQ(r[0].ip, kIp1);
+    }
+}
+
+TEST(mdns_light_goodbye_on_down) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+    announceRound(mdns, 0);
+
+    mdns.address(NetIf::Station, 0);
+    CHECK_EQ(sock.out.size(), size_t(6));
+    CHECK_EQ(sock.out.back().iface, NetIf::Station);
+    std::vector<Record> r;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
+    CHECK_EQ(r.size(), size_t(7));  // the A record + PTR, SRV, TXT per service
+    if (r.size() == 7) {
+        CHECK_EQ(r[0].name, std::string("myhost.local"));
+        CHECK_EQ(r[0].ttl, uint32_t(0));
+        CHECK_EQ(r[0].ip, kIp1);
+    }
+
+    mdns.tick(3000);
+    CHECK_EQ(sock.out.size(), size_t(6));  // the interface is down: nothing more
+}
+
+TEST(mdns_light_off_says_goodbye) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+    announceRound(mdns, 0);
+
+    mdns.set(false, "", "", 0);
+    CHECK_EQ(sock.out.size(), size_t(6));
+    std::vector<Record> r;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
+    if (!r.empty()) {
+        CHECK_EQ(r[0].name, std::string("myhost.local"));
+        CHECK_EQ(r[0].ttl, uint32_t(0));
+    }
+
+    mdns.tick(3000);
+    CHECK_EQ(sock.out.size(), size_t(6));  // off: the socket is not even polled
+}
+
+TEST(mdns_light_hostname_change) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+    announceRound(mdns, 0);
+
+    mdns.set(true, "other", "1.2.3", 80);
+    CHECK_EQ(sock.out.size(), size_t(6));  // the goodbye under the old name
+    std::vector<Record> r;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
+    if (!r.empty()) {
+        CHECK_EQ(r[0].name, std::string("myhost.local"));
+        CHECK_EQ(r[0].ttl, uint32_t(0));
+    }
+
+    mdns.tick(2000);
+    Message p;
+    CHECK(probe(hostOf("other", kIp1, "1.2.3", "", 80), p));
+    expectPacket("first probe of other", sock.out.back().data, p.bytes());
+}
+
+TEST(mdns_light_records_changed_reannounce) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+    announceRound(mdns, 0);
+
+    // The records changed: the announcement goes out at once, no probe round.
+    mdns.set(true, "myhost", "2.0", 80);
+    CHECK_EQ(sock.out.size(), size_t(6));
+    Message a;
+    CHECK(announce(hostOf("myhost", kIp1, "2.0", "", 80), a));
+    expectPacket("re-announcement of 2.0", sock.out.back().data, a.bytes());
+
+    mdns.group("lab");
+    CHECK_EQ(sock.out.size(), size_t(7));
+    Message b;
+    CHECK(announce(hostOf("myhost", kIp1, "2.0", "lab", 80), b));
+    expectPacket("re-announcement of the group", sock.out.back().data, b.bytes());
+
+    mdns.tick(3000);
+    CHECK_EQ(sock.out.size(), size_t(7));  // the round is over: nothing more
+}
+
+TEST(mdns_light_two_interfaces) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+    mdns.address(NetIf::Ethernet, kIp2);
+
+    // Each interface runs its own round: one probe each at the first tick.
+    mdns.tick(0);
+    CHECK_EQ(sock.out.size(), size_t(2));
+    CHECK_EQ(sock.out[0].iface, NetIf::Station);
+    CHECK_EQ(sock.out[1].iface, NetIf::Ethernet);
+    Message p1;
+    CHECK(probe(hostOf("myhost", kIp1, "1.2.3", "", 80), p1));
+    Message p2;
+    CHECK(probe(hostOf("myhost", kIp2, "1.2.3", "", 80), p2));
+    expectPacket("station probe", sock.out[0].data, p1.bytes());
+    expectPacket("ethernet probe", sock.out[1].data, p2.bytes());
+
+    mdns.tick(250);
+    mdns.tick(500);
+    mdns.tick(750);
+    mdns.tick(1750);
+    CHECK_EQ(sock.out.size(), size_t(10));  // two rounds, done
+    Message a2;
+    CHECK(announce(hostOf("myhost", kIp2, "1.2.3", "", 80), a2));
+    expectPacket("ethernet announcement", sock.out[9].data, a2.bytes());
+
+    // A query heard on Ethernet is answered out of Ethernet, with its address.
+    Message q;
+    q.query();
+    CHECK(q.addQuestion("myhost.local", Type::A));
+    hear(sock, NetIf::Ethernet, kOther, 5353, q);
+    mdns.tick(2000);
+    CHECK_EQ(sock.out.back().iface, NetIf::Ethernet);
+    std::vector<Record> r;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
+    if (!r.empty()) {
+        CHECK_EQ(r[0].ip, kIp2);  // the receiving interface's address
+    }
+
+    // Ethernet goes down: only it says goodbye.
+    mdns.address(NetIf::Ethernet, 0);
+    CHECK_EQ(sock.out.back().iface, NetIf::Ethernet);
+    std::vector<Record> g;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), g));
+    if (!g.empty()) {
+        CHECK_EQ(g[0].name, std::string("myhost.local"));
+        CHECK_EQ(g[0].ttl, uint32_t(0));
+        CHECK_EQ(g[0].ip, kIp2);
+    }
+
+    mdns.tick(3000);
+    CHECK_EQ(sock.out.size(), size_t(12));  // the station keeps its address: nothing more
+}
+
+}  // namespace mdns_light_cases

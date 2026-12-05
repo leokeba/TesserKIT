@@ -363,6 +363,46 @@ struct Mdns : tesserkit::Mdns {
     void group(const char* g) override { groups = g; }
 };
 
+// The light responder's socket: datagrams the test queues for receive(), in
+// order, and every send() logged, so a case reads the protocol as packets.
+struct MdnsSocket : tesserkit::MdnsSocket {
+    struct In {
+        tesserkit::NetIf iface = tesserkit::NetIf::Station;
+        uint32_t fromIp = 0;
+        uint16_t fromPort = 0;
+        std::vector<uint8_t> data;
+    };
+    struct Out {
+        tesserkit::NetIf iface = tesserkit::NetIf::Station;
+        uint32_t toIp = 0;
+        uint16_t toPort = 0;
+        std::vector<uint8_t> data;
+    };
+    std::deque<In> in;
+    std::vector<Out> out;
+
+    size_t receive(tesserkit::NetIf& n, uint8_t* buf, size_t cap, uint32_t& fromIp, uint16_t& fromPort) override {
+        if (in.empty()) return 0;
+        In i = std::move(in.front());
+        in.pop_front();
+        n = i.iface;
+        fromIp = i.fromIp;
+        fromPort = i.fromPort;
+        const size_t len = i.data.size() < cap ? i.data.size() : cap;
+        std::copy(i.data.begin(), i.data.begin() + static_cast<std::ptrdiff_t>(len), buf);
+        return len;
+    }
+    bool send(tesserkit::NetIf n, uint32_t ip, uint16_t port, const uint8_t* data, size_t len) override {
+        Out o;
+        o.iface = n;
+        o.toIp = ip;
+        o.toPort = port;
+        o.data.assign(data, data + len);
+        out.push_back(std::move(o));
+        return true;
+    }
+};
+
 struct Clock : tesserkit::Clock {
     EventSink sink;
     Chaos* chaos = nullptr;

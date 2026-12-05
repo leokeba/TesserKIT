@@ -53,6 +53,9 @@ void MdnsLight::set(bool on, const char* hostname, const char* version, uint16_t
     if (nameChanged) {
         // The old name, before it changes: goodbye on every interface up.
         for (size_t i = 0; i < 3; i++) goodbye(static_cast<NetIf>(i), ifaces_[i].ip);
+    }
+    if (nameChanged || !wasOn) {
+        // The first set() names the responder too: name_ was never set before.
         hostname_ = hostName;
         suffix_ = 0;
         name_ = hostName;
