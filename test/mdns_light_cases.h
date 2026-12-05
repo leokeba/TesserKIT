@@ -584,4 +584,25 @@ TEST(mdns_light_two_interfaces) {
     CHECK_EQ(sock.out.size(), size_t(12));  // the station keeps its address: nothing more
 }
 
+TEST(mdns_light_goodbye_ttl_zero_not_conflict) {
+    // RFC 6762 section 10.1: a record with TTL 0 is a goodbye, never a conflict.
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "duel", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+    announceRound(mdns, 0);
+    CHECK_EQ(sock.out.size(), size_t(5));  // the round finished: announced as "duel"
+
+    // A TTL-0 A answer for our name from another address: a goodbye, not a conflict.
+    Message g;
+    g.answer();
+    const uint8_t other[4] = {192, 168, 1, 101};
+    CHECK(g.addA(Message::Section::Answer, "duel.local", other, 0, true));
+    hear(sock, NetIf::Station, kOther, 5353, g);
+
+    mdns.tick(1000);
+    // We keep our name: no goodbye sent, no new probe.
+    CHECK_EQ(sock.out.size(), size_t(5));
+}
+
 }  // namespace mdns_light_cases

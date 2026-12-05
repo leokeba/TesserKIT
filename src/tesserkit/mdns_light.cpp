@@ -168,7 +168,7 @@ void MdnsLight::handle(const uint8_t* data, size_t len, NetIf n, uint32_t from, 
     std::vector<mdns::Record> answers;
     if (mdns::parseAnswers(data, len, answers)) {
         for (const mdns::Record& r : answers)
-            if (r.type == mdns::Type::A && r.ip != 0 && !ours(r.ip) &&
+            if (r.type == mdns::Type::A && r.ttl != 0 && r.ip != 0 && !ours(r.ip) &&
                 mdns::equalName(r.name, name_ + ".local")) {
                 conflict();
                 return;
