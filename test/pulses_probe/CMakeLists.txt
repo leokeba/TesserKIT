@@ -14,7 +14,7 @@ foreach(dep TESSERAPI TESSERUI)
     endif()
 endforeach()
 set(EXTRA_COMPONENT_DIRS "${TESSERKIT_PATH}" "${TESSERAPI_PATH}" "${TESSERUI_PATH}")
-# For -DLTO=y: the examples' build options (cmake/example.cmake, DESIGN.md 15).
+# LTO unless -DLTO=n, as in the examples (cmake/example.cmake, DESIGN.md 11).
 include("${TESSERKIT_PATH}/cmake/example.cmake")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(tesserkit_pulses_probe)

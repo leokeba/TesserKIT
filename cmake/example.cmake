@@ -41,15 +41,16 @@ function(tesserkit_example_defaults files)
     set(${files} ${${files}} "${CMAKE_BINARY_DIR}/args.defaults" PARENT_SCOPE)
 endfunction()
 
-# -DLTO=y: link-time optimisation of TesserKIT, TesserAPI and NowTP
-# (cmake/lto.cmake, DESIGN.md 15). Not a Kconfig option, so it doesn't go
-# through tesserkit_example_defaults; call tesserkit_example_lto() after
-# project(), when the components' libraries exist. Off by default until
-# boards have run an LTO image (card lto-hil).
+# Link-time optimisation of TesserKIT, TesserAPI and NowTP (cmake/lto.cmake,
+# DESIGN.md 11 and 15): on unless -DLTO=n. Not a Kconfig option, so it
+# doesn't go through tesserkit_example_defaults; call tesserkit_example_lto()
+# after project(), when the components' libraries exist. CMake keeps -DLTO
+# in its cache: a build directory configured with -DLTO=n stays without LTO
+# until -DLTO=y.
 include("${CMAKE_CURRENT_LIST_DIR}/lto.cmake")
 
 function(tesserkit_example_lto)
-    if(LTO)
+    if(NOT DEFINED LTO OR LTO)
         tesserkit_lto()
     endif()
 endfunction()

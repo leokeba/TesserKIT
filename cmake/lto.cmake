@@ -1,11 +1,11 @@
-# Link-time optimisation of TesserKIT, TesserAPI and NowTP (DESIGN.md 15,
-# Flash room): -flto on those components' compiles and on the final link.
-# Call tesserkit_lto() after project(), when the components' libraries exist;
-# it is a no-op off ESP-IDF and for a component that isn't in the build (an
-# application without NowTP, say). The examples take it as -DLTO=y through
-# cmake/example.cmake; an application includes this file and calls
-# tesserkit_lto() after its project(). Off by default until boards have run
-# an LTO image (card lto-hil): the size is measured, the runtime isn't yet.
+# Link-time optimisation of TesserKIT, TesserAPI and NowTP (DESIGN.md 11
+# and 15): -flto on those components' compiles and on the final link, about
+# 48 KB less on every profile. Call tesserkit_lto() after project(), when
+# the components' libraries exist; it is a no-op off ESP-IDF and for a
+# component that isn't in the build (an application without NowTP, say).
+# The examples call it unless -DLTO=n (cmake/example.cmake); an application
+# opts in: it includes this file and calls tesserkit_lto() after its
+# project().
 
 function(tesserkit_lto)
     if(NOT ESP_PLATFORM)

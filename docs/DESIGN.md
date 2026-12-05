@@ -1793,7 +1793,7 @@ NowTP takes about 25 KB while running, an MQTT session 15 KB, and an HTTPS conne
 A classic ESP32 without PSRAM can't hold every service with the headroom a gateway, HTTPS and backups need, and the measurements put nearly all of the difference on Bluetooth: a Gledopto with Ethernet and every service had 12 KB free with Bluetooth and 60 KB without; as a gateway with Bluetooth it fell to 92 bytes and refused every transfer, and without it its lowest was 58 KB and every suite of `test/hil.py` passed (2026-10-16).
 So `examples/idf/full` comes in three profiles, chosen with `-DPROFILE=<name>`, which reads `profiles/<name>.defaults` (and `profiles/<name>.defaults.<target>`) after `sdkconfig.defaults`:
 
-| Profile | Services | Memory settings | Released for | Image (local ESP-IDF 6.1, 2026-12-04; LTO with `-D LTO=y`) |
+| Profile | Services | Memory settings | Released for | Image (local ESP-IDF 6.1, 2026-12-04, without LTO; then with it, the default since 2026-12-05) |
 |---|---|---|---|---|
 | `full` (the default) | every service and transport | silent assertions, six Wi-Fi receive buffers, TLS buffers allocated as needed, ESP-IDF's common CA bundle (below) | ESP32, ESP32-C3 (without Bluetooth, which doesn't fit its slot there), ESP32-S3: `tesserkit-full-<target>` | ESP32: 1,783,424 bytes, 50 KB free (LTO: 1,733,776, 99 KB) in the files table's 1.75 MB slot |
 | `classic` | every service but Bluetooth: a node or a gateway, on Wi-Fi or Ethernet | silent assertions, as in `full` (with their file and line they took about 39 KB of the slot by 2026-12-04), ESP-IDF's ten Wi-Fi receive buffers (about 6.4 KB of heap) | ESP32: `tesserkit-classic-esp32`, and `tesserkit-classic-gledopto-esp32` with `-DETHERNET_BOARD=gledopto` | 1,678,432 bytes, 153 KB free (LTO: 1,630,128, 200 KB; Bluetooth's controller and NimBLE: 162 KB of flash, about 48 KB of heap); with the Gledopto's Ethernet 1,715,408 bytes, 117 KB free (LTO: 1,666,752, 164 KB) |
@@ -1822,8 +1822,10 @@ So `examples/idf/full` comes in three profiles, chosen with `-DPROFILE=<name>`, 
   With the profile's memory settings the gateway had 88–92 KB free at rest and 42.9 KB at its lowest (through relayed transfers), the peer 67 KB at its lowest; before them, 101 KB and 54.6 KB.
   The ten receive buffers cost about 10 KB at rest on both.
   The gateway keeps the default message limits (NowTP's and UDP's 16 KB): the floor holds with them.
-- **Link-time optimisation** (`tesserkit_lto()` in `cmake/lto.cmake`, on with `-D LTO=y`, off by default until it has run on a board): −47 to −49 KB on every profile (2026-12-04, local ESP-IDF 6.1).
-  Its IRAM functions stay in `.iram0.text` and `addr2line` still resolves the LTO ELF (§15 Flash room).
+- **Link-time optimisation** of TesserKIT, TesserAPI and NowTP (`tesserkit_lto()` in `cmake/lto.cmake`): on in the examples since 2026-12-05, `-D LTO=n` to build without it; an application opts in by calling `tesserkit_lto()` after its `project()`.
+  −47 to −49 KB on every profile and target, ESP32-C3 included (local ESP-IDF 6.1).
+  The nightly HIL passed in every suite on LTO builds of `classic` and `classic-gledopto` (2026-12-04), with the gateway's lowest heap 3 KB higher than without.
+  Its IRAM functions stay in `.iram0.text`, and core dumps decode with functions and lines (§15 Flash room).
 
 **Partition table** (`partitions/tesserkit_4mb.csv`, recommended): `nvs` 20 KB, `otadata`, `ota_0` and `ota_1` 1.94 MB each, `coredump` 64 KB.
 No filesystem, no `phy_init` (the PHY data is in the app by default).
@@ -2081,7 +2083,7 @@ Without losing a feature:
 
 - **An announce-only mDNS responder** (about 25–30 KB): `espressif/mdns` takes 35 KB in full, and neither TesserKIT nor TesserAPI queries or browses (§5.2: the `.local` name, `_http` and `_tesser` with their TXT records).
   A small responder for IPv4 on both interfaces, with probing and conflict renaming, would take a few KB.
-- **Link-time optimisation of TesserKIT, TesserAPI and NowTP** (measured 2026-12-04: −48.5 KB on `full`/ESP32, 50 → 99 KB free; −47 to −49 KB on every profile, §11): an option, `tesserkit_lto()` in `cmake/lto.cmake`, on with `-D LTO=y`, off by default until it has run on a board.
+- **Link-time optimisation of TesserKIT, TesserAPI and NowTP** (measured 2026-12-04: −48.5 KB on `full`/ESP32, 50 → 99 KB free; −47 to −49 KB on every profile, §11): `tesserkit_lto()` in `cmake/lto.cmake`, on in the examples since 2026-12-05 (§11).
   Bare `-flto` only: with `-flto=auto`, xtensa GCC 15.2 silently drops the LTO plugin when ESP-IDF's own `-fno-lto` is also on the link line.
   Its IRAM functions stay in `.iram0.text` (checked with `test/pulses_probe`), and `addr2line` still names TesserKIT's functions and lines in the LTO ELF.
 - **TesserAPI's callback glue, RemoteFile's lambdas and its three base64 encoders** (about 8 KB; bench card `tesserapi-shrink`).

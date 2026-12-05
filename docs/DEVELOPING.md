@@ -134,6 +134,8 @@ tk flash gledopto-c ~/build/classic-gledopto --wait
   Save its flash first if it may need to go back (`tk backup BOARD --flash`).
 - Keep each build's `.elf` while its image is on a board: a core dump decodes only against the exact build.
   Releases publish theirs.
+- The examples link TesserKIT, TesserAPI and NowTP with link-time optimisation (about 48 KB less); `-D LTO=n` builds without it, and CMake remembers it in that build directory until `-D LTO=y`.
+  Decoding an LTO image's addresses one `addr2line` call at a time can miss a line on the first query of a process: give it all the addresses at once (`esp-coredump` and `tk coredump` do).
 - To measure what a feature costs, build with and without it and subtract the image sizes; `idf.py -B <dir> size-files` and `size-components` show what grew.
 
 ## Testing
