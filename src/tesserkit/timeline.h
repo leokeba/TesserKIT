@@ -4,9 +4,11 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "tesser/client.h"
 #include "tesserkit/device.h"
 
 namespace tesserkit {
@@ -129,6 +131,7 @@ public:
     void describe(tesser::Object& o) override;
 
 protected:
+    void start() override;
     void tick(uint32_t nowMs) override;
 
 private:
@@ -144,8 +147,13 @@ private:
     void failed(const std::string& error);
     // The network time of a line at `ms` of the part, as the mapping stands.
     uint64_t lineAtUs(uint32_t ms) const;
-    // Reads the part on as the clock passes its lines, to its end. Called
-    // every period while playing.
+    // Queues the held line as a timed write, and returns what became of it:
+    // false to try again next period (the clock's queue is full), or on a
+    // fault, which error_ names.
+    bool queueHeld();
+    // Reads the part on as the clock passes its lines, queueing each as a
+    // timed write within the window's lead, to its end. Called every period
+    // while playing.
     void advance();
     std::string stateName() const;
 
@@ -179,6 +187,17 @@ private:
     // the reader's buffer, which holds it until the next read.
     TimelineReader::Line held_;
     bool haveHeld_ = false;
+    // Writes queued in the clock's queue and not applied yet: their network
+    // times, for the window's count. A cue rebases what follows it, so the
+    // entries are not always in time order; the count only ever overestimates
+    // what waits, which is safe (the clock refuses with busy beyond its own
+    // limit). Kept across stop and play: what the clock holds is still held,
+    // and a queued write cannot be dropped by its owner yet.
+    uint64_t pending_[kWindowWrites];
+    size_t pendingCount_ = 0;
+    // The part's writes go through this, as the admin: they run with full
+    // access, as the Sequencer's steps do (§5.13).
+    std::unique_ptr<tesser::LocalClient> client_;
     uint64_t nowUs_ = 0;  // the clock's network time, as of the last period
 };
 

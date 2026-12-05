@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 
+#include "alloc_cap.h"
 #include "fake_platform.h"
 #include "rig.h"
 #include "tesserkit/timeline.h"
@@ -439,10 +440,12 @@ struct TimelineRig : rig::Rig {
     tesserkit::NetworkClock clock{dev, nullptr};
     tesserkit::Files files{dev};
     tesserkit::Timeline part{dev, "part"};
+    bool lamp = false;
 
     TimelineRig() {
         clock.reference("this");
         files.root(fake.fs.dir.c_str());
+        dev.api().object("lamp").value("on", [this] { return lamp; }, [this](bool on) { lamp = on; });
     }
     void begin() {
         CHECK(dev.begin());
@@ -673,6 +676,150 @@ TEST(timeline_play_takes_over_a_playing_part) {
     CHECK_EQ(r.value("/part/state"), "\"playing\"");
     CHECK_EQ(r.num("/part/position"), 2020u);
     CHECK_EQ(r.num("/part/startedAt"), t1 + 20000u);
+}
+
+// The writes are applied at their time, not before: queued within the lead,
+// applied by the clock when their time comes. (On the host the clock fires
+// them in its period, so a line queued in the same period it is due goes one
+// period late; on the device the clock's alarm applies it at its time.)
+TEST(timeline_writes_are_applied_at_their_time) {
+    TimelineRig r;
+    r.writePart("part.tl", "100 /lamp/on true\n200 /lamp/on false\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t t0 = r.clock.networkTimeUs();
+    r.set("/part/play", "{\"at\":" + std::to_string(t0) + "}");
+    r.step();  // playing from 20 ms in: both lines queued (within the lead)
+    CHECK(!r.lamp);
+    r.run(60);  // t0+80: before the first line's time
+    CHECK(!r.lamp);
+    r.run(20);  // t0+100: the clock applies the first
+    CHECK(r.lamp);
+    r.run(80);  // t0+180: before the second line's time
+    CHECK(r.lamp);
+    r.run(40);  // t0+220: the clock applied the second
+    CHECK(!r.lamp);
+}
+
+// A play from a position writes from there: the lines behind it are skipped,
+// not queued late and dropped.
+TEST(timeline_a_play_from_a_position_writes_from_there) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on false\n1000 /lamp/on false\n2000 /lamp/on true\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t t0 = r.clock.networkTimeUs();
+    r.set("/part/play", "{\"at\":" + std::to_string(t0) + ",\"from\":1000}");
+    r.step();  // playing from 1020 ms: the 2000 line queued, the others behind
+    CHECK_EQ(r.num("/part/missed"), 0u);
+    r.run(960);  // t0+980: before the 2000 line's time
+    CHECK(!r.lamp);
+    r.run(40);  // t0+1020: the clock applied it
+    CHECK(r.lamp);
+    r.run(1000);
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+    CHECK_EQ(r.num("/part/length"), 2000u);
+}
+
+// Stop mid-part: nothing more is queued. What the clock already holds goes on
+// until its time — the clock's queue cannot drop a write by its owner yet
+// (the report proposes it); the part does not work around it.
+TEST(timeline_stop_leaves_what_the_clock_holds) {
+    TimelineRig r;
+    r.writePart("part.tl",
+                "0 /lamp/on true\n100 /lamp/on false\n200 /lamp/on true\n"
+                "300 /lamp/on false\n600 /lamp/on true\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t t0 = r.clock.networkTimeUs();
+    r.set("/part/play", "{\"at\":" + std::to_string(t0) + "}");
+    r.step();  // t0+20: playing from 20 (the 0 line is behind it): the 100, 200
+               // and 300 lines queued (the lead), the 600 held
+    CHECK(!r.lamp);
+    r.run(220);  // t0+240: the 100 and 200 lines applied
+    CHECK(r.lamp);
+    r.set("/part/stop", "{}");
+    r.step();  // idle; the clock still holds the 300 line
+    CHECK_EQ(r.value("/part/state"), "\"idle\"");
+    CHECK(r.lamp);  // the 300 line not yet: its time is t0+300
+    r.run(80);  // t0+340: the 300 line's time passed
+    CHECK(!r.lamp);  // what the clock held went on (the gap above)
+    r.run(400);  // past the 600 line's time
+    CHECK(!r.lamp);  // nothing more was queued at the stop
+    CHECK_EQ(r.num("/part/missed"), 0u);
+}
+
+// A cue moves the writes too: the lines behind the cue are skipped, the part
+// goes on from the cued position on network time.
+TEST(timeline_a_cue_moves_the_writes_too) {
+    TimelineRig r;
+    r.writePart("part.tl",
+                "0 /lamp/on true\n100 /lamp/on false\n1000 /lamp/on true\n"
+                "2000 /lamp/on false\n3000 /lamp/on true\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t t0 = r.clock.networkTimeUs();
+    r.set("/part/play", "{\"at\":" + std::to_string(t0) + "}");
+    r.step();  // playing from 20: the 0 line is behind it; the 100 queued, the
+               // 1000 held
+    r.run(60);  // t0+80: nothing applied yet, the 100 line's time is next
+    CHECK(!r.lamp);
+    r.set("/part/cue", "{\"ms\":1500}");
+    r.step();  // t0+100: the clock applies the 100 line, then the cue rebases
+    CHECK(!r.lamp);
+    r.run(900);  // t0+1000: the 1000 line's time passed — it was behind the cue
+    CHECK(!r.lamp);
+    r.run(600);  // t0+1600: the cued part's last line (3000) applied at its time
+    CHECK(r.lamp);
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+    CHECK_EQ(r.num("/part/length"), 3000u);
+}
+
+// A part of many times the window: it is read through and played to its end,
+// and the heap holds the window, not the file.
+TEST(timeline_a_long_part_plays_in_a_small_heap) {
+    TimelineRig r;
+    std::string text;
+    for (int i = 0; i < 2000; i++) {
+        text += std::to_string(i * 10) + " /lamp/on " + (i % 2 ? "false" : "true") + "\n";
+    }
+    r.writePart("part.tl", text);  // ~40 KB, 2000 lines; the window holds 24
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t t0 = r.clock.networkTimeUs();
+    r.set("/part/play", "{\"at\":" + std::to_string(t0) + "}");
+    {
+        alloccap::Heap heap(65536);
+        r.run(20100);  // the part's length is 19990 ms
+        CHECK(heap.overruns().empty());
+        CHECK(heap.peak() < 16384);  // the window and the client, not the file
+    }
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+    CHECK_EQ(r.num("/part/length"), 19990u);
+    CHECK_EQ(r.num("/part/missed"), 0u);
+    CHECK(!r.lamp);  // the last line (false) applied
+}
+
+// A task held up past lines' times: they are queued after their time and the
+// clock drops them as late — missed counts them.
+TEST(timeline_counts_the_lines_the_clock_dropped_as_late) {
+    TimelineRig r;
+    std::string text;
+    for (int ms = 0; ms <= 1000; ms += 20) {
+        text += std::to_string(ms) + " /lamp/on " + (ms % 40 ? "false" : "true") + "\n";
+    }
+    r.writePart("part.tl", text);
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t t0 = r.clock.networkTimeUs();
+    r.set("/part/play", "{\"at\":" + std::to_string(t0) + "}");
+    r.step();  // t0+20: playing from 20; the lines up to 320 queued (the lead)
+    CHECK_EQ(r.num("/part/missed"), 0u);
+    r.step(450);  // the device's task held up: now t0+470, the 340..460 lines due
+    CHECK_EQ(r.num("/part/missed"), 7u);  // queued after their time: dropped as late
+    r.run(1000);  // the rest plays out
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+    CHECK_EQ(r.num("/part/missed"), 7u);
 }
 
 }  // namespace timeline_cases

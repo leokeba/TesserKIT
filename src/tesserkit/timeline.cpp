@@ -236,6 +236,12 @@ void Timeline::describe(tesser::Object& o) {
     o.value("error", [this] { return error_; }).label("Error").watch();
 }
 
+void Timeline::start() {
+    // Admin, as the Sequencer's client: the part's writes run with full
+    // access — a part may set anything its author could.
+    client_.reset(new tesser::LocalClient(dev_.api()));
+}
+
 void Timeline::tick(uint32_t nowMs) {
     NetworkClock* clock = dev_.networkClock();
     nowUs_ = clock ? clock->networkTimeUs() : (uint64_t)nowMs * 1000;
@@ -359,6 +365,16 @@ uint64_t Timeline::lineAtUs(uint32_t ms) const {
 }
 
 void Timeline::advance() {
+    // What the clock has passed is no longer ahead of it: those writes are
+    // applied or dropped, and free the window's room. The entries are not in
+    // time order after a cue, so all of them are looked at, not just the
+    // first: the count only ever overestimates what waits, which is safe.
+    size_t n = 0;
+    for (size_t i = 0; i < pendingCount_; i++) {
+        if (nowUs_ < pending_[i]) pending_[n++] = pending_[i];
+    }
+    pendingCount_ = n;
+
     for (;;) {
         if (!haveHeld_) {
             if (!reader_.next(held_)) {
@@ -376,9 +392,55 @@ void Timeline::advance() {
             }
             haveHeld_ = true;
         }
-        if (lineAtUs(held_.ms) > nowUs_) return;  // not due yet
-        haveHeld_ = false;
-        // The line is due: milestone 2 queues it as a timed write here.
+        uint64_t atUs = lineAtUs(held_.ms);
+        if (atUs > nowUs_ + (uint64_t)kWindowLeadMs * 1000) return;  // beyond the window
+        if (pendingCount_ >= kWindowWrites) return;                  // the window is full
+        if (!queueHeld()) return;  // the clock's queue is full: next period; or a fault
+    }
+}
+
+bool Timeline::queueHeld() {
+    tesser::Query q;
+    q.at = lineAtUs(held_.ms);
+    q.persist = false;  // as the Sequencer's steps: the part drives the tree, it doesn't rewrite it
+    tesser::Status got = tesser::Status::Internal;
+    std::string why;
+    if (!client_->set(held_.path, held_.json,
+                      [&got, &why](tesser::Status st, JsonVariantConst body) {
+                          got = st;
+                          if (st != tesser::Status::Ok && st != tesser::Status::Busy && st != tesser::Status::Timeout) {
+                              why = tesser::toString(st);
+                              if (const char* m = body["message"]) why = why + ": " + m;
+                          }
+                      },
+                      q)) {
+        failed("not sent");
+        return false;
+    }
+    client_->process();  // the reply is already there: the clock decided at once
+    switch (got) {
+        case tesser::Status::Ok:
+            pending_[pendingCount_++] = q.at;
+            haveHeld_ = false;
+            return true;
+        case tesser::Status::Timeout:
+            // The clock dropped it as late: its time passed before it was
+            // queued, a task held the device up or the window was full.
+            missed_++;
+            haveHeld_ = false;
+            return true;
+        case tesser::Status::Busy:
+            return false;  // the clock's queue is full: the line waits, held
+        case tesser::Status::NotAllowed:
+            // No clock in the firmware, or it is not synchronized: a timed
+            // write is refused before it (§5.26).
+            failed("clock not synchronized");
+            return false;
+        default:
+            // The write was refused for its own sake: a path the tree hasn't,
+            // a value it refuses.
+            failed(why.empty() ? tesser::toString(got) : why);
+            return false;
     }
 }
 

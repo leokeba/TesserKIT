@@ -1434,7 +1434,7 @@ Writes applied at a network time rather than when they arrive (2026-11-13, balle
   Whatever holds the lock for long delays them all: an application's save (ballet-photophonique's recorder) copies under the lock and writes outside it.
 - **The master's own outputs** go through the same queue (a timed set from a `LocalClient`), so they play with the nodes.
 
-### 5.27 Timelines *(the reader; the part's state; writing later)*
+### 5.27 Timelines *(the reader; the part's state; its timed writes)*
 
 A node's own part, played on network time (2026-11-13, ballet-photophonique's DESIGN §5.8 mode 3, and ballet-motophonique's motor speeds): a file of timed writes, started at a network time, played by each node on its own clock, so a lost datagram can't delay a note and no crystal drifts.
 `Timeline part(dev, "part")`, one per subject, as `Sequencer` (§5.13), mounted at `/<name>`:
@@ -1447,7 +1447,7 @@ A node's own part, played on network time (2026-11-13, ballet-photophonique's DE
   stop                  action
   cue                   action {ms}: the position; playing goes on from there
   state                 idle, waiting (for its start), playing, ended, error
-  position (ms), length (ms), startedAt (network µs; kept across a restart: later), missed
+  position (ms), length (ms), startedAt (network µs; kept across a restart: later), missed (lines the clock dropped as late)
   error                 why it can't play: no such file, line 12: not JSON, clock not synchronized
 ```
 
@@ -1461,10 +1461,14 @@ A node's own part, played on network time (2026-11-13, ballet-photophonique's DE
   The part's length is its last line's time, known once it is read through to the end.
   A seek repositions to the first line at or after its time (the end, if none): before a read-through it scans from the start of the file; after one it starts from the sparse index — the time and offset of every 64th line, built as the lines are read — at the last indexed line before its time, so a long part's seek skips the lines behind its target and still finds every line a shared time spans.
 - **Starting together:** the master sends every node a timed `play` (§5.26: `at` in the envelope), or `play {at}` ahead of time; each starts at T on its own clock.
-  A node that hears it after T, or that comes back while playing (`startedAt` is kept across a restart, and it waits for its clock to synchronize), joins at the position network time gives: the lines it skipped are folded into their last value per path, applied at once (`missed` counts them), so its outputs are as the part has them by then.
-- **Its writes** are queued as timed writes at their network time, unsaved (`persist` false, as the Sequencer's), as the client that started it, so TesserAPI's writer tracking releases them when that device is lost (`api.writerLost()`); the timeline stops then too.
-  A lost master is one gone longer than Peers' `grace` (§5.19), which on radio covers its drops of a second or two.
-- **Loop:** at the end, from 0 at T plus the length, on network time, so loops don't drift either.
+  A node that hears it after T, or that comes back while playing (`startedAt` is kept across a restart, and it waits for its clock to synchronize), joins at the position network time gives: the lines it skipped are folded into their last value per path, applied at once (`missed` counts them), so its outputs are as the part has them by then *(later: milestone 3)*.
+- **Its writes** are timed writes (§5.26): each line is queued as an unsaved set (`persist` false, as the Sequencer's), through the part's own client as its admin, at its network time, and the clock applies it then.
+  The read-ahead is a window — 24 writes at most within 300 ms of the part ahead of the clock — refilled each period from the device's task, so a long part holds the window, not the file, in heap.
+  A task held past lines' times makes the clock drop them as late: `missed` counts them.
+  A full queue (busy) holds the line for the next period rather than dropping it; a clock that is not synchronized sets `error` and stops the part.
+  What the clock already holds is not the part's to drop: `stop` and `cue` leave those writes to their time, for the clock's queue has no drop-by-owner yet, and the part does not work around it.
+  The writes go through the client that started the part, so TesserAPI's writer tracking releases them when that device is lost (`api.writerLost()`), and the timeline stops then too *(later: milestone 4)*; a lost master is one gone longer than Peers' `grace` (§5.19), which on radio covers its drops of a second or two.
+- **Loop:** at the end, from 0 at T plus the length, on network time, so loops don't drift either *(later: milestone 5)*.
 
 ### 5.17 Later
 
