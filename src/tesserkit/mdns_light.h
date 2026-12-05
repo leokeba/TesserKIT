@@ -43,12 +43,15 @@ private:
     void conflict();  // a different address holds the name: rename and re-probe
     void reAnnounce();  // the records changed: announce again on every announced interface
     void startRound(size_t i);  // a probe-announce round for one up interface, from now_
-    // A response to `questions` (the ones we can answer, echoed with their
-    // QU bit), out of interface `n` to `to:port`.
-    bool respond(const std::vector<mdns::Question>& questions, NetIf n, uint32_t to, uint16_t port);
+    // A response to `questions` (the ones we can answer), out of interface
+    // `n` to `to:port`. The query's ID and the port it was heard from: a
+    // query from a port other than 5353 is a legacy unicast one (RFC 6762
+    // section 6.7) and gets that form -- its ID and questions repeated, and
+    // its records' TTLs capped at 10 s.
+    bool respond(const std::vector<mdns::Question>& questions, NetIf n, uint32_t to, uint16_t port, uint16_t id, uint16_t srcPort);
     mdns::Host host(uint32_t ip) const;  // the current name, `ip` and the services
     bool holds(const std::string& name, mdns::Type type) const;  // a record of `type` at `name`
-    void addRecords(mdns::Message& m, const std::string& name, mdns::Type type, uint32_t ip);
+    void addRecords(mdns::Message& m, const std::string& name, mdns::Type type, uint32_t ip, bool legacy);
     bool ours(uint32_t ip) const;        // an address of one of the up interfaces
     bool named(const std::string& name) const;  // one of the names we answer
 

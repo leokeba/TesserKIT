@@ -18,6 +18,7 @@ namespace mdns_light_cases {
 using tesserkit::MdnsLight;
 using tesserkit::NetIf;
 using tesserkit::mdns::kHostTtl;
+using tesserkit::mdns::kLegacyUnicastTtl;
 using tesserkit::mdns::kServiceTtl;
 using tesserkit::mdns::Host;
 using tesserkit::mdns::Message;
@@ -305,16 +306,18 @@ TEST(mdns_light_qu_unicast) {
     announceRound(mdns, 0);
 
     // The unicast-response bit: the answer goes to the querier, on its port.
+    // A real mDNS querier sends from 5353 (RFC 6762 section 6.2): another
+    // port would be a legacy unicast query, with the other form.
     Message q;
     q.query();
     CHECK(q.addQuestion("myhost.local", Type::A, true));
-    hear(sock, NetIf::Station, kOther, 5354, q);
+    hear(sock, NetIf::Station, kOther, 5353, q);
 
     mdns.tick(2000);
     CHECK_EQ(sock.out.size(), size_t(6));
     CHECK_EQ(sock.out.back().iface, NetIf::Station);
     CHECK_EQ(sock.out.back().toIp, kOther);
-    CHECK_EQ(sock.out.back().toPort, uint16_t(5354));
+    CHECK_EQ(sock.out.back().toPort, uint16_t(5353));
     std::vector<Record> r;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
     CHECK_EQ(r.size(), size_t(1));
@@ -358,16 +361,17 @@ TEST(mdns_light_response_has_no_questions) {
         CHECK_EQ(r[0].ip, kIp1);
     }
 
-    // The unicast-response bit: the same answer, to the querier.
+    // The unicast-response bit: the same answer, to the querier (a real mDNS
+    // one, from 5353).
     Message q2;
     q2.query();
     CHECK(q2.addQuestion("myhost.local", Type::A, true));
-    hear(sock, NetIf::Station, kOther, 5354, q2);
+    hear(sock, NetIf::Station, kOther, 5353, q2);
 
     mdns.tick(2100);
     CHECK_EQ(sock.out.size(), size_t(7));
     CHECK_EQ(sock.out.back().toIp, kOther);
-    CHECK_EQ(sock.out.back().toPort, uint16_t(5354));
+    CHECK_EQ(sock.out.back().toPort, uint16_t(5353));
     const std::vector<uint8_t>& d2 = sock.out.back().data;
     CHECK(d2.size() >= size_t(6));
     CHECK_EQ(d2[4], uint8_t(0));  // QDCOUNT high byte
@@ -379,6 +383,59 @@ TEST(mdns_light_response_has_no_questions) {
         CHECK_EQ(r2[0].name, std::string("myhost.local"));
         CHECK_EQ(r2[0].type, Type::A);
         CHECK_EQ(r2[0].ip, kIp1);
+    }
+}
+
+TEST(mdns_light_legacy_unicast) {
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+    announceRound(mdns, 0);
+    CHECK_EQ(sock.out.size(), size_t(5));
+
+    // A query heard from a port other than 5353 is a legacy unicast one
+    // (RFC 6762 section 6.7): the answer goes back by unicast to the
+    // querier's address and port, repeats the query's ID and its question,
+    // and keeps the records' TTLs at 10 s or below.
+    Message q;
+    q.query();
+    q.setId(0x1234);
+    CHECK(q.addQuestion("myhost.local", Type::A));
+    hear(sock, NetIf::Station, kOther, 40000, q);
+
+    mdns.tick(2000);
+    CHECK_EQ(sock.out.size(), size_t(6));  // one response
+    CHECK_EQ(sock.out.back().iface, NetIf::Station);
+    CHECK_EQ(sock.out.back().toIp, kOther);
+    CHECK_EQ(sock.out.back().toPort, uint16_t(40000));
+
+    const std::vector<uint8_t>& d = sock.out.back().data;
+    CHECK(d.size() >= size_t(12));
+    // The header repeats the query's ID (RFC 1035 section 4.1.1).
+    CHECK_EQ((static_cast<unsigned>(d[0]) << 8) | d[1], 0x1234u);
+    // QDCOUNT one: the question is echoed, byte for byte, right after the
+    // header (RFC 1035 section 4.1.2).
+    CHECK_EQ(d[4], uint8_t(0));
+    CHECK_EQ(d[5], uint8_t(1));
+    const std::vector<uint8_t>& qb = q.bytes();
+    bool echoed = d.size() >= qb.size();
+    for (size_t i = 12; i < qb.size() && echoed; i++) echoed = d[i] == qb[i];
+    CHECK(echoed);
+
+    // The Answer Section, read with the wire parser on a copy whose ID is
+    // zeroed again: parseAnswers takes mDNS responses only.
+    std::vector<uint8_t> c = d;
+    c[0] = 0;
+    c[1] = 0;
+    std::vector<Record> r;
+    CHECK(parseAnswers(c.data(), c.size(), r));
+    CHECK_EQ(r.size(), size_t(1));
+    if (!r.empty()) {
+        CHECK_EQ(r[0].name, std::string("myhost.local"));
+        CHECK_EQ(r[0].type, Type::A);
+        CHECK(r[0].ttl <= kLegacyUnicastTtl);  // at most 10 s (section 6.7)
+        CHECK_EQ(r[0].ip, kIp1);
     }
 }
 

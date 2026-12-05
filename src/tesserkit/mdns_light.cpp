@@ -6,6 +6,8 @@
 // implementation of MdnsSocket (DESIGN section 3.3).
 #include "tesserkit/mdns_light.h"
 
+#include <algorithm>
+
 namespace tesserkit {
 
 namespace {
@@ -173,8 +175,13 @@ void MdnsLight::handle(const uint8_t* data, size_t len, NetIf n, uint32_t from, 
             }
     }
 
+    // A query heard from a port other than 5353 is a legacy unicast one
+    // (RFC 6762 section 6.7): its ID need not be zero, and the answer goes
+    // back to the querier's address and port.
+    const bool legacy = port != kMdnsPort;
     std::vector<mdns::Question> questions;
-    if (!mdns::parseQuestions(data, len, questions)) return;
+    if (!mdns::parseQuestions(data, len, questions, legacy)) return;
+    const uint16_t id = static_cast<uint16_t>((static_cast<unsigned>(data[0]) << 8) | data[1]);
 
     // A probe for one of our names from another address: a simultaneous
     // start. The lower address keeps the name (section 3.1, with the
@@ -185,14 +192,15 @@ void MdnsLight::handle(const uint8_t* data, size_t len, NetIf n, uint32_t from, 
             if (!named(q.name)) continue;
             if (!here) return;
             if (from < here) { conflict(); return; }  // they keep the name
-            respond(questions, n, from, port);  // we keep it: tell them our address
+            respond(questions, n, from, port, id, port);  // we keep it: tell them our address
             return;
         }
     }
 
     if (ours(from)) return;  // our own probe or announcement, heard again
 
-    // A query for one of our names: answer it, unicast when asked (QU),
+    // A query for one of our names: answer it unicast to the querier when it
+    // asked for that (QU) or came from another port (a legacy unicast query),
     // else multicast on the interface that heard it.
     bool any = false, qu = false;
     for (const mdns::Question& q : questions) {
@@ -200,24 +208,30 @@ void MdnsLight::handle(const uint8_t* data, size_t len, NetIf n, uint32_t from, 
         any = true;
         qu = qu || q.qu;
     }
-    if (any) respond(questions, n, qu ? from : kMulticastIp, qu ? port : kMdnsPort);
+    const bool unicast = qu || legacy;
+    if (any) respond(questions, n, unicast ? from : kMulticastIp, unicast ? port : kMdnsPort, id, port);
 }
 
-bool MdnsLight::respond(const std::vector<mdns::Question>& questions, NetIf n, uint32_t to, uint16_t port) {
+bool MdnsLight::respond(const std::vector<mdns::Question>& questions, NetIf n, uint32_t to, uint16_t port, uint16_t id, uint16_t srcPort) {
+    const bool legacy = srcPort != kMdnsPort;  // a query from another port (RFC 6762 section 6.7)
     const uint32_t ip = ifaces_[static_cast<size_t>(n)].ip;
     mdns::Message m;
     m.answer();  // QR | AA: an authoritative response
-    // RFC 6762 section 6: a response carries no questions (avahi drops one
-    // that does); the first loop only says whether anything is held.
+    if (legacy) m.setId(id);  // repeat the query's ID
+    // RFC 6762 section 6: a multicast DNS response carries no questions
+    // (avahi drops one that does); a legacy unicast one repeats the query's
+    // questions (section 6.7). The first loop only says whether anything is
+    // held.
     bool any = false;
     for (const mdns::Question& q : questions) {
         if (!holds(q.name, q.type)) continue;
         any = true;
+        if (legacy) m.addQuestion(q.name, q.type, q.qu);
     }
     if (!any) return true;  // nothing to answer: no empty response
     for (const mdns::Question& q : questions) {
         if (!holds(q.name, q.type)) continue;
-        addRecords(m, q.name, q.type, ip);
+        addRecords(m, q.name, q.type, ip, legacy);
     }
     const std::vector<uint8_t>& b = m.bytes();
     return socket_->send(n, to, port, b.data(), b.size());
@@ -273,25 +287,28 @@ bool MdnsLight::holds(const std::string& name, mdns::Type type) const {
     return false;
 }
 
-void MdnsLight::addRecords(mdns::Message& m, const std::string& name, mdns::Type type, uint32_t ip) {
+void MdnsLight::addRecords(mdns::Message& m, const std::string& name, mdns::Type type, uint32_t ip, bool legacy) {
+    // A legacy unicast response caps its records' TTLs at 10 s (RFC 6762
+    // section 6.7): the querier is a plain DNS client that would cache them.
+    const auto ttl = [legacy](uint32_t t) { return legacy ? std::min(t, mdns::kLegacyUnicastTtl) : t; };
     if (mdns::equalName(name, name_ + ".local")) {
         const uint8_t a[4] = {
             static_cast<uint8_t>(ip >> 24), static_cast<uint8_t>(ip >> 16),
             static_cast<uint8_t>(ip >> 8), static_cast<uint8_t>(ip)};
-        m.addA(mdns::Message::Section::Answer, name, a, mdns::kHostTtl, true);
+        m.addA(mdns::Message::Section::Answer, name, a, ttl(mdns::kHostTtl), true);
         return;
     }
     for (const mdns::Service& s : host(ip).services) {
         if (mdns::equalName(name, s.type + ".local")) {
-            m.addPtr(mdns::Message::Section::Answer, name, name_ + "." + s.type + ".local", mdns::kServiceTtl, false);
+            m.addPtr(mdns::Message::Section::Answer, name, name_ + "." + s.type + ".local", ttl(mdns::kServiceTtl), false);
             return;
         }
         if (mdns::equalName(name, name_ + "." + s.type + ".local")) {
             const bool any = type == mdns::Type::ANY;
             if (any || type == mdns::Type::SRV)
-                m.addSrv(mdns::Message::Section::Answer, name, name_ + ".local", 0, 0, s.port, mdns::kServiceTtl, true);
+                m.addSrv(mdns::Message::Section::Answer, name, name_ + ".local", 0, 0, s.port, ttl(mdns::kServiceTtl), true);
             if (any || type == mdns::Type::TXT)
-                m.addTxt(mdns::Message::Section::Answer, name, s.txt, mdns::kServiceTtl, true);
+                m.addTxt(mdns::Message::Section::Answer, name, s.txt, ttl(mdns::kServiceTtl), true);
             return;
         }
     }
