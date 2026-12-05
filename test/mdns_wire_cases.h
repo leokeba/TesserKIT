@@ -19,6 +19,7 @@ using tesserkit::mdns::Message;
 using tesserkit::mdns::Question;
 using tesserkit::mdns::Service;
 using tesserkit::mdns::Type;
+using tesserkit::mdns::announce;
 using tesserkit::mdns::parseQuestions;
 using tesserkit::mdns::probe;
 
@@ -458,6 +459,76 @@ TEST(mdns_probe_refused) {
     host.services.push_back(bad);
     CHECK(!probe(host, out));
     CHECK_EQ(out.bytes().size(), size_t(12));
+}
+
+// The announcement of RFC 6762 section 8.3: an unsolicited response (QR|AA)
+// whose Answer Section holds the service-type PTR record -- shared, so no
+// cache-flush bit -- and the unique records, the host's A and each
+// instance's SRV and TXT, with the cache-flush bit set (section 10.2).
+TEST(mdns_announce) {
+    Host host;
+    host.name = "myhost";
+    host.ip = 0xC0A8012A;  // 192.168.1.42
+    Service http;
+    http.type = "_http._tcp";
+    http.port = 80;
+    http.txt = {"api=/api", "ws=/ws"};
+    host.services.push_back(http);
+
+    Message m;
+    CHECK(announce(host, m));
+    std::string want;
+    raw(want, "\x00\x00", 2);  // ID zero
+    raw(want, "\x84\x00", 2);  // flags: QR|AA (an unsolicited response)
+    raw(want, "\x00\x00"       // QDCOUNT
+               "\x00\x04"      // ANCOUNT: A, PTR, SRV and TXT
+               "\x00\x00"      // NSCOUNT
+               "\x00\x00", 8); // ARCOUNT
+    raw(want, "\x06" "myhost" "\x05" "local" "\x00", 14);  // myhost.local (offset 12)
+    raw(want, "\x00\x01" "\x80\x01" "\x00\x00\x00\x78" "\x00\x04", 10);  // A, flush, TTL 120
+    raw(want, "\xC0\xA8\x01\x2A", 4);  // 192.168.1.42
+    raw(want, "\x05" "_http" "\x04" "_tcp" "\xC0\x13", 13);  // _http._tcp.local; "local" at offset 19
+    raw(want, "\x00\x0c" "\x00\x01" "\x00\x00\x11\x94" "\x00\x09", 10);  // PTR, no flush, TTL 4500
+    raw(want, "\x06" "myhost" "\xC0\x28", 9);  // target; "_http._tcp.local" at offset 40
+    raw(want, "\xC0\x3F", 2);  // the instance (offset 63): SRV
+    raw(want, "\x00\x21" "\x80\x01" "\x00\x00\x11\x94" "\x00\x08", 10);  // SRV, flush, TTL 4500
+    raw(want, "\x00\x00" "\x00\x00" "\x00\x50", 6);  // priority 0, weight 0, port 80
+    raw(want, "\xC0\x0C", 2);  // target myhost.local (offset 12)
+    raw(want, "\xC0\x3F", 2);  // the instance: TXT
+    raw(want, "\x00\x10" "\x80\x01" "\x00\x00\x11\x94" "\x00\x10", 10);  // TXT, flush, TTL 4500
+    raw(want, "\x08" "api=/api" "\x06" "ws=/ws", 16);
+    expectBytes(m.bytes(), want);
+}
+
+// A host with two services: each gets its own PTR, SRV and TXT, and the
+// service-type names share "_tcp.local" once the first is in.
+TEST(mdns_announce_two_services) {
+    auto makeHost = [](size_t n) {
+        Host host;
+        host.name = "myhost";
+        host.ip = 0xC0A8012A;
+        for (size_t i = 0; i < n; i++) {
+            Service s;
+            s.type = (i == 0 ? "_http._tcp" : "_tesser._tcp");
+            s.port = static_cast<uint16_t>(80 + i);
+            s.txt = {"api=/api", "ws=/ws"};
+            host.services.push_back(s);
+        }
+        return host;
+    };
+
+    Message one, two;
+    CHECK(announce(makeHost(1), one));
+    CHECK(announce(makeHost(2), two));
+    // Seven answer records: A, then PTR/SRV/TXT for each service. The header
+    // is ID[0..1], flags[2..3], QDCOUNT[4..5], ANCOUNT[6..7] (RFC 1035 4.1.1).
+    CHECK_EQ(two.bytes()[7], uint8_t(0x07));  // ANCOUNT low byte
+    CHECK_EQ(two.bytes().size(), size_t(197));  // "_tcp.local" shared between the types
+    // Adding a service appends its records: everything before them is unchanged.
+    bool same = one.bytes().size() < two.bytes().size();
+    for (size_t i = 12; same && i < one.bytes().size(); i++)
+        same = one.bytes()[i] == two.bytes()[i];
+    CHECK(same);
 }
 
 }  // namespace mdns_wire_cases

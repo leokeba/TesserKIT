@@ -112,9 +112,10 @@ bool parseQuestions(const uint8_t* data, size_t n, std::vector<Question>& out) {
 
 namespace {
 
-// The full mDNS names of a host and its services (RFC 6763 section 6.3):
-// <hostname>.local and <hostname>.<type>.local.
+// The full mDNS names of a host and one of its services (RFC 6763 section
+// 6.3): <hostname>.local, <type>.local and <hostname>.<type>.local.
 std::string hostName(const Host& h) { return h.name + ".local"; }
+std::string typeName(const Service& s) { return s.type + ".local"; }
 std::string instanceName(const Host& h, const Service& s) { return h.name + "." + s.type + ".local"; }
 
 }  // namespace
@@ -139,6 +140,26 @@ bool probe(const Host& host, Message& out) {
         // A single-instance service: priority and weight zero.
         if (!m.addSrv(Message::Section::Authority, instance, hostName(host), 0, 0, s.port, kServiceTtl, true)) return false;
         if (!s.txt.empty() && !m.addTxt(Message::Section::Authority, instance, s.txt, kServiceTtl, true)) return false;
+    }
+    out = m;
+    return true;
+}
+
+bool announce(const Host& host, Message& out) {
+    Message m;
+    m.answer();  // QR|AA: an unsolicited response (RFC 6762 section 8.3)
+    const uint8_t ip[4] = {static_cast<uint8_t>(host.ip >> 24), static_cast<uint8_t>(host.ip >> 16),
+                           static_cast<uint8_t>(host.ip >> 8), static_cast<uint8_t>(host.ip)};
+    // The host record is unique: the cache-flush bit is set (section 10.2).
+    if (!m.addA(Message::Section::Answer, hostName(host), ip, kHostTtl, true)) return false;
+    for (const Service& s : host.services) {
+        // The service-type PTR is shared: many hosts offer the same type, so
+        // its class carries no cache-flush bit (section 10.2).
+        if (!m.addPtr(Message::Section::Answer, typeName(s), instanceName(host, s), kServiceTtl, false)) return false;
+        const std::string instance = instanceName(host, s);
+        // A single-instance service: priority and weight zero.
+        if (!m.addSrv(Message::Section::Answer, instance, hostName(host), 0, 0, s.port, kServiceTtl, true)) return false;
+        if (!s.txt.empty() && !m.addTxt(Message::Section::Answer, instance, s.txt, kServiceTtl, true)) return false;
     }
     out = m;
     return true;

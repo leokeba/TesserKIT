@@ -71,6 +71,13 @@ struct Host {
 // section 6). False if a name is invalid; `out` is left untouched then.
 bool probe(const Host& host, Message& out);
 
+// The announcement of RFC 6762 section 8.3: an unsolicited response whose
+// Answer Section holds the service-type PTR records (shared: no cache-flush
+// bit, section 10.2) and the unique records -- the host's A record and each
+// instance's SRV and TXT -- with the cache-flush bit set. False if a name
+// is invalid; `out` is left untouched then.
+bool announce(const Host& host, Message& out);
+
 class Message {
 public:
     enum class Section : uint8_t { Question, Answer, Authority, Additional };
