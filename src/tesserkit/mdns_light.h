@@ -54,6 +54,7 @@ private:
     bool holds(const std::string& name, mdns::Type type) const;  // a record of `type` at `name`
     void addRecords(mdns::Message& m, const std::string& name, mdns::Type type, uint32_t ip, bool legacy);
     bool ours(uint32_t ip) const;        // an address of one of the up interfaces
+    bool claimed(size_t i) const;        // interface i holds the name: announced, or past its third probe
     bool named(const std::string& name) const;  // one of the names we answer
 
     MdnsSocket* socket_;

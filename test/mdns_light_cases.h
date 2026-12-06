@@ -313,6 +313,51 @@ TEST(mdns_light_answers_queries) {
     CHECK_EQ(sock.out.size(), size_t(6));
 }
 
+TEST(mdns_light_query_gated_while_probing) {
+    // RFC 6762 section 8.1: a host still probing stays silent -- it must not
+    // answer for a name it does not hold yet, or every querier that hears it
+    // caches a record that may still move (the mdns-duel-board's duel 3: a
+    // board still probing answered a third party's query with a ttl=120 A
+    // record).  Once the name is claimed -- past the third probe, announced --
+    // queries are answered again.
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+
+    mdns.tick(0);  // probe 1: the name is not claimed yet
+    CHECK_EQ(sock.out.size(), size_t(1));
+
+    Message q;
+    q.query();
+    CHECK(q.addQuestion("myhost.local", Type::A));
+    hear(sock, NetIf::Station, kOther, 5353, q);
+    mdns.tick(250);  // the query is drained before the timers: no answer, probe 2
+    CHECK_EQ(sock.out.size(), size_t(2));
+
+    mdns.tick(500);  // probe 3: sent reaches 3, the claim begins (announcement phase)
+    mdns.tick(750);  // announcement 1: the name is claimed outright
+    CHECK_EQ(sock.out.size(), size_t(4));
+
+    // A query now: answered, unicast to the querier (the QU bit).
+    Message q2;
+    q2.query();
+    CHECK(q2.addQuestion("myhost.local", Type::A, true));
+    hear(sock, NetIf::Station, kOther, 5353, q2);
+    mdns.tick(800);
+    CHECK_EQ(sock.out.size(), size_t(5));
+    CHECK_EQ(sock.out.back().toIp, kOther);
+    std::vector<Record> r;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
+    CHECK_EQ(r.size(), size_t(1));
+    if (!r.empty()) {
+        CHECK_EQ(r[0].name, std::string("myhost.local"));
+        CHECK_EQ(r[0].type, Type::A);
+        CHECK_EQ(r[0].ttl, kHostTtl);
+        CHECK_EQ(r[0].ip, kIp1);
+    }
+}
+
 TEST(mdns_light_qu_unicast) {
     fake::MdnsSocket sock;
     MdnsLight mdns(&sock);

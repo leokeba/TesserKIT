@@ -209,15 +209,19 @@ void MdnsLight::handle(const uint8_t* data, size_t len, NetIf n, uint32_t from, 
 
     // A query for one of our names: answer it unicast to the querier when it
     // asked for that (QU) or came from another port (a legacy unicast query),
-    // else multicast on the interface that heard it.
+    // else multicast on the interface that heard it.  Only on an interface
+    // that has claimed the name: a host still probing stays silent (RFC 6762
+    // section 8.1), or it answers for a name it does not hold yet and every
+    // querier that hears it caches a record that may still move.
     bool any = false, qu = false;
     for (const mdns::Question& q : questions) {
         if (!named(q.name)) continue;
         any = true;
         qu = qu || q.qu;
     }
+    if (!any || !claimed(static_cast<size_t>(n))) return;
     const bool unicast = qu || legacy;
-    if (any) respond(questions, n, unicast ? from : kMulticastIp, unicast ? port : kMdnsPort, id, port);
+    respond(questions, n, unicast ? from : kMulticastIp, unicast ? port : kMdnsPort, id, port);
 }
 
 bool MdnsLight::respond(const std::vector<mdns::Question>& questions, NetIf n, uint32_t to, uint16_t port, uint16_t id, uint16_t srcPort) {
@@ -327,6 +331,15 @@ bool MdnsLight::ours(uint32_t ip) const {
     for (const Iface& f : ifaces_)
         if (f.ip == ip) return true;
     return false;
+}
+
+bool MdnsLight::claimed(size_t i) const {
+    // The name is this interface's: announced, or past the third probe of its
+    // round -- the conflict window and the announcements that follow (RFC
+    // 6762 section 8.1).  A probe before the third is not yet a claim: the
+    // name may still move to name-2.
+    const Iface& f = ifaces_[i];
+    return f.announced || (f.probing && f.sent >= 3);
 }
 
 bool MdnsLight::named(const std::string& name) const {
