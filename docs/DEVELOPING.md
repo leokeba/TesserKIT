@@ -36,6 +36,7 @@ tk --help
 | `tk serial-test BOARD` | Find how to open the board's port without resetting it (below). |
 | `tk get BOARD PATH [--serial]` | Read a path of the tree, over HTTP or over the console UART. Prints JSON. |
 | `tk set BOARD PATH VALUE [--serial]` | Write a value or call an action. VALUE is JSON (`42`, `true`, `'"lamp"'`, `'{"a":1}'`); a bare word is a string. |
+| `tk set BOARD /sys/factoryReset true --serial` | Unlock a board whose account you can't sign in to: the console is Admin (DESIGN §5.7), so no password is needed. The settings are erased and the board comes back on its build's default network. Use this, not an esptool erase. |
 | `tk backup BOARD [-o FILE]` | Save the settings (`/sys/backup/settings`), Wi-Fi passwords and accounts included: keep the file private. |
 | `tk backup BOARD --flash` | Read the whole flash over serial, and print its sha1. Do it before flashing a board that came with other firmware. |
 | `tk restore BOARD FILE` | Put back a settings `.json` (over HTTP; the device restarts to apply it) or a whole-flash `.bin` (over serial). |
