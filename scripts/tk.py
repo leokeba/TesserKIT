@@ -13,6 +13,7 @@ works too.
   tk boards [--mac]                  the boards file's boards, and the other serial ports
   tk mac BOARD                       read a board's MAC over serial
   tk flash BOARD BUILD_DIR           a build's whole flash set (settings kept)
+  tk flash BOARD BUILD_DIR --erase   the whole flash erased first (settings gone)
   tk flash BOARD --release [TAG] --image NAME
                                      a GitHub release's app (NAME: full, classic,
                                      classic-gledopto, minimal, psram; settings kept)
@@ -325,6 +326,8 @@ def cmd_flash(a):
     b = Board(a.board)
     if bool(a.build_dir) == bool(a.release is not None):
         die('give a build directory, or --release [TAG] --image NAME')
+    if a.erase and not a.build_dir:
+        die('--erase goes with a build directory (a release erases with --factory)')
     port = b.need_port()
     baud = str(a.baud or b.baud)
     if a.build_dir:
@@ -332,7 +335,12 @@ def cmd_flash(a):
         if not os.path.exists(args):
             die(f'{args} missing: build first (idf.py ... build)')
         b.check_mac()
-        say(f'flashing {b.name} from {a.build_dir} at {baud} baud (NVS untouched: settings kept)')
+        if a.erase:
+            say(f'erasing the whole flash of {b.name}: settings, accounts and saved networks gone')
+            if esptool('--port', port, '--baud', baud, 'erase-flash').returncode:
+                die(f'{b.name}: erase-flash failed')
+        say(f'flashing {b.name} from {a.build_dir} at {baud} baud'
+            + ('' if a.erase else ' (NVS untouched: settings kept)'))
         rc = esptool('--port', port, '--baud', baud, 'write-flash', '@flash_args', cwd=a.build_dir).returncode
     else:
         if not a.image:
@@ -1307,6 +1315,9 @@ def main():
     p.add_argument('--image', help='with --release: full, classic, classic-gledopto, minimal or psram')
     p.add_argument('--target', help='with --release: esp32, esp32s3, esp32c3 (else the board\'s "target", or esp32)')
     p.add_argument('--factory', action='store_true', help='with --release: the whole flash at 0x0, erasing the settings')
+    p.add_argument('--erase', action='store_true',
+                   help='with a build directory: erase the whole flash first (the settings too); '
+                        'a board still running TesserKIT can instead: tk set BOARD /sys/factoryReset true --serial')
     p.add_argument('--baud', type=int, help='else the board\'s "baud", or 460800 (CH340 boards want 115200)')
     p.add_argument('--wait', action='store_true', help='then wait for the board to answer on its URL')
 

@@ -30,6 +30,7 @@ tk --help
 | `tk boards [--mac]` | The boards in your boards file (plugged in or not), and every other serial port. `--mac` reads each port's MAC. |
 | `tk mac BOARD` | Read a board's MAC and check it against the boards file. |
 | `tk flash BOARD BUILD_DIR [--wait]` | Flash an ESP-IDF build's whole flash set (bootloader, partition table, app). NVS isn't written: the board keeps its settings. |
+| `tk flash BOARD BUILD_DIR --erase` | Erase the whole flash first, then write the build: settings, accounts and saved networks are gone, and the board comes up on the build's default network. |
 | `tk flash BOARD --release [TAG] --image NAME` | Download a GitHub release's app image (`full`, `classic`, `classic-gledopto`, `minimal`, `psram`) and write it into `ota_0`, read off the board's own partition table; settings kept. Without a tag, the latest release. |
 | `tk flash BOARD --release ... --factory` | The release's factory image over the whole flash: for a board coming from other firmware. It erases the settings. |
 | `tk monitor BOARD [--seconds N] [--reset]` | Print the serial console. |
