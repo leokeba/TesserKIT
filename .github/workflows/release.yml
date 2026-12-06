@@ -62,30 +62,25 @@ jobs:
   # Lint what the build jobs never look at: the Python test and tool scripts,
   # the shell scripts, and the workflow files themselves. Versions are pinned
   # so a new linter release can't break main overnight; bump them deliberately.
-  # actionlint checks each run: block with shellcheck only when it finds one on
-  # its PATH (it disables the rule silently without), so install it first.
+  # They come from PyPI through uv, not from GitHub's release assets, which
+  # refused downloads for days in December 2026 (the Arduino job's "server
+  # returned 618"). actionlint checks each run: block with shellcheck only
+  # when it finds one on its PATH (it disables the rule silently without):
+  # both run in one environment, so it does.
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
       - name: Lint Python with pyflakes
-        run: pipx run 'pyflakes==4.1.0' test scripts
-      - name: Install shellcheck and actionlint (pinned)
-        run: |
-          curl -fsSL https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz \
-            | tar xJ -C "$RUNNER_TEMP"
-          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
-            | tar xz -C "$RUNNER_TEMP" actionlint
+        run: uvx 'pyflakes==4.1.0' test scripts
       - name: Check shell scripts with shellcheck
         if: hashFiles('**/*.sh') != ''
         run: |
-          export PATH="$RUNNER_TEMP/shellcheck-v0.11.0:$PATH"
           find . -name '*.sh' -not -path './.git/*' -print0 \
-            | xargs -0 shellcheck
+            | xargs -0 uvx --from 'shellcheck-py==0.11.0.1' shellcheck
       - name: Check workflows with actionlint
-        run: |
-          export PATH="$RUNNER_TEMP/shellcheck-v0.11.0:$PATH"
-          "$RUNNER_TEMP/actionlint"
+        run: uv run --no-project --with 'shellcheck-py==0.11.0.1' --with 'actionlint-py==1.7.12.25' actionlint
 
   # The Arduino examples, built with Arduino-ESP32 against the sibling
   # commits deps.lock pins, as PlatformIO and Arduino users get them through
