@@ -70,9 +70,13 @@ class Scripts(unittest.TestCase):
         # before the fix the check's message indexed times[-1] and the run
         # died with an IndexError.  The slot route answers a new value after
         # the first read so the wait for the other slot ends at once instead
-        # of running out its 120 s.
+        # of running out its 120 s; the resetReason route answers on the
+        # healthy HTTP side (the ws line is what half-answers here) so the
+        # reason's bounded retry does not wait out its 60 s on the default
+        # null.
         slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
-        s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot})
+        s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot,
+                      '/peers/x/sys/status/resetReason': [(200, 'application/json', b'"software"')]})
         with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
             image = os.path.join(tmp, 'fw.bin')
             with open(image, 'wb') as f:
@@ -154,9 +158,12 @@ class Scripts(unittest.TestCase):
         # with a FAIL line through to the summary, each envelope ending in
         # no_reply at once instead of running out its 15 s.  The slot route
         # answers a new value after the first read so the wait for the other
-        # slot ends at once instead of running out its 120 s.
+        # slot ends at once instead of running out its 120 s; the resetReason
+        # route answers on the healthy HTTP side so the reason's bounded
+        # retry does not wait out its 60 s on the default null.
         slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
-        s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot}, ws='garble')
+        s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot,
+                      '/peers/x/sys/status/resetReason': [(200, 'application/json', b'"software"')]}, ws='garble')
         with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
             image = os.path.join(tmp, 'fw.bin')
             with open(image, 'wb') as f:
