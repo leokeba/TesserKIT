@@ -144,21 +144,13 @@ TEST(mdns_light_conflict_renames) {
     hear(sock, NetIf::Station, kOther, 5353, c);
 
     mdns.tick(500);
-    // The goodbye under the old name, then the first probe of myhost-2.
-    CHECK_EQ(sock.out.size(), size_t(4));
-    std::vector<Record> g;
-    CHECK(parseAnswers(sock.out[2].data.data(), sock.out[2].data.size(), g));
-    CHECK_EQ(g.size(), size_t(7));  // the A record + PTR, SRV, TXT per service
-    if (g.size() == 7) {
-        CHECK_EQ(g[0].name, std::string("myhost.local"));
-        CHECK_EQ(g[0].type, Type::A);
-        CHECK_EQ(g[0].ttl, uint32_t(0));
-        CHECK_EQ(g[0].ip, kIp1);
-        CHECK_EQ(g[1].name, std::string("_http._tcp.local"));
-    }
+    // No goodbye: "myhost" was never announced (the round was still
+    // probing), and a rename during probing sends none.  The first probe
+    // of myhost-2 goes out.
+    CHECK_EQ(sock.out.size(), size_t(3));
     Message p;
     CHECK(probe(hostOf("myhost-2", kIp1, "1.2.3", "", 80), p));
-    expectPacket("first probe of myhost-2", sock.out[3].data, p.bytes());
+    expectPacket("first probe of myhost-2", sock.out[2].data, p.bytes());
 
     mdns.tick(750);
     // A second conflict: myhost-2 is taken too.
@@ -168,17 +160,12 @@ TEST(mdns_light_conflict_renames) {
     hear(sock, NetIf::Station, kOther, 5353, c2);
 
     mdns.tick(1000);
-    // The goodbye under myhost-2, then the first probe of myhost-3.
-    CHECK_EQ(sock.out.size(), size_t(7));
-    std::vector<Record> g2;
-    CHECK(parseAnswers(sock.out[5].data.data(), sock.out[5].data.size(), g2));
-    if (!g2.empty()) {
-        CHECK_EQ(g2[0].name, std::string("myhost-2.local"));
-        CHECK_EQ(g2[0].ttl, uint32_t(0));
-    }
+    // No goodbye under myhost-2 either: it too was still probing.  The
+    // first probe of myhost-3 goes out.
+    CHECK_EQ(sock.out.size(), size_t(5));
     Message p3;
     CHECK(probe(hostOf("myhost-3", kIp1, "1.2.3", "", 80), p3));
-    expectPacket("first probe of myhost-3", sock.out[6].data, p3.bytes());
+    expectPacket("first probe of myhost-3", sock.out[4].data, p3.bytes());
 
     // The round under myhost-3 finishes: announced as myhost-3.
     mdns.tick(1250);
@@ -296,16 +283,12 @@ TEST(mdns_light_tiebreak_lower_renames) {
     CHECK(c.addA(Message::Section::Answer, "myhost.local", other, kHostTtl, true));
     hear(sock, NetIf::Station, kIp1, 5353, c);
     mdns.tick(1250);
-    CHECK_EQ(sock.out.size(), size_t(3));  // the goodbye, then the first probe of myhost-2
-    std::vector<Record> g;
-    CHECK(parseAnswers(sock.out[1].data.data(), sock.out[1].data.size(), g));
-    if (!g.empty()) {
-        CHECK_EQ(g[0].name, std::string("myhost.local"));  // the goodbye under our name
-        CHECK_EQ(g[0].ttl, uint32_t(0));
-    }
+    // No goodbye: "myhost" was never announced (the round was still
+    // probing).  The rename goes straight to the first probe of myhost-2.
+    CHECK_EQ(sock.out.size(), size_t(2));
     Message p3;
     CHECK(probe(hostOf("myhost-2", 0xC0A80163u, "1.2.3", "", 80), p3));
-    expectPacket("first probe of myhost-2", sock.out[2].data, p3.bytes());
+    expectPacket("first probe of myhost-2", sock.out[1].data, p3.bytes());
 
     // The round goes on under myhost-2: announced there (probes at 1500 and
     // 1750, then the first announcement).
@@ -864,21 +847,18 @@ TEST(mdns_light_duel_loser_reprobes_same_name) {
 
     // The higher one answers the re-probe: an A record for "duel.local" at
     // 192.168.1.101 with a TTL above zero defends the name.  Only then does
-    // the loser rename: a goodbye for "duel", then probes for "duel-2".
+    // the loser rename -- no goodbye, "duel" was never announced -- and
+    // probe for "duel-2".
     Message defense;
     defense.answer();
     const uint8_t otherIp[4] = {192, 168, 1, 101};
     CHECK(defense.addA(Message::Section::Answer, "duel.local", otherIp, kHostTtl, true));
     hear(sock, NetIf::Station, kOther, 5353, defense);
     mdns.tick(2000);
-    CHECK_EQ(sock.out.size(), size_t(6));  // the goodbye, then the first duel-2 probe
-    std::vector<Record> rs;
-    CHECK(parseAnswers(sock.out[4].data.data(), sock.out[4].data.size(), rs));
-    bool saidGoodbye = false;
-    for (const Record& r : rs)
-        if (r.type == Type::A && r.ttl == 0 && equalName(r.name, "duel.local")) saidGoodbye = true;
-    CHECK(saidGoodbye);
-    CHECK_EQ(probeName(sock.out[5].data), std::string("duel-2.local"));
+    // No goodbye: "duel" was never announced (three probes, no announcement
+    // yet), and a rename during probing sends none.  The first duel-2 probe.
+    CHECK_EQ(sock.out.size(), size_t(5));
+    CHECK_EQ(probeName(sock.out[4].data), std::string("duel-2.local"));
 }
 
 }  // namespace mdns_light_cases

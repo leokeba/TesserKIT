@@ -37,7 +37,7 @@ private:
         uint32_t nextMs = 0;   // when the next probe or announcement is due
     };
 
-    void goodbye(NetIf n, uint32_t ip);  // TTL zero for the current name on one interface
+    void goodbye(NetIf n, uint32_t ip);  // TTL zero for the current name on one interface, if it announced it
     bool sendProbe(NetIf n, uint32_t ip);
     bool sendAnnounce(NetIf n, uint32_t ip);
     void handle(const uint8_t* data, size_t len, NetIf n, uint32_t from, uint16_t port);

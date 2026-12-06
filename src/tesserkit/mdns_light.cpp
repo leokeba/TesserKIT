@@ -54,7 +54,8 @@ void MdnsLight::set(bool on, const char* hostname, const char* version, uint16_t
     const bool nameChanged = wasOn && hostName != hostname_;
     const bool recordsChanged = wasOn && (std::string(version ? version : "") != version_ || port != port_);
     if (nameChanged) {
-        // The old name, before it changes: goodbye on every interface up.
+        // The old name, before it changes: goodbye on every interface that
+        // announced it.
         for (size_t i = 0; i < 3; i++) goodbye(static_cast<NetIf>(i), ifaces_[i].ip);
     }
     if (nameChanged || !wasOn) {
@@ -85,7 +86,7 @@ void MdnsLight::address(NetIf n, uint32_t ip) {
     if (!on_) return;
     Iface& f = ifaces_[static_cast<size_t>(n)];
     if (f.ip == ip) return;
-    if (f.ip && f.announced) goodbye(n, f.ip);  // the old address: expire it there
+    goodbye(n, f.ip);  // the old address: expire it there, if it was announced
     f = Iface{};
     f.ip = ip;
     if (ip) startRound(static_cast<size_t>(n));
@@ -146,7 +147,13 @@ bool MdnsLight::sendAnnounce(NetIf n, uint32_t ip) {
 }
 
 void MdnsLight::goodbye(NetIf n, uint32_t ip) {
-    if (!ip) return;  // nothing was announced there
+    // Only a name that went out on this interface: a round still probing
+    // announced nothing, and a goodbye for a name no one knows is noise
+    // (a goodbye expires an announced name, RFC 6762 section 8.3; the
+    // mdns-duel-board's duel 3 had boards saying goodbye for names they
+    // never announced).
+    const Iface& f = ifaces_[static_cast<size_t>(n)];
+    if (!ip || !(f.announced || f.announces > 0)) return;
     mdns::Message m;
     m.answer();
     const uint8_t a[4] = {
@@ -257,8 +264,8 @@ bool MdnsLight::respond(const std::vector<mdns::Question>& questions, NetIf n, u
 }
 
 void MdnsLight::conflict() {
-    // The name is taken: goodbye on every interface, then re-probe under
-    // the next name (-2, -3, ...).
+    // The name is taken: goodbye on every interface that announced it, then
+    // re-probe under the next name (-2, -3, ...).
     for (size_t i = 0; i < 3; i++) goodbye(static_cast<NetIf>(i), ifaces_[i].ip);
     suffix_ = suffix_ < 2 ? 2 : suffix_ + 1;
     name_ = hostname_ + "-" + std::to_string(suffix_);
