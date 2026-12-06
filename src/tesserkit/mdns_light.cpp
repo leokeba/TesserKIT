@@ -184,23 +184,30 @@ void MdnsLight::handle(const uint8_t* data, size_t len, NetIf n, uint32_t from, 
     if (!mdns::parseQuestions(data, len, questions, legacy)) return;
     const uint16_t id = static_cast<uint16_t>((static_cast<unsigned>(data[0]) << 8) | data[1]);
 
-    // A probe for one of our names from another address: a simultaneous
-    // start. RFC 6762 section 8.2: the lexicographically later data wins,
-    // so the higher address keeps the name.
+    // A probe for one of our names from another address.  An interface that
+    // has claimed the name defends it against any probe for it, whatever the
+    // addresses; one still probing defers to a higher address (RFC 6762
+    // section 8.2: the lexicographically later data wins) and simply ignores
+    // a lower address's probe -- answering it would make the other rename at
+    // once, which is how the mdns-duel-board's duel 3 ended with both boards
+    // renamed and nobody keeping the name.
     if (isProbe(data, len) && from != 0 && !ours(from)) {
-        const uint32_t here = ifaces_[static_cast<size_t>(n)].ip;
+        const size_t i = static_cast<size_t>(n);
+        const uint32_t here = ifaces_[i].ip;
         for (const mdns::Question& q : questions) {
             if (!named(q.name)) continue;
             if (!here) return;
-            if (from > here) {
+            if (claimed(i)) {
+                respond(questions, n, from, port, id, port);  // we hold it: defend the name
+            } else if (from > here) {
                 // RFC 6762 section 8.2: they keep the name, but we do not
                 // rename at once -- nothing was announced yet.  A new round
                 // for the same name a second later; a response defending the
                 // name (the conflict check at the top) renames us.
-                startRound(static_cast<size_t>(n), kReprobeDelayMs);
-                return;
+                startRound(i, kReprobeDelayMs);
             }
-            respond(questions, n, from, port, id, port);  // we keep it: tell them our address
+            // else: still probing, and the probe comes from a lower address:
+            // ignore it (section 8.2); it defers to us in its own round.
             return;
         }
     }

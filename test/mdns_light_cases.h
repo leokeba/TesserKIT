@@ -195,25 +195,74 @@ TEST(mdns_light_tiebreak_higher_keeps) {
     mdns.set(true, "myhost", "1.2.3", 80);
     mdns.address(NetIf::Station, kIp1);  // 192.168.1.100
 
-    // RFC 6762 section 8.2: a simultaneous probe from a lower address:
-    // we (the higher address) keep the name and tell them ours.
+    // RFC 6762 section 8.2: a simultaneous probe from a lower address while
+    // we are still probing: we simply ignore it.  Answering it would make
+    // the other rename at once (the mdns-duel-board's duel 3); it defers to
+    // us in its own round instead.
     Message p;
     CHECK(probe(hostOf("myhost", 0xC0A80163u, "9.9.9", "", 80), p));
     hear(sock, NetIf::Station, 0xC0A80163u, 5353, p);
 
     mdns.tick(0);
-    CHECK_EQ(sock.out.size(), size_t(2));
-    CHECK_EQ(sock.out[0].toIp, 0xC0A80163u);  // unicast to the prober
-    CHECK_EQ(sock.out[0].toPort, uint16_t(5353));
-    // The answer is the A record + SRV, TXT per service.
+    CHECK_EQ(sock.out.size(), size_t(1));  // our probe only: nothing answered
+    CHECK_EQ(sock.out[0].toIp, kGroup);
+
+    // We keep probing: the lower one's probe is ignored while we probe.
+    mdns.tick(250);
+    mdns.tick(500);
+    CHECK_EQ(sock.out.size(), size_t(3));
+
+    // Past the third probe the name is ours: the lower one's next probe is
+    // answered -- the A record + SRV, TXT per service, unicast to the prober.
+    hear(sock, NetIf::Station, 0xC0A80163u, 5353, p);
+    mdns.tick(600);
+    CHECK_EQ(sock.out.size(), size_t(4));
+    CHECK_EQ(sock.out[3].toIp, 0xC0A80163u);
+    CHECK_EQ(sock.out[3].toPort, uint16_t(5353));
     std::vector<Record> r;
-    CHECK(parseAnswers(sock.out[0].data.data(), sock.out[0].data.size(), r));
+    CHECK(parseAnswers(sock.out[3].data.data(), sock.out[3].data.size(), r));
     CHECK_EQ(r.size(), size_t(5));
     if (r.size() == 5) {
         CHECK_EQ(r[0].name, std::string("myhost.local"));
         CHECK_EQ(r[0].type, Type::A);
         CHECK_EQ(r[0].ip, kIp1);
     }
+}
+
+TEST(mdns_light_announced_defends_higher_probe) {
+    // RFC 6762 section 8.2 settles probes between hosts still probing; once
+    // a host has claimed the name (announced) it defends it against any
+    // probe for it, whatever the prober's address.  The mdns-duel-board's
+    // duel 3: an announced holder re-probed instead of defending a probe
+    // from a higher address, and both boards ended up renamed.
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "duel", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);  // 192.168.1.100: the lower address
+    announceRound(mdns, 0);
+    CHECK_EQ(sock.out.size(), size_t(5));  // announced as "duel"
+
+    // A probe from a higher address (192.168.1.101) for the same name: we
+    // hold it -- answer with our A record, unicast to the prober.
+    const Host theirs = hostOf("duel", kOther, "1.2.3", "", 80);
+    Message p;
+    CHECK(probe(theirs, p));
+    hear(sock, NetIf::Station, kOther, 5353, p);
+    mdns.tick(2000);
+    CHECK_EQ(sock.out.size(), size_t(6));
+    CHECK_EQ(sock.out.back().toIp, kOther);
+    std::vector<Record> r;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
+    CHECK_EQ(r.size(), size_t(5));
+    if (!r.empty()) {
+        CHECK_EQ(r[0].name, std::string("duel.local"));
+        CHECK_EQ(r[0].type, Type::A);
+        CHECK_EQ(r[0].ip, kIp1);  // our address: we keep the name
+    }
+
+    // Nothing re-probed and no rename: the round is done, the name stays.
+    mdns.tick(3000);
+    CHECK_EQ(sock.out.size(), size_t(6));
 }
 
 TEST(mdns_light_tiebreak_lower_renames) {
