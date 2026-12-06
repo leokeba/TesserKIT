@@ -82,6 +82,30 @@ jobs:
       - name: Check workflows with actionlint
         run: uv run --no-project --with 'shellcheck-py==0.11.0.1' --with 'actionlint-py==1.7.12.25' actionlint
 
+  # The DMX harnesses (test/fuzz/README.md): a clang build under ASan and
+  # UBSan and a 60 s run of each on the seeds the host tests' packet
+  # builders write, so a harness that stops building, or a shallow crash in
+  # what the network hands ArtNet, sACN or DmxService::mapped (DESIGN.md
+  # sections 5.9 and 5.22), shows up on the push that caused it. The release
+  # waits on it, as TesserAPI's and NowTP's do.
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the libFuzzer harnesses (clang, ASan + UBSan)
+        run: |
+          cmake -S . -B build-fuzz -DTESSERKIT_FUZZ=ON -DTESSERKIT_BUILD_TESTS=OFF \
+                -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS=-O1
+          cmake --build build-fuzz -j
+      - name: Run each harness for 60 s on the seeds
+        run: |
+          python3 test/fuzz/seeds.py build-fuzz/seeds
+          for bin in build-fuzz/test/fuzz/fuzz_*; do
+            h=${bin##*/fuzz_}
+            mkdir -p "build-fuzz/corpus/$h"
+            "$bin" -max_len=4096 -max_total_time=60 "build-fuzz/corpus/$h" "build-fuzz/seeds/$h"
+          done
+
   # The Arduino examples, built with Arduino-ESP32 against the sibling
   # commits deps.lock pins, as PlatformIO and Arduino users get them through
   # library.json. Not a gate for the release: a red job here says Arduino
@@ -137,7 +161,7 @@ jobs:
           enable-deltas-report: false
 
   firmware:
-    needs: [host-tests, host-tests-32bit, lint]
+    needs: [host-tests, host-tests-32bit, lint, fuzz-smoke]
     permissions:
       contents: write
     uses: ./.github/workflows/firmware.yml

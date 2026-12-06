@@ -23,4 +23,5 @@ python3 test/fuzz/seeds.py build-fuzz/seeds          # seeds from the host tests
 build-fuzz/test/fuzz/fuzz_artnet -max_total_time=1200 build-fuzz/seeds/artnet
 ```
 
+CI (`.github/workflows/release.yml`, job `fuzz-smoke`) builds these on every push to main and runs each harness for 60 s on the seeds: a harness that stops building, or a shallow crash, fails the push, and the release waits on it.
 A crash leaves `crash-<sha1>` in the current directory; `build-fuzz/test/fuzz/fuzz_artnet crash-<sha1>` replays it. Each crash found becomes a host test case beside the code it concerns, with its fix.
