@@ -658,6 +658,26 @@ TEST(timeline_play_now_waits_for_the_window_lead) {
     CHECK_EQ(r.value("/part/state"), "\"playing\"");
 }
 
+// A play at a time ahead: its first line, at the part's start, is queued
+// while the part waits, ahead of its time, so the clock applies it rather
+// than dropping it as late (its default lateness is 0). The start falls
+// between two periods, as it does on a device.
+TEST(timeline_the_first_line_is_queued_before_its_time) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on true\n100000 /lamp/on false\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    uint64_t at = r.clock.networkTimeUs() + 207000;
+    CHECK(r.set("/part/play", "{\"at\":" + std::to_string(at) + "}").done);
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"waiting\"");
+    CHECK(!r.lamp);
+    r.run(260);  // past the start: playing, and the first line applied
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK(r.lamp);
+    CHECK_EQ(r.num("/part/missed"), 0u);
+}
+
 // A play takes over a part that is playing: it reopens from the new position.
 TEST(timeline_play_takes_over_a_playing_part) {
     TimelineRig r;

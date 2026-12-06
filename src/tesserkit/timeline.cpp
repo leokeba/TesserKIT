@@ -270,7 +270,15 @@ void Timeline::tick(uint32_t nowMs) {
             lengthMs_ = 0;  // read through again from there
         }
     }
-    if (mode_ == Mode::Waiting && nowUs_ >= baseAtUs_) mode_ = Mode::Playing;
+    // Replies that came after their write was sent: a remote path's (§5.19).
+    if (client_) client_->process();
+    if (mode_ == Mode::Waiting) {
+        // The window fills before the start, so the first lines are queued
+        // ahead of their time, not at it.
+        advance();
+        if (mode_ != Mode::Waiting) return;  // a fault took over
+        if (nowUs_ >= baseAtUs_) mode_ = Mode::Playing;
+    }
     if (mode_ == Mode::Playing) {
         advance();
         if (mode_ != Mode::Playing) return;  // a fault took over
@@ -409,22 +417,41 @@ bool Timeline::queueHeld() {
     tesser::Query q;
     q.at = lineAtUs(held_.ms);
     q.persist = false;  // as the Sequencer's steps: the part drives the tree, it doesn't rewrite it
-    tesser::Status got = tesser::Status::Internal;
-    std::string why;
+    // The reply usually comes within set() and process() below: the clock
+    // decides at once. A remote path's (/peers/...) comes later, in a later
+    // period's process(), so the callback keeps nothing of this frame: it
+    // fills the members while this write is the one being decided, and
+    // otherwise only counts a late drop.
+    const uint32_t gen = ++sendGen_;
+    replied_ = false;
     if (!client_->set(held_.path, held_.json,
-                      [&got, &why](tesser::Status st, JsonVariantConst body) {
-                          got = st;
+                      [this, gen](tesser::Status st, JsonVariantConst body) {
+                          if (gen != sendGen_ || replied_) {
+                              if (st == tesser::Status::Timeout) missed_++;
+                              return;
+                          }
+                          replied_ = true;
+                          got_ = st;
+                          why_.clear();
                           if (st != tesser::Status::Ok && st != tesser::Status::Busy && st != tesser::Status::Timeout) {
-                              why = tesser::toString(st);
-                              if (const char* m = body["message"]) why = why + ": " + m;
+                              why_ = tesser::toString(st);
+                              if (const char* m = body["message"]) why_ = why_ + ": " + m;
                           }
                       },
                       q)) {
         failed("not sent");
         return false;
     }
-    client_->process();  // the reply is already there: the clock decided at once
-    switch (got) {
+    client_->process();
+    if (!replied_) {
+        // Decided later (a remote path): the line counts as queued, and a
+        // late drop is counted when its reply comes.
+        sendGen_++;  // its reply is no longer this write's decision
+        pending_[pendingCount_++] = q.at;
+        haveHeld_ = false;
+        return true;
+    }
+    switch (got_) {
         case tesser::Status::Ok:
             pending_[pendingCount_++] = q.at;
             haveHeld_ = false;
@@ -445,7 +472,7 @@ bool Timeline::queueHeld() {
         default:
             // The write was refused for its own sake: a path the tree hasn't,
             // a value it refuses.
-            failed(why.empty() ? tesser::toString(got) : why);
+            failed(why_.empty() ? tesser::toString(got_) : why_);
             return false;
     }
 }

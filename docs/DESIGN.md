@@ -1464,6 +1464,8 @@ A node's own part, played on network time (2026-11-13, ballet-photophonique's DE
   A node that hears it after T, or that comes back while playing (`startedAt` is kept across a restart, and it waits for its clock to synchronize), joins at the position network time gives: the lines it skipped are folded into their last value per path, applied at once (`missed` counts them), so its outputs are as the part has them by then *(later: milestone 3)*.
 - **Its writes** are timed writes (§5.26): each line is queued as an unsaved set (`persist` false, as the Sequencer's), through the part's own client as its admin, at its network time, and the clock applies it then.
   The read-ahead is a window — 24 writes at most within 300 ms of the part ahead of the clock — refilled each period from the device's task, so a long part holds the window, not the file, in heap.
+  It fills while the part waits for its `at` too, so the first lines are queued ahead of their time, not at it.
+  A write to a remote path (`/peers/...`) is decided later: it counts as queued, and a late drop is counted in `missed` when its reply comes.
   A task held past lines' times makes the clock drop them as late: `missed` counts them.
   A full queue (busy) holds the line for the next period rather than dropping it; a clock that is not synchronized sets `error` and stops the part.
   What the clock already holds is not the part's to drop: `stop` and `cue` leave those writes to their time, for the clock's queue has no drop-by-owner yet, and the part does not work around it.

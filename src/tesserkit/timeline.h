@@ -198,6 +198,12 @@ private:
     // The part's writes go through this, as the admin: they run with full
     // access, as the Sequencer's steps do (§5.13).
     std::unique_ptr<tesser::LocalClient> client_;
+    // The write queueHeld() is deciding: its generation, and its reply once
+    // it came. A reply for an older generation only counts a late drop.
+    uint32_t sendGen_ = 0;
+    bool replied_ = false;
+    tesser::Status got_ = tesser::Status::Internal;
+    std::string why_;
     uint64_t nowUs_ = 0;  // the clock's network time, as of the last period
 };
 
