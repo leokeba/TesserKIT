@@ -140,7 +140,7 @@ private:
 
     void syncGroup(size_t i, bool join) {
         joined_[i] = join;
-        GroupCall c{which: i, join: join};
+        GroupCall c{i, join};
         esp_netif_tcpip_exec(applyGroup, &c);
     }
 

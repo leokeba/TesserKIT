@@ -1383,7 +1383,7 @@ def main():
     p.add_argument('-D', '--define', action='append', metavar='NAME=VALUE',
                    help='one of the example\'s own options (its CMakeLists.txt): -D LED_GPIO=4, -D DMX_PROBE=2')
     p.add_argument('--config', action='append', metavar='CONFIG_NAME=VALUE',
-                   help='any sdkconfig option, e.g. --config CONFIG_TESSERKIT_MDNS=n (repeatable); '
+                   help='any sdkconfig option, e.g. --config CONFIG_TESSERKIT_MDNS_NONE=y (repeatable); '
                         'tk says if Kconfig changed it')
     p.add_argument('--flash', metavar='BOARD', help='then flash it on BOARD and wait for it')
     p.add_argument('-v', '--verbose', action='store_true', help='show idf.py\'s output (else only on failure)')

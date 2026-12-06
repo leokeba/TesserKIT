@@ -12,7 +12,7 @@ constexpr uint16_t kFlagQr = 0x8000;
 constexpr uint16_t kFlagAuthoritative = 0x0400;
 constexpr uint16_t kPointer = 0xC000;  // a name pointer's top two bits (RFC 1035 section 4.1.4)
 
-unsigned lowerAt(char c) { return tolower(static_cast<unsigned char>(c)); }
+unsigned lowerAt(char c) { return static_cast<unsigned>(tolower(static_cast<unsigned char>(c))); }
 
 std::string lower(std::string s) {
     for (char& c : s) c = static_cast<char>(lowerAt(c));
