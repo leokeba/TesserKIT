@@ -68,17 +68,29 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn('Usage:', out)
 
-    def test_device_valueless_image(self):
-        # --image last, with no value: the usage block and a non-zero exit,
-        # not an IndexError from args[args.index('--image') + 1]. No
-        # connection is opened: the guard fires before Device is built, so
-        # dead_url() (refused at once) is never dialled -- a script that got
-        # that far would print 'FAIL device online' instead of the usage.
-        rc, out = self.run_script('e2e_device.py', dead_url(), '--image')
+    def assert_valueless_usage(self, rc, out):
+        # A flag given without its value: the usage block, a non-zero exit,
+        # no traceback, and no connection opened (the guard fires before
+        # Device is built, so dead_url() is never dialled; a script that got
+        # that far would print 'FAIL device online' instead).
         self.assertNotEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
         self.assertIn('Usage:', out)
         self.assertNotIn('device online', out)
+
+    def test_device_valueless_image(self):
+        # --image last, with no value: the usage block and a non-zero exit,
+        # not an IndexError from args[args.index('--image') + 1].
+        rc, out = self.run_script('e2e_device.py', dead_url(), '--image')
+        self.assert_valueless_usage(rc, out)
+
+    def test_device_valueless_other_flags(self):
+        # The same guard for --crash-image, --only and --app: each one last
+        # prints the usage and exits non-zero without dialling the URL.
+        for flag in ('--crash-image', '--only', '--app'):
+            with self.subTest(flag=flag):
+                rc, out = self.run_script('e2e_device.py', dead_url(), flag)
+                self.assert_valueless_usage(rc, out)
 
 if __name__ == '__main__':
     unittest.main()
