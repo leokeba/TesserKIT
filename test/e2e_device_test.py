@@ -7,7 +7,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from e2e_fakes import GARBAGE, ONLINE, Server  # noqa: E402
+from e2e_fakes import GARBAGE, ONLINE, Server, dead_url  # noqa: E402
 
 
 class Scripts(unittest.TestCase):
@@ -67,6 +67,18 @@ class Scripts(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
         self.assertIn('Usage:', out)
+
+    def test_device_valueless_image(self):
+        # --image last, with no value: the usage block and a non-zero exit,
+        # not an IndexError from args[args.index('--image') + 1]. No
+        # connection is opened: the guard fires before Device is built, so
+        # dead_url() (refused at once) is never dialled -- a script that got
+        # that far would print 'FAIL device online' instead of the usage.
+        rc, out = self.run_script('e2e_device.py', dead_url(), '--image')
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('Usage:', out)
+        self.assertNotIn('device online', out)
 
 if __name__ == '__main__':
     unittest.main()

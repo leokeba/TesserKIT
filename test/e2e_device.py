@@ -389,6 +389,19 @@ def test_crash_rollback(d, image):
         check('coredump_clear', d.set('/sys/clearCoredump')[0] == 200 and d.value('/sys/coredumpPresent') is False)
 
 
+def value_of(args, flag):
+    """The value after `flag` in args, or None when the flag isn't there.
+    A flag that is the last argument has no value: the usage block and a
+    non-zero exit, as the empty-args case in main() does, instead of an
+    IndexError past the end of the list."""
+    if flag not in args:
+        return None
+    i = args.index(flag)
+    if i + 1 >= len(args):
+        sys.exit(__doc__)
+    return args[i + 1]
+
+
 def main():
     args = sys.argv[1:]
     if '--help' in args:
@@ -396,15 +409,14 @@ def main():
         return 0
     if not args:
         sys.exit(__doc__)
-    image = crash = None
-    if '--image' in args:
-        image = args[args.index('--image') + 1]
-    if '--crash-image' in args:
-        crash = args[args.index('--crash-image') + 1]
-    only = args[args.index('--only') + 1].split(',') if '--only' in args else None
+    image = value_of(args, '--image')
+    crash = value_of(args, '--crash-image')
+    only = value_of(args, '--only')
+    only = only.split(',') if only is not None else None
     global APP
-    if '--app' in args:
-        APP = args[args.index('--app') + 1]
+    app = value_of(args, '--app')
+    if app is not None:
+        APP = app
     d = Device(args[0])
     if not d.wait_online():
         check('device online', False, f'nothing online at {d.base}')
