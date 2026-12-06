@@ -120,6 +120,32 @@ class Scripts(unittest.TestCase):
         self.assertIn('FAIL serial: restartAfter put back', out)
         self.assertIn('FAIL serial: no core dump, refused', out)
 
+    def test_transfers_relay_reason_settles(self):
+        # The relay's reset-reason read right after the peer boots: the first
+        # read comes back busy (the gateway's route to the peer is still
+        # settling; 2026-12-05-2200 failed "restarted by software (None)" on
+        # exactly this), the next answers 'software'.  A single read took the
+        # None as the answer and failed the check; a bounded retry waits for
+        # the reason.  The slot route answers a new value after the first read
+        # so the wait for the other slot ends at once instead of running out
+        # its 120 s.
+        slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
+        reason = [(503, 'application/json', b'{"error": "busy"}'),
+                  (200, 'application/json', b'"software"')]
+        s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot,
+                      '/peers/x/sys/status/resetReason': reason})
+        with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
+            image = os.path.join(tmp, 'fw.bin')
+            with open(image, 'wb') as f:
+                f.write(b'\x00' * 16)
+            try:
+                rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x', '--image', image)
+            finally:
+                s.stop()
+        self.assertNotIn('Traceback', out)
+        self.assertIn('PASS relay: the peer restarted by software (software)', out)
+        self.assertNotIn('FAIL relay: the peer restarted by software', out)
+
     def test_transfers_relay_ws_garble(self):
         # The relay against a gateway that answers the WebSocket handshake and
         # then garbles: one frame that isn't JSON, then the connection drops.

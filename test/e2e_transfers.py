@@ -61,6 +61,19 @@ class Http:
         return False
 
 
+def wait_reason(dev, path, timeout=60):
+    """`dev.get(path)` until it answers, bounded: a single read right after a
+    restart can come back None while the route to the device is still settling
+    (2026-12-05-2200: the relay's reset-reason read got None although the peer
+    was up and answered 'software' seconds later)."""
+    reason = dev.get(path)
+    end = time.time() + timeout
+    while reason is None and time.time() < end:
+        time.sleep(1)
+        reason = dev.get(path)
+    return reason
+
+
 class Serial:
     def __init__(self, port, mode='keep'):
         self.s = e2e.open_serial(port, mode)
@@ -327,7 +340,7 @@ def test_relay(dev, host, port, peer, image):
     came_back = dev.wait(lambda: dev.get(base + '/sys/firmware/slot') not in (None, slot), 120,
                          'the peer on its new slot')
     check(f'relay: the peer boots the other slot ({dev.get(base + "/sys/firmware/slot")})', came_back)
-    reason = dev.get(base + '/sys/status/resetReason')
+    reason = wait_reason(dev, base + '/sys/status/resetReason')
     check(f'relay: the peer restarted by software ({reason})', reason == 'software', reason)
     heap = dev.get('/sys/status/minHeap')
     print(f'  gateway minHeap after: {heap}')
