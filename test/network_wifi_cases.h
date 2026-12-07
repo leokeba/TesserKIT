@@ -630,19 +630,19 @@ TEST(network_station_says_why) {
     CHECK_EQ(r.set("/sys/network/wifi/networks", "[{\"ssid\":\"Home\",\"password\":\"wrong-password\"}]").status,
              Status::Ok);
     r.settle();
-    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"\\\"Home\\\": wrong password?; retrying\"");
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"\\\"Home\\\": wrong password? (reason 15); retrying\"");
     r.run(10000);  // more rounds, the same failure: told once
     std::vector<std::string> got = ev.take();
     CHECK_EQ(got.size(), size_t(1));
-    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": wrong password?\"");
+    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": wrong password? (reason 15)\"");
 
     // Another failure is news.
     r.fake.wifi.air.clear();
     r.run(35000);
-    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"\\\"Home\\\": not found; retrying\"");
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"\\\"Home\\\": not found (reason 201); retrying\"");
     got = ev.take();
     CHECK_EQ(got.size(), size_t(1));
-    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": not found\"");
+    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": not found (reason 201)\"");
 
     // Fixed: joined, and a later failure is told again.
     r.air("Home", "right-password");
@@ -741,6 +741,43 @@ TEST(network_station_failure_by_the_platforms_code) {
     r.fake.wifi.disconnected(tesserkit::StaReason::Other, 3);
     r.step();
     CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"\\\"Home\\\": failed (reason 3); retrying\"");
+}
+
+// The platform's code rides along with the reason in words: a handshake
+// that fails for the access point's stale session of the station's MAC,
+// for memory, or for a wrong key all read "wrong password?", and the card
+// that asked for the raw code (hil-wifi-auth-on-boot, HIL 2026-12-02)
+// could not find it in the serial line nor in the failed event.
+TEST(network_station_failure_keeps_the_platforms_code) {
+    NetRig r;
+    r.air("Home", "password1");
+    r.net.defaultNetwork("Home", "password1");
+    r.fake.wifi.connectSilent = true;
+    CHECK(r.dev.begin());
+    r.step();  // joining
+    rig::Events ev(r, "/sys/network/wifi/failed");
+    r.fake.wifi.disconnected(tesserkit::StaReason::WrongPassword, 15);  // 4-way handshake timeout
+    r.step();
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"),
+             "\"\\\"Home\\\": wrong password? (reason 15); retrying\"");
+    std::vector<std::string> got = ev.take();
+    CHECK_EQ(got.size(), size_t(1));
+    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": wrong password? (reason 15)\"");
+
+    // A new reason is news again, with its own code.
+    r.run(1200);  // the next attempt, after its 1 s backoff: joining again
+    r.fake.wifi.disconnected(tesserkit::StaReason::NotFound, 201);
+    r.step();
+    got = ev.take();
+    CHECK_EQ(got.size(), size_t(1));
+    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": not found (reason 201)\"");
+
+    r.run(2200);  // after the 2 s backoff
+    r.fake.wifi.disconnected(tesserkit::StaReason::Refused, 205);
+    r.step();
+    got = ev.take();
+    CHECK_EQ(got.size(), size_t(1));
+    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": refused the connection (reason 205)\"");
 }
 
 // Events are handled after the device's round read the clock, and a busy

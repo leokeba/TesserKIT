@@ -119,16 +119,26 @@ bool linkLocal(uint32_t ip) { return ip >> 16 == 0xA9FE; }  // 169.254/16
 
 // Why a join failed: the platform's reason, and its own code for the rest.
 std::string joinFailure(StaReason reason, const std::string& code) {
+    std::string why;
     switch (reason) {
         case StaReason::NotFound:
-            return "not found";
+            why = "not found";
+            break;
         case StaReason::WrongPassword:
-            return "wrong password?";
+            why = "wrong password?";
+            break;
         case StaReason::Refused:
-            return "refused the connection";
+            why = "refused the connection";
+            break;
         default:
             return code.empty() ? std::string("failed") : "failed (" + code + ")";
     }
+    // The platform's code rides along with the reason in words: one reason
+    // covers several of ESP-IDF's (a handshake that fails for the access
+    // point's stale session of the station's MAC, for memory, or for a
+    // wrong key all read "wrong password?"), and the code tells them apart
+    // (hil-wifi-auth-on-boot, HIL 2026-12-02).
+    return code.empty() ? why : why + " (" + code + ")";
 }
 
 // A DHCP server that didn't answer a renewal is asked again after this.

@@ -259,7 +259,7 @@ private:
     std::vector<tesser::Pending> scanWaiters_;
     uint32_t connectedAtMs_ = 0;
     uint32_t lostAtMs_ = 0;
-    std::string failure_;      // why the last attempt failed: "\"Home\": not found"
+    std::string failure_;      // why the last attempt failed: "\"Home\": not found (reason 201)"
     std::string failureShown_; // the last one toasted
     std::string staState_;     // wifi/status/state
 

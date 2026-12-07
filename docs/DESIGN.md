@@ -336,10 +336,12 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
   Checked on DEVKIT-V3 and DEVKIT-R1: the scan lists the Freebox and its repeater under one name, a pin moved R1 to the repeater within 12 s and back, and both devkits are pinned to the Freebox since.
   The loss itself didn't come back that time, with the devkits on different access points: it doesn't happen every time.
 - `static.enabled` replaces DHCP for that network (below, "Static addresses").
-- **Says why:** `status/state` tells what the station does or why it doesn't: "off", "no network saved", "waiting for Ethernet", "not needed: Ethernet has a DHCP address", "looking for networks", "joining "Home"", "getting an address from "Home"", "connected on channel 6" ("connected on channel 1, not 6" when a channel lock that only prefers 6 joined elsewhere), or the last failure, `"Home": not found; retrying` (from ESP-IDF's reasons: not found, wrong password?, refused the connection, no answer).
+- **Says why:** `status/state` tells what the station does or why it doesn't: "off", "no network saved", "waiting for Ethernet", "not needed: Ethernet has a DHCP address", "looking for networks", "joining "Home"", "getting an address from "Home"", "connected on channel 6" ("connected on channel 1, not 6" when a channel lock that only prefers 6 joined elsewhere), or the last failure, `"Home": not found (reason 201); retrying` (from ESP-IDF's reasons: not found, wrong password?, refused the connection, no answer).
   A round of attempts that fails for a reason not told yet emits `failed`; joining, or a write to `networks`, makes the next failure news again.
   Passwords can't be read back, so this is how a wrong one shows.
-  The platform translates its disconnection codes into a `StaReason` (left, not found, wrong password, refused, other), so Network knows none of ESP-IDF's; another reason shows with the platform's code (`failed (reason 3)`).
+  The platform translates its disconnection codes into a `StaReason` (left, not found, wrong password, refused, other), so Network knows none of ESP-IDF's.
+  The platform's own code rides along with the translated reason (`wrong password? (reason 15)`), because one reason covers several codes — a handshake that fails for a wrong key, for memory, or for the access point's stale session of the station's MAC all read "wrong password?" — and the code tells them apart (hil-wifi-auth-on-boot).
+  A reason without words of its own shows with the code alone (`failed (reason 3)`).
 - `scan` is deferred (TesserAPI §4.2): the reply comes when the scan completes, within TesserAPI's `deferTimeoutMs`.
   The radio can't scan while it associates, so a scan requested then waits for the association or its failure (at most 10 s), and one requested during the join's own scan shares it.
 - `net.txPower(dBm)` caps the transmit power, for boards whose supply browns out at the default 20 dBm.
