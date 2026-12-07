@@ -307,6 +307,20 @@ def release_asset(tag, image, target, factory, ext='.bin'):
 
 
 def wait_online(b, seconds=90):
+    """After a flash, the board is up when its console answers, a few seconds
+    after its boot: the bench's Wi-Fi drops replies and a board with no
+    network never answers over HTTP. A board with a port waits there, and its
+    URL is only checked after, without waiting on it; a URL-only board keeps
+    the HTTP wait."""
+    if b.port:
+        wait_console(b, seconds)
+        if b.url:
+            try:
+                http(b, 'GET', '/sys/status', timeout=3, quiet=True)
+                say(f'  on the network at {b.url}: yes')
+            except SystemExit:
+                say(f'  on the network at {b.url}: not yet')
+        return
     if not b.url:
         return
     say(f'waiting for {b.url} (at most {seconds} s)')
@@ -320,6 +334,25 @@ def wait_online(b, seconds=90):
         except SystemExit:
             time.sleep(3)
     say('  not online yet: `tk monitor` shows what it does')
+
+
+def wait_console(b, seconds):
+    """The console answers a few seconds after the boot, whatever the network
+    does: wait for the board's version and heap there (ask() resends each
+    second until the board's transport is up)."""
+    say(f'waiting for {b.name} on its console (at most {seconds} s)')
+    s = open_serial(b)
+    try:
+        ver = ask(s, 'get', '/sys/firmware/version', timeout=seconds)
+        if ver is None:
+            say('  not online yet: `tk monitor` shows what it does')
+            return
+        st = ask(s, 'get', '/sys/status', timeout=8.0)
+        body = st.get('body') if isinstance(st, dict) else None
+        heap = body.get('heap', '?') if isinstance(body, dict) else '?'
+        say(f"  online: firmware {ver.get('body')}, heap {heap}")
+    finally:
+        s.close()
 
 
 def cmd_flash(a):
@@ -1319,7 +1352,8 @@ def main():
                    help='with a build directory: erase the whole flash first (the settings too); '
                         'a board still running TesserKIT can instead: tk set BOARD /sys/factoryReset true --serial')
     p.add_argument('--baud', type=int, help='else the board\'s "baud", or 460800 (CH340 boards want 115200)')
-    p.add_argument('--wait', action='store_true', help='then wait for the board to answer on its URL')
+    p.add_argument('--wait', action='store_true',
+                   help='then wait for the board to answer: its console if it has a port, else its URL')
 
     p = board_cmd('monitor', cmd_monitor, 'print the serial console')
     p.add_argument('--seconds', type=float, help='stop after this long (default: Ctrl-C)')
