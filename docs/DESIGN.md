@@ -829,7 +829,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
 - **Platform:** `Ble` (§3.3).
   On ESP-IDF the transport handles requests in its own task; Arduino's in `poll()`, which the platform layer runs in a task of its own (`tk_ble`), outside TesserKIT's task, since a request takes the API lock.
 - **Memory:** NimBLE releases classic Bluetooth's controller memory on ESP32.
-  The examples configure it as what `BleTransport` uses, a peripheral with one client: no central or observer role, no GATT client, no bonding, one connection.
+  The examples configure it as what `BleTransport` uses, a peripheral with one client: no broadcaster, central or observer role, no GATT client, no bonding, one connection, and its buffer pools and tables sized for that one connection (NimBLE allocates them on the heap when it starts): in `examples/idf/full`, 41 KB rather than 28 KB free at rest on a devkit-2 ESP32 with every service and Bluetooth on (2026-12-07), the lowest free heap during joining 25 KB rather than 9.
 - **Factory default:** `bluetooth.enable(false)` keeps it off until enabled.
 - **Boards:** about 200 KB of flash on ESP-IDF.
   `examples/idf/full` leaves it out on the ESP32-C3, whose larger code wouldn't fit the files table's slot with it (§11), and in its `classic` profile for the classic ESP32, where it takes about 48 KB of heap (§11, Profiles); `examples/idf/bluetooth` has it on the C3.
