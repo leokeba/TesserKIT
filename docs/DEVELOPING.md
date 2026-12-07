@@ -151,6 +151,12 @@ tk test TesserAPI udp   # another repository, only the cases matching "udp"
 
 The tests on boards are scripts in `test/` (README, Testing).
 `test/hil.py` builds, flashes and runs every suite on the boards of a boards file.
+Before the suites hil sweeps every board's stored core dump.
+Flashing the full set doesn't erase the coredump partition, so a dump outlives the image that wrote it (2026-12-06-2200: gledopto-c's transfers suite met ram-census's heap-trace dump).
+A stored dump is saved into the work dir (the report dir) and its ELF hash printed.
+When an ELF of the run's builds matches it, `tk coredump` decodes it into the report.
+The board is then cleared over `clearCoredump` and the summary notes it, without failing the run.
+A dump stored after the suites start is the run's own, and fails as before.
 Each e2e script takes the device's URL and answers `--help`.
 
 - A device restarts during several suites: the scripts treat an unanswered request as `None` and wait, with a bounded timeout.

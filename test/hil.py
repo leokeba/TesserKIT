@@ -56,8 +56,17 @@ naming no board) exits 2 with one line per problem, before any build.
 When the boards file names a "bssid" too, hil needs pyserial in its own
 process (it pins a board's network over its serial port) and exits with one
 line before any build when it is missing.
+Before the suites, every board's stored core dump is swept: flashing the full
+set doesn't erase the coredump partition, so a dump outlives the image that
+wrote it (2026-12-06-2200: gledopto-c's transfers suite met ram-census's
+heap-trace dump). A stored dump is saved into the work dir, its ELF hash
+printed, decoded into the report when an ELF of the run's builds matches it,
+and cleared, with "board X had a stored core dump from an earlier image" noted
+in the summary; a dump stored after the suites start is the run's own and
+fails as before.
 Exit status: 0 when every suite passed and no board fell below the floor.
 """
+import glob
 import importlib.util
 import json
 import os
@@ -68,10 +77,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from e2e_http import broker_reachable
+from e2e_http import BadReply, Unreachable, broker_reachable, fetch, parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'scripts'))
+import tk  # noqa: E402  tk's core-dump code: the dump's ELF hash and the ELF match
+
 FAILURES = []
+NOTES = []  # what the summary says without the run failing on it (the core-dump sweep)
 NODE = None  # the boards file's "bssid", checked after each suite too
 JOIN_POLL_S = 3  # how often a moved board is asked where it is
 ROLES = ('gateway', 'peer', 'ethernet', 'power')  # main()'s by_role picks these
@@ -396,6 +409,65 @@ def check_heap(boards, floors, after):
             FAILURES.append(f'{after}: {b["name"]} restarted by {s["resetReason"]}')
 
 
+def sweep_coredumps(boards, work):
+    """Every board's stored core dump, before the suites: flashing the full set
+    doesn't erase the coredump partition, so a dump outlives the image that
+    wrote it (2026-12-06-2200: gledopto-c's transfers suite failed "serial: no
+    core dump, refused" on ram-census's heap-trace dump, ELF sha 6e051628b).
+    A stored dump is saved into the work dir (the report dir), its ELF hash
+    printed and, when an ELF of the run's builds matches it, decoded into the
+    report with tk coredump; the board is then cleared and the fact noted in
+    the summary (NOTES), without failing the run. A dump stored after the
+    suites start is the run's own, and fails as before."""
+    for b in boards:
+        name = b['name']
+        try:
+            status, _headers, payload = fetch(b['url'] + '/api/sys/coredumpPresent', timeout=5)
+            present = parse(payload) if status == 200 else None
+        except (Unreachable, BadReply):
+            continue  # a board not answering is wait_up's failure, not this sweep's
+        if present is not True:
+            continue
+        log(f'  {name}: a core dump is stored, from an earlier image')
+        stamp = time.strftime('%Y%m%d-%H%M')
+        dump = os.path.join(work, f'{name}-coredump-{stamp}.bin')
+        sha = None
+        try:
+            status, _headers, payload = fetch(b['url'] + '/api/sys/coredump', timeout=60)
+            if status == 200:
+                with open(dump, 'wb') as f:
+                    f.write(payload)
+                log(f'  {name}: saved to {dump} ({len(payload)} bytes)')
+                sha = tk.core_dump_elf_sha(dump)
+            else:
+                log(f'  {name}: the stored dump answered {status}: not saved')
+        except (Unreachable, BadReply) as e:
+            log(f'  {name}: the stored dump could not be fetched ({e})')
+        if sha:
+            log(f'  {name}: crashed build: sha256 {sha}' + ('' if len(sha) == 64 else '…'))
+            dirs = [d for d in sorted(glob.glob(os.path.join(work, 'build-*'))) if os.path.isdir(d)]
+            found = tk.find_build_elf(sha, dirs)
+            if found:
+                elf, _full = found
+                backtrace = os.path.join(work, f'{name}-coredump-{stamp}.backtrace.txt')
+                log(f'  {name}: decoding against {elf} (the build that crashed)')
+                rc = run([sys.executable, os.path.join(ROOT, 'scripts', 'tk.py'), 'coredump',
+                          '--file', dump, '--elf', elf], out=backtrace, timeout=600)
+                log(f'  {name}: backtrace in {backtrace} (exit {rc})')
+            else:
+                log(f'  {name}: no ELF of this run matches {sha}: not decoding')
+        else:
+            log(f'  {name}: the dump holds no ELF hash (a legacy raw dump, or not a core dump)')
+        try:
+            status, _headers, _payload = fetch(b['url'] + '/api/sys/clearCoredump', method='POST', timeout=10)
+            if status != 200:
+                log(f'  {name}: clearCoredump answered {status}')
+        except (Unreachable, BadReply) as e:
+            log(f'  {name}: clearCoredump failed ({e})')
+        NOTES.append(f'board {name} had a stored core dump from an earlier image'
+                     + (f' (sha {sha})' if sha else ' (no ELF hash in it)'))
+
+
 def suite(name, cmd, boards, floors, work):
     logf = os.path.join(work, f'suite-{name}.log')
     rc = run(['uv', 'run', '-q', '--with', 'requests', '--with', 'websocket-client', '--with', 'pyserial',
@@ -517,6 +589,7 @@ def main():
         if join_node(boards, NODE):
             time.sleep(15)  # the moved boards' routes and peers settle
     check_heap(boards, floors, 'boot')
+    sweep_coredumps(boards, work)
 
     def want(n):
         return only is None or n in only
@@ -605,6 +678,8 @@ def main():
             log('SKIP dmx: no board with "dmx" in the boards file (a build with -DDMX_PROBE=<n>)')
 
     log('== result')
+    for n in NOTES:
+        log('  note: ' + n)
     for f in FAILURES:
         log('  FAIL ' + f)
     log('  passed' if not FAILURES else f'  {len(FAILURES)} failures')

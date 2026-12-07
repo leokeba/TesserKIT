@@ -22,6 +22,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import hil  # noqa: E402
+from tk_test import make_dump  # noqa: E402  the fake dump builder (IDF 6.1's layout), shared with tk_test
 
 
 class TcpServer:
@@ -839,6 +840,134 @@ class PyserialPreflight(unittest.TestCase):
         rc, out = self.run_hil(self.cfg())
         self.assertEqual(rc, 0, out)  # the run proceeds to the suites
         self.assertIn('suite:device', self.calls)
+
+
+class CoredumpFake(http.server.ThreadingHTTPServer):
+    """A board with a stored core dump, in the shapes test/e2e_device.py's
+    crash_coredump checks: GET /api/sys/coredumpPresent a JSON true, the dump
+    bytes under GET /api/sys/coredump, POST /api/sys/clearCoredump 200 and the
+    dump gone."""
+
+    daemon_threads = True
+
+    def __init__(self, dump):
+        super().__init__(('127.0.0.1', 0), self.Handler)
+        self.dump, self.present, self.cleared = dump, True, False
+        threading.Thread(target=self.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            dev = self.server
+            if self.path == '/api/sys/coredumpPresent':
+                self.reply(200, json.dumps(dev.present).encode(), 'application/json')
+            elif self.path == '/api/sys/coredump' and dev.present:
+                self.reply(200, dev.dump, 'application/octet-stream')
+            else:
+                self.reply(404, b'{"error":"not_found"}', 'application/json')
+
+        def do_POST(self):
+            dev = self.server
+            self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            if self.path == '/api/sys/clearCoredump':
+                dev.cleared, dev.present = True, False
+                self.reply(200, b'{"ok":true}', 'application/json')
+            else:
+                self.reply(404, b'{"error":"not_found"}', 'application/json')
+
+        def reply(self, status, body, ctype):
+            self.send_response(status)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+
+class CoredumpSweep(unittest.TestCase):
+    """hil.main()'s stored-core-dump sweep, with every board step stubbed out
+    (as in PyserialPreflight). 2026-12-06-2200: the transfers suite failed
+    "serial: no core dump, refused" on gledopto-c, whose stored dump came from
+    ram-census's heap-trace probe build of the afternoon (ELF sha 6e051628b),
+    not from the image under test: flashing the full set doesn't erase the
+    coredump partition, so a dump outlives the image that wrote it. After
+    flashing and before the suites hil must read each board's
+    /sys/coredumpPresent and, when a dump is stored, save it into the work dir
+    (the report dir), print its ELF hash, decode it into the report when an ELF
+    of the run's builds matches the dump's hash, call clearCoredump, and note
+    "board X had a stored core dump from an earlier image (sha …)" in the
+    summary without failing the run."""
+
+    def setUp(self):
+        hil.FAILURES.clear()
+        hil.NOTES.clear()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.calls = []
+        self._saved = {}
+        for name in ('suite', 'wait_up', 'check_heap', 'fetch_siblings'):
+            self._saved[name] = getattr(hil, name)
+        hil.suite = lambda name, cmd, boards, floors, work: self.calls.append('suite:' + name)
+        hil.wait_up = lambda boards, settle: self.calls.append('wait_up')
+        hil.check_heap = lambda boards, floors, after: self.calls.append('heap:' + after)
+        hil.fetch_siblings = lambda work: (self.calls.append('siblings'), {})[1]
+
+    def tearDown(self):
+        for name, fn in self._saved.items():
+            setattr(hil, name, fn)
+        hil.FAILURES.clear()
+        hil.NOTES.clear()
+        self.tmp.cleanup()
+
+    def run_hil(self, cfg):
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                rc = hil.main()
+        finally:
+            sys.argv = argv
+        return rc, out.getvalue()
+
+    def cfg(self, url):
+        return {
+            'work': self.tmp.name,
+            'boards': [{'name': 'B', 'role': 'gateway', 'mac': 'aa:bb:cc:dd:ee:ff',
+                        'port': '/dev/null', 'url': url,
+                        'hostname': 'tesserkit-eeff', 'build': 'full'}],
+        }
+
+    def test_stored_dump_saved_cleared_before_the_suites(self):
+        # Scenario: a fake board that stores a core dump — an earlier image's,
+        # the flash not erasing the coredump partition (2026-12-06-2200:
+        # gledopto-c's transfers suite met ram-census's heap-trace dump, ELF
+        # sha 6e051628b). hil.main() must, before the suites: save the dump
+        # under work (the report dir), print its ELF hash, clear it on the
+        # board, note "board B had a stored core dump from an earlier image
+        # (sha …)" in the summary, and return 0 with every suite still run.
+        dump = make_dump('6e051628b')  # the sha gledopto-c's stored dump held
+        fake = CoredumpFake(dump)
+
+        def stop():
+            fake.shutdown()
+            fake.server_close()
+
+        self.addCleanup(stop)
+        rc, out = self.run_hil(self.cfg(f'http://127.0.0.1:{fake.server_address[1]}'))
+        self.assertEqual(rc, 0, out)  # an earlier image's dump is not this run's failure
+        self.assertIn('suite:device', self.calls)  # the suites still run
+        saved = sorted(f for f in os.listdir(self.tmp.name) if f.startswith('B-coredump-'))
+        self.assertEqual(len(saved), 1, out)  # the dump is saved into the work dir
+        with open(os.path.join(self.tmp.name, saved[0]), 'rb') as f:
+            self.assertEqual(f.read(), dump)
+        self.assertIn('6e051628b', out)  # the dump's ELF hash is printed
+        self.assertTrue(fake.cleared)  # clearCoredump was called …
+        self.assertFalse(fake.present)  # … and the dump is gone from the board
+        self.assertIn('board B had a stored core dump from an earlier image (sha 6e051628b)', out)
 
 
 if __name__ == '__main__':
