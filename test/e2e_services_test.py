@@ -60,6 +60,36 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn('DONE pass=8 fail=0', out)
 
+    def test_services_artnet_port_busy(self):
+        # Another program holds UDP 6454 (TouchDesigner, QLC+, any Art-Net
+        # tool): test_artnet's bind for the replies raises OSError 48/98 and
+        # the script dies there — "FAIL e2e_services.py: stopped by OSError"
+        # followed by a Traceback — failing the artnet host cases whatever the
+        # change under test. The run must end with a FAIL line naming the port
+        # and the reason, no traceback, and go on with its other checks.
+        # Copied from test_services_artnet_url_with_port and inverted: the
+        # port socket stays bound through the whole run instead of probing
+        # and letting go.
+        holder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            holder.bind(('', 6454))  # the way an Art-Net tool holds the port
+        except OSError:
+            pass  # something else holds it already: the scenario holds either way
+        s = ArtNetServer()
+        try:
+            rc, out = self.run_script('e2e_services.py', s.url, '--only', 'artnet')
+        finally:
+            holder.close()
+            s.stop()
+        # The bind failure is reported, not raised: a FAIL line naming the
+        # port (the OSError carries the reason), no traceback, and the script
+        # goes on to its summary instead of dying at the bind.
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertTrue(any(l.startswith('FAIL ') and '6454' in l
+                            for l in out.splitlines()), out)
+        self.assertIn('DONE pass=0 fail=1', out)
+
     # e2e_services.py against a dead device, one that answers HTML on every route,
     # and one that closes every connection: each run must end with FAIL lines,
     # never a traceback (a missing value fails its check and the script goes

@@ -56,7 +56,18 @@ def art_poll():
 def test_artnet(dev):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind(('', 6454))  # replies come to the Art-Net port
+    try:
+        sock.bind(('', 6454))  # replies come to the Art-Net port
+    except OSError as e:
+        # Another program holds the port (TouchDesigner, QLC+, any Art-Net
+        # tool). SO_REUSEADDR is already set, but it only lets this bind
+        # coexist with a holder that set it too (measured 2026-12-07: against
+        # a plain holder the bind fails), so report the port and the reason
+        # and let the run go on with its other checks instead of dying with
+        # a traceback.
+        check('artnet_port_busy', False, f'UDP 6454 is in use: {e}')
+        sock.close()
+        return
     sock.settimeout(2)
     target = (dev.host, 6454)
     raw = dev.value('/sys/artnet/status/packets')
