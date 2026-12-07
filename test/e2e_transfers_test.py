@@ -195,6 +195,52 @@ class Scripts(unittest.TestCase):
         self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
         self.assertIn('FAIL relay: firmware uploaded', out)
 
+    def test_transfers_relay_ws_drop(self):
+        # The relay against a gateway that answers the WebSocket handshake and
+        # then stays open but never answers -- a silent drop, which partial
+        # (it answers) and garble (it drops the connection, so later envelopes
+        # fail at once) do not cover: here every envelope must wait its
+        # timeout and end in no_reply through to the summary.  At the default
+        # 15 s per envelope the run took 60 s (measured for this card,
+        # repro_ws_drop.py in the task directory), too slow for the suite;
+        # --envelope-timeout 0.2 keeps it seconds -- the drop answers nothing
+        # at any timeout, so a small one is deterministic and keeps the suite
+        # fast -- and the bound below is what makes the mode testable
+        # in-suite.  The slot route answers a new
+        # value after the first read, and the reset reason moves from
+        # 'power-on' to 'software' -- the reboot's proof the boot wait now
+        # requires next to the slot change -- so the wait for the other slot
+        # ends at its first poll instead of running out its 120 s; the
+        # resetReason route answers on the healthy HTTP side (the ws line is
+        # what is silent here) so the reason's bounded retry does not wait out
+        # its 60 s on the default null.
+        slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
+        reason = [(200, 'application/json', b'"power-on"'), (200, 'application/json', b'"software"')]
+        s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot,
+                      '/peers/x/sys/status/resetReason': reason}, ws='drop')
+        with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
+            image = os.path.join(tmp, 'fw.bin')
+            with open(image, 'wb') as f:
+                f.write(b'\x00' * 16)
+            try:
+                t0 = time.time()
+                rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x',
+                                          '--image', image, '--envelope-timeout', '0.2')
+                took = time.time() - t0
+            finally:
+                s.stop()
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)  # it went on to the end
+        self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
+        self.assertIn('FAIL relay: firmware uploaded', out)
+        # The drop's proof: the line stayed open and never answered, so the
+        # timeout ended each envelope -- no_reply, not partial's (None, None).
+        self.assertIn("('no_reply', None)", out)
+        # The knob's point: seconds, not the 60 s the default 15 s per
+        # envelope costs (measured 1.3 s for this case at 0.2).
+        self.assertLess(took, 20, out)
+
 
 class SlotWait(unittest.TestCase):
     """wait_boot behind 'the device boots the other slot': a reboot has to
