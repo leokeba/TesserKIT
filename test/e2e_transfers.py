@@ -6,7 +6,8 @@ to a node nearby over ESP-NOW (TesserAPI §14).
 Usage:
   uv run --with pyserial python test/e2e_transfers.py --http http://<ip> \
       [--serial PORT] [--peer NAME] [--image <build>/tesserkit_full.bin] \
-      [--peer-image <build>/tesserkit_full.bin] [--no-serial-firmware]
+      [--peer-image <build>/tesserkit_full.bin] [--no-serial-firmware] \
+      [--envelope-timeout SECONDS]
 
 The device (and the peer) run examples/idf/full: Files, Backup, Firmware,
 NowTp with the peer mounted under /peers. Opening the serial port may reset
@@ -97,10 +98,11 @@ def wait_boot(dev, base, slot, timeout, what):
 
 
 class Serial:
-    def __init__(self, port, mode='keep'):
+    def __init__(self, port, mode='keep', timeout=15):
         self.s = e2e.open_serial(port, mode)
         self.buf = b''
         self.next_id = 1
+        self.timeout = timeout
 
     def drain(self):
         time.sleep(0.2)
@@ -108,7 +110,8 @@ class Serial:
         self.buf = b''
         self.s.write(b'\n')
 
-    def envelope(self, fields, timeout=15):
+    def envelope(self, fields, timeout=None):
+        timeout = self.timeout if timeout is None else timeout
         rid = self.next_id
         self.next_id += 1
         self.s.write(json.dumps({'id': rid, **fields}).encode() + b'\n')
@@ -133,8 +136,9 @@ class Serial:
 class WebSocket:
     """Just enough RFC 6455 for text frames, as TesserAPI's e2e_ws.py."""
 
-    def __init__(self, host, port=80):
+    def __init__(self, host, port=80, timeout=15):
         self.sock = socket.create_connection((host, port), timeout=5)
+        self.timeout = timeout
         key = base64.b64encode(os.urandom(16)).decode()
         self.sock.sendall((f'GET /ws HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
                            f'Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n').encode())
@@ -188,7 +192,8 @@ class WebSocket:
             if b0 & 0x80:
                 return data.decode()
 
-    def envelope(self, fields, timeout=15):
+    def envelope(self, fields, timeout=None):
+        timeout = self.timeout if timeout is None else timeout
         rid = self.next_id
         self.next_id += 1
         try:
@@ -334,10 +339,10 @@ def test_serial(line, dev, image):
     check(f'serial: restarted by software, not a panic ({reason})', reason == 'software', reason)
 
 
-def test_relay(dev, host, port, peer, image):
+def test_relay(dev, host, port, peer, image, timeout=15):
     base = '/peers/' + peer
     try:
-        ws = WebSocket(host, port)
+        ws = WebSocket(host, port, timeout)
     except OSError as e:
         # A dead or non-websocket endpoint: fail the check and stop here, the
         # relay's checks all need this connection.
@@ -379,6 +384,10 @@ def main():
     # gateway's image on a devkit peer).
     ap.add_argument('--peer-image')
     ap.add_argument('--no-serial-firmware', action='store_true')
+    ap.add_argument('--envelope-timeout', type=float, default=15,
+                    help='seconds to wait for an envelope reply; host tests lower it, '
+                         'since a line that stays open but never answers would cost this '
+                         'much per envelope')
     args = ap.parse_args()
     dev = Http(args.http)
     # The device's WebSocket listens on the same address and port as its HTTP.
@@ -386,7 +395,7 @@ def main():
     host, port = url.host, url.port
 
     if args.serial:
-        line = Serial(args.serial, args.serial_open)
+        line = Serial(args.serial, args.serial_open, args.envelope_timeout)
         # Opening the port may have reset the board (with --serial-open release, most do).
         time.sleep(2)
         if not check('device online', dev.wait(lambda: dev.get('/sys/status/state') == 'online', 60, 'the device')):
@@ -397,7 +406,7 @@ def main():
         if not check('peer online', dev.wait(lambda: dev.get(f'/peers/{args.peer}/sys/status/state') is not None, 90,
                                              'the peer under /peers')):
             return 1
-        test_relay(dev, host, port, args.peer, args.peer_image or args.image)
+        test_relay(dev, host, port, args.peer, args.peer_image or args.image, args.envelope_timeout)
     print(f'E2E pass={e2e.PASS} fail={e2e.FAIL}')
     return 1 if e2e.FAIL else 0
 
