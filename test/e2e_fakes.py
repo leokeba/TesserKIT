@@ -89,7 +89,9 @@ class WsHandler(Handler):
     gateway line. In 'partial' mode it half-answers every envelope (its id
     only, no status or body), so the script's checks fail at once against a
     device past the handshake; in 'garble' mode it sends one frame that is
-    not JSON and then drops the connection."""
+    not JSON and then drops the connection; in 'drop' mode the line stays
+    open and never answers, so every envelope waits its full timeout
+    (test/e2e_transfers.py's --envelope-timeout keeps a host run short)."""
 
     def answer(self):
         if (self.headers.get('Upgrade') or '').lower() == 'websocket':
@@ -110,9 +112,19 @@ class WsHandler(Handler):
         self.send_header('Connection', 'Upgrade')
         self.send_header('Sec-WebSocket-Accept', accept)
         self.end_headers()
-        if getattr(self.server, 'ws', 'partial') == 'garble':
+        ws_mode = getattr(self.server, 'ws', 'partial')
+        if ws_mode == 'garble':
             self.send_frame(b'<html>Internal error</html>')
             return
+        if ws_mode == 'drop':
+            # The line stays open and never answers: read and discard every
+            # frame, so the client's sends go nowhere and each of its
+            # envelopes waits out its full timeout.
+            while True:
+                try:
+                    self.recv_frame()
+                except (OSError, ConnectionError):
+                    return
         while True:
             try:
                 opcode, data = self.recv_frame()
@@ -166,8 +178,8 @@ class WsServer(http.server.ThreadingHTTPServer):
     """A fake gateway for host runs of test/e2e_transfers.py's relay checks:
     answers HTTP from `routes` like Server, and upgrades /ws (the device's
     WebSocket listens on its HTTP address) to a line that then half-answers
-    every envelope (`ws='partial'`) or garbles it and drops the connection
-    (`ws='garble'`)."""
+    every envelope (`ws='partial'`), garbles it and drops the connection
+    (`ws='garble'`), or stays open and never answers (`ws='drop'`)."""
 
     daemon_threads = True
 
