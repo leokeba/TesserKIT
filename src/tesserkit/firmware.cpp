@@ -268,7 +268,8 @@ void Firmware::GithubFeed::describe(tesser::Object& o) {
     auto& g = o.object("github").label("Releases");
     g.value("repo", static_cast<const std::string&>(repo_)).label("Repository").ui("advanced");
     latestNode_ = &g.value("latest", static_cast<const std::string&>(latest_)).label("Latest release");
-    stateNode_ = &g.value("status", state_, {"unchecked", "checking", "current", "available", "failed"})
+    static const char* const kStatus[] = {"unchecked", "checking", "current", "available", "failed"};
+    stateNode_ = &g.value("status", state_, kStatus)
                       .readOnly()
                       .ui("labels", "Not checked,Checking,Up to date,Update available,Check failed");
     errorNode_ = &g.value("error", static_cast<const std::string&>(error_)).ui("visibleWhen", "status=failed");
@@ -500,7 +501,8 @@ void Firmware::describe(tesser::Object& o) {
                 .ui("advanced");
         }
     }
-    stateNode_ = &o.value("state", state_, {"idle", "receiving", "downloading", "verifying", "rebooting", "failed"})
+    static const char* const kState[] = {"idle", "receiving", "downloading", "verifying", "rebooting", "failed"};
+    stateNode_ = &o.value("state", state_, kState)
                       .readOnly();
     progressNode_ = &o.value("progress", static_cast<const int32_t&>(progress_))
                          .range(0, 100)

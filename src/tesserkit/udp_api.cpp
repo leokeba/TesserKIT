@@ -89,7 +89,8 @@ void UdpApi::describe(tesser::Object& o) {
                            .ui("widget", "flags")
                            .ui("labels", "Ethernet,Wi-Fi,Access point")
                            .ui("advanced");
-    accessNode_ = &o.value("peerAccess", peerAccess_, {"public", "user", "admin", "auto"})
+    static const char* const kPeerAccess[] = {"public", "user", "admin", "auto"};
+    accessNode_ = &o.value("peerAccess", peerAccess_, kPeerAccess)
                        .persist()
                        .label("Nodes' level")
                        .doc("What a node on the network may do without signing in: UDP carries no proof of who "

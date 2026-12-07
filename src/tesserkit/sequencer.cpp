@@ -115,7 +115,8 @@ void Sequencer::describe(tesser::Object& o) {
                    })
                    .ui("placeholder", "/led/on");
                e.value("value", s.value).validate(jsonOk).ui("placeholder", "true");
-               e.value("wait", s.wait, {"reply", "time", "none"})
+               static const char* const kWait[] = {"reply", "time", "none"};
+               e.value("wait", s.wait, kWait)
                    .doc("reply: until the write's reply (ms: a timeout); time: ms (0: until stopped); none: go on at once");
                e.value("ms", s.ms).range(0, 86400000).unit("ms");
                e.value("next", s.next)

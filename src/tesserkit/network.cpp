@@ -414,16 +414,19 @@ void Network::describe(tesser::Object& o) {
     // Fallback only with Ethernet: the station then keeps away while
     // Ethernet has a DHCP lease.
     if (eth_) {
-        staModeNode_ = &w.value("mode", staMode_, {"always", "never", "fallback"})
+        static const char* const kModeWithFallback[] = {"always", "never", "fallback"};
+        staModeNode_ = &w.value("mode", staMode_, kModeWithFallback)
                             .persist()
                             .label("Station")
                             .ui("labels", "Always,Never,As a fallback to Ethernet");
     } else {
         if (staMode_ == StationMode::Fallback) staMode_ = StationMode::Always;
-        staModeNode_ = &w.value("mode", staMode_, {"always", "never"}).persist().label("Station").ui("labels", "On,Off");
+        static const char* const kModeOnOff[] = {"always", "never"};
+        staModeNode_ = &w.value("mode", staMode_, kModeOnOff).persist().label("Station").ui("labels", "On,Off");
     }
 
-    powerSaveNode_ = &w.value("powerSave", powerSave_, {"none", "min", "max"})
+    static const char* const kPowerSave[] = {"none", "min", "max"};
+    powerSaveNode_ = &w.value("powerSave", powerSave_, kPowerSave)
                           .persist()
                           .label("Power save")
                           .ui("labels", "Off: lowest latency,Modem sleep,Maximum")
@@ -462,7 +465,8 @@ void Network::describe(tesser::Object& o) {
     // Cards of their own, like Wi-Fi: the access point is set up apart from
     // the station.
     auto& ap = o.object("ap").label("Access point").ui("form").ui("card");
-    ap.value("mode", apMode_, {"always", "fallback", "never"})
+    static const char* const kApMode[] = {"always", "fallback", "never"};
+    ap.value("mode", apMode_, kApMode)
         .persist()
         .ui("labels", "Always,When offline,Never");
     apSettings_.clear();
@@ -502,7 +506,8 @@ void Network::describe(tesser::Object& o) {
     as.value("active", static_cast<const bool&>(apUp_));
     as.value("ip", static_cast<const std::string&>(apIp_)).label("Address").ui("visibleWhen", "active=true");
     as.value("clients", static_cast<const int32_t&>(apClients_)).ui("visibleWhen", "active=true");
-    as.value("override", [this] { return apOverride_; }, {"none", "open", "closed"})
+    static const char* const kOverride[] = {"none", "open", "closed"};
+    as.value("override", [this] { return apOverride_; }, kOverride)
         .doc("Opened or closed for a while by the board's button, whatever the mode")
         .ui("visibleWhen", "override!=none");
 

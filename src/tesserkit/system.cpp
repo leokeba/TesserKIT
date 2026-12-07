@@ -57,8 +57,8 @@ void System::describe(tesser::Object& o) {
         .ui("nodeName");
 
     auto& s = o.object("status").label("Status").ui("icon", "info").ui("group", "Device").ui("summary", "state");
-    dev.stateNode(&s.value("state", dev.stateVar(),
-                           {"booting", "provisioning", "connecting", "online", "updating", "error"})
+    static const char* const kState[] = {"booting", "provisioning", "connecting", "online", "updating", "error"};
+    dev.stateNode(&s.value("state", dev.stateVar(), kState)
                        .readOnly());
     s.value("uptime", [&dev] { return static_cast<uint32_t>(dev.core().uptimeMs() / 1000); }).unit("s").watch();
     // Internal RAM, what runs out; PSRAM apart below.
@@ -83,8 +83,9 @@ void System::describe(tesser::Object& o) {
             .unit("B")
             .ui("advanced");
     }
-    s.value("resetReason", resetReason_,
-            {"power-on", "software", "panic", "watchdog", "brownout", "deep-sleep", "other"})
+    static const char* const kResetReasons[] = {"power-on", "software", "panic", "watchdog", "brownout", "deep-sleep",
+                                                "other"};
+    s.value("resetReason", resetReason_, kResetReasons)
         .readOnly()
         .label("Last reset");
     s.value("chip", info.chip);

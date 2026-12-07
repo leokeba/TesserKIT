@@ -49,14 +49,16 @@ void Sleep::describe(tesser::Object& o) {
         .label("Wake pin")
         .doc("The GPIO that wakes the device (-1: none)")
         .ui("widget", "number");
-    o.value("wakeLevel", level_, {"low", "high"}).persist().label("Wakes when").ui("visibleWhen", "wakePin!=-1");
+    static const char* const kWakeLevel[] = {"low", "high"};
+    o.value("wakeLevel", level_, kWakeLevel).persist().label("Wakes when").ui("visibleWhen", "wakePin!=-1");
     o.value("wakePull", pull_)
         .persist()
         .label("Pull resistor")
         .doc("Holds the pin at the other level while asleep: off for a pin with its own resistor")
         .ui("visibleWhen", "wakePin!=-1")
         .ui("advanced");
-    o.value("wakeCause", cause_, {"none", "timer", "pin", "other"})
+    static const char* const kWakeCause[] = {"none", "timer", "pin", "other"};
+    o.value("wakeCause", cause_, kWakeCause)
         .readOnly()
         .label("Woken by")
         .doc("How this boot woke from deep sleep (none: it didn't)");

@@ -69,7 +69,8 @@ void Time::describe(tesser::Object& o) {
         .unit("s")
         .ui("advanced");
     syncedNode_ = &o.value("synced", static_cast<const bool&>(synced_));
-    sourceNode_ = &o.value("source", source_, {"none", "sntp", "set", "external"}).readOnly();
+    static const char* const kSource[] = {"none", "sntp", "set", "external"};
+    sourceNode_ = &o.value("source", source_, kSource).readOnly();
     tzNode_ = &o.value("tz", tz_)
                    .validate([](const std::string& v) {
                        return !v.empty() && v.size() <= 63

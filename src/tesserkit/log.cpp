@@ -61,7 +61,7 @@ void Log::describe(tesser::Object& o) {
     LogOutput* out = out_;
 
     o.label("Log").ui("icon", "menu").ui("group", "Device").ui("summary", "level").doc("The firmware's log").readAccess(Access::Admin);
-    levelNode_ = &o.value("level", level_, {"none", "error", "warn", "info", "debug", "verbose"})
+    levelNode_ = &o.value("level", level_, kLevels)
                       .validate([out](JsonVariantConst v) {
                           uint8_t max = out ? out->maxLevel() : 5;
                           for (uint8_t i = max + 1; i < 6; i++) {

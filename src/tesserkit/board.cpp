@@ -50,14 +50,15 @@ void Board::describe(tesser::Object& o) {
         .ui("widget", "number")
         .ui("labels", "-1=none");
     l.value("activeLow", ledActiveLow_).persist().label("Lit when low").ui("advanced").ui("visibleWhen", kWithPin);
-    l.value("show", show_, {"status", "problems", "off"})
+    static const char* const kShow[] = {"status", "problems", "off"};
+    l.value("show", show_, kShow)
         .persist()
         .ui("labels", "Always,Only when not online,Off")
         .ui("visibleWhen", kWithPin);
     l.value("status", static_cast<const std::string&>(ledStatus_));
-    patternNode_ = &l.value("pattern", [this] { return pattern_; },
-                            {"off", "online", "connecting", "accessPoint", "updating", "error", "identify",
-                             "pressed", "held", "factoryReset"})
+    static const char* const kPatterns[] = {"off", "online", "connecting", "accessPoint", "updating", "error",
+                                            "identify", "pressed", "held", "factoryReset"};
+    patternNode_ = &l.value("pattern", [this] { return pattern_; }, kPatterns)
                         .label("Showing")
                         .ui("visibleWhen", kWithPin);
 
@@ -76,10 +77,10 @@ void Board::describe(tesser::Object& o) {
         .ui("advanced")
         .ui("visibleWhen", kWithPin);
     static const char* const kLabels = "Nothing,Open or close the access point,Restart,Factory reset,The application's";
-    const std::initializer_list<const char*> names = {"none", "accessPoint", "restart", "factoryReset", "application"};
-    b.value("short", actions_[0], names).persist().label("Short press").ui("labels", kLabels).ui("visibleWhen", kWithPin);
-    b.value("long", actions_[1], names).persist().label("Held 3 s").ui("labels", kLabels).ui("visibleWhen", kWithPin);
-    b.value("veryLong", actions_[2], names)
+    static const char* const kActions[] = {"none", "accessPoint", "restart", "factoryReset", "application"};
+    b.value("short", actions_[0], kActions).persist().label("Short press").ui("labels", kLabels).ui("visibleWhen", kWithPin);
+    b.value("long", actions_[1], kActions).persist().label("Held 3 s").ui("labels", kLabels).ui("visibleWhen", kWithPin);
+    b.value("veryLong", actions_[2], kActions)
         .persist()
         .label("Held 10 s")
         .ui("labels", kLabels)

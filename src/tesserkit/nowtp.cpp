@@ -376,7 +376,8 @@ void NowTp::describe(tesser::Object& o) {
                         .persist()
                         .doc("When neither a Wi-Fi network nor the access point fixes it; nodes nearby follow")
                         .ui("advanced");
-    o.value("channelLock", lock_, {"off", "prefer", "strict"})
+    static const char* const kChannelLock[] = {"off", "prefer", "strict"};
+    o.value("channelLock", lock_, kChannelLock)
         .persist()
         .label("Keep to the channel")
         .doc("The Wi-Fi station joins access points on this channel: prefer, when one is heard there (else any); "

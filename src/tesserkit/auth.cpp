@@ -148,7 +148,8 @@ void Auth::describe(tesser::Object& o) {
                                   : Check::fail(Status::InvalidValue, "1 to 64 characters");
                    })
                    .secret();
-               u.value("role", user.role, {"user", "admin"});
+               static const char* const kRoles[] = {"user", "admin"};
+               u.value("role", user.role, kRoles);
            })
         .key("name")
         .maxSize(8)
