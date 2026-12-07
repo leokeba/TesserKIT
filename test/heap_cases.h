@@ -13,6 +13,7 @@
 #include "backup_cases.h"
 #include "files_cases.h"
 #include "firmware_cases.h"
+#include "mqtt_cases.h"
 #include "rig.h"
 
 namespace heap_cases {
@@ -197,6 +198,26 @@ TEST(heap_auth) {
         for (int i = 0; i < 6; i++) r.login("user1", i % 2 ? "wrong" : std::string(64, 'p').c_str());
         r.run(2500);
         checkHeap(h, "accounts and sign-ins");
+    }
+}
+
+// The MQTT publish path on a short heap (docs/DESIGN.md section 5.8): value
+// changes and an event published as the bridge does. Each leaf is reserved
+// from the byte accountant (kStateBytes) and serialised into a string before
+// it goes out; on a heap too short for it a leaf is dropped (counted in
+// status/dropped), not aborted -- at 12 KB these very publishes are dropped.
+// The test fails on any allocation past the heap.
+TEST(heap_mqtt_publishes) {
+    for (size_t bytes : heaps()) {
+        mqtt_cases::MqttRig r;
+        r.online();  // connected, so the bridge is up and publishes
+        alloccap::Heap h(bytes);
+        CHECK_EQ(r.set("/led/brightness", "99").status, Status::Ok);
+        r.pressed->emit(3);
+        r.set("/led/on", "true");
+        r.run(2500);  // the bridge publishes, the interval passes
+        checkHeap(h, "mqtt publishes");
+        CHECK_EQ(r.value("/led/brightness"), "99");
     }
 }
 
