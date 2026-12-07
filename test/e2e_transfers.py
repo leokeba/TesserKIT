@@ -74,6 +74,28 @@ def wait_reason(dev, path, timeout=60):
     return reason
 
 
+def wait_boot(dev, base, slot, timeout, what):
+    """Waits for the device to reboot into the other slot, and for the reboot
+    to show: the slot moves AND /sys/status/resetReason moves, or
+    /sys/status/state goes away (None, the device is down) and comes back
+    'online'.  A slot change alone is not a boot: a spurious flip, or a fake
+    answering a different value twice, passes that."""
+    reason0 = dev.get(base + '/sys/status/resetReason')
+    away = False
+
+    def booted():
+        nonlocal away
+        state = dev.get(base + '/sys/status/state')
+        if state is None:
+            away = True
+        reason = dev.get(base + '/sys/status/resetReason')
+        moved = reason is not None and reason != reason0
+        return (dev.get(base + '/sys/firmware/slot') not in (None, slot)
+                and (moved or (away and state == 'online')))
+
+    return dev.wait(booted, timeout, what)
+
+
 class Serial:
     def __init__(self, port, mode='keep'):
         self.s = e2e.open_serial(port, mode)
@@ -306,7 +328,7 @@ def test_serial(line, dev, image):
         name += (f', slowest chunk {worst[1] * 1000:.0f} ms at {worst[0]}, '
                  f'last {times[-1][1] * 1000:.0f} ms')
     check(name, status == 'ok', (status, body))
-    came_back = dev.wait(lambda: dev.get('/sys/firmware/slot') not in (None, slot), 90, 'the device on its new slot')
+    came_back = wait_boot(dev, '', slot, 90, 'the device on its new slot')
     check(f'serial: the device boots the other slot ({dev.get("/sys/firmware/slot")})', came_back)
     reason = dev.get('/sys/status/resetReason')
     check(f'serial: restarted by software, not a panic ({reason})', reason == 'software', reason)
@@ -337,8 +359,7 @@ def test_relay(dev, host, port, peer, image):
         name += (f', slowest chunk {worst[1] * 1000:.0f} ms at {worst[0]}, '
                  f'last {times[-1][1] * 1000:.0f} ms, {over} over 3 s')
     check(name, status == 'ok', (status, body))
-    came_back = dev.wait(lambda: dev.get(base + '/sys/firmware/slot') not in (None, slot), 120,
-                         'the peer on its new slot')
+    came_back = wait_boot(dev, base, slot, 120, 'the peer on its new slot')
     check(f'relay: the peer boots the other slot ({dev.get(base + "/sys/firmware/slot")})', came_back)
     reason = wait_reason(dev, base + '/sys/status/resetReason')
     check(f'relay: the peer restarted by software ({reason})', reason == 'software', reason)

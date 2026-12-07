@@ -5,11 +5,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from e2e_fakes import GARBAGE, JSON, ONLINE, PtyLine, Server, WsServer, dead_url  # noqa: E402
+import e2e_transfers  # noqa: E402
 
 
 class Scripts(unittest.TestCase):
@@ -69,14 +71,17 @@ class Scripts(unittest.TestCase):
         # firmware upload's first send fails, so upload() returns empty times:
         # before the fix the check's message indexed times[-1] and the run
         # died with an IndexError.  The slot route answers a new value after
-        # the first read so the wait for the other slot ends at once instead
-        # of running out its 120 s; the resetReason route answers on the
-        # healthy HTTP side (the ws line is what half-answers here) so the
-        # reason's bounded retry does not wait out its 60 s on the default
+        # the first read, and the reset reason moves from 'power-on' to
+        # 'software' -- the reboot's proof the boot wait now requires next to
+        # the slot change -- so the wait for the other slot ends at its first
+        # poll instead of running out its 120 s; the resetReason route answers
+        # on the healthy HTTP side (the ws line is what half-answers here) so
+        # the reason's bounded retry does not wait out its 60 s on the default
         # null.
         slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
+        reason = [(200, 'application/json', b'"power-on"'), (200, 'application/json', b'"software"')]
         s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot,
-                      '/peers/x/sys/status/resetReason': [(200, 'application/json', b'"software"')]})
+                      '/peers/x/sys/status/resetReason': reason})
         with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
             image = os.path.join(tmp, 'fw.bin')
             with open(image, 'wb') as f:
@@ -100,13 +105,17 @@ class Scripts(unittest.TestCase):
         # the envelope that was supposed to apply it never was.  Likewise the
         # no-core-dump branch: a dead line answers no bytes too, so only the
         # device's own refusal (status not_found) passes it.  The slot route
-        # answers a new value after the first read so the wait for the other
-        # slot ends at once instead of running out its 90 s.
+        # answers a new value after the first read, and the reset reason moves
+        # from 'power-on' to 'software' -- the reboot's proof, which the boot
+        # wait now requires next to the slot change -- so the wait for the
+        # other slot ends at its first poll instead of running out its 90 s.
         if importlib.util.find_spec('serial') is None:
             self.skipTest('pyserial is not installed')
         line = PtyLine()
         slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
-        s = Server({'/sys/status/state': ONLINE, '/sys/firmware/slot': slot})
+        reason = [(200, 'application/json', b'"power-on"'), (200, 'application/json', b'"software"')]
+        s = Server({'/sys/status/state': ONLINE, '/sys/firmware/slot': slot,
+                    '/sys/status/resetReason': reason})
         with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
             image = os.path.join(tmp, 'fw.bin')
             with open(image, 'wb') as f:
@@ -130,11 +139,16 @@ class Scripts(unittest.TestCase):
         # settling; 2026-12-05-2200 failed "restarted by software (None)" on
         # exactly this), the next answers 'software'.  A single read took the
         # None as the answer and failed the check; a bounded retry waits for
-        # the reason.  The slot route answers a new value after the first read
-        # so the wait for the other slot ends at once instead of running out
-        # its 120 s.
+        # the reason.  The sequence feeds both waits: the boot wait reads
+        # 'power-on' at its start and 'software' at its first poll -- the
+        # reason moving is the reboot's proof it now requires next to the slot
+        # change, so the 120 s wait ends at once -- and then the read after
+        # the boot comes back busy once, as in the incident, before the retry
+        # gets 'software'.
         slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
-        reason = [(503, 'application/json', b'{"error": "busy"}'),
+        reason = [(200, 'application/json', b'"power-on"'),
+                  (200, 'application/json', b'"software"'),
+                  (503, 'application/json', b'{"error": "busy"}'),
                   (200, 'application/json', b'"software"')]
         s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot,
                       '/peers/x/sys/status/resetReason': reason})
@@ -157,13 +171,16 @@ class Scripts(unittest.TestCase):
         # the drop, ConnectionError) and stopped the run; now every check fails
         # with a FAIL line through to the summary, each envelope ending in
         # no_reply at once instead of running out its 15 s.  The slot route
-        # answers a new value after the first read so the wait for the other
-        # slot ends at once instead of running out its 120 s; the resetReason
-        # route answers on the healthy HTTP side so the reason's bounded
-        # retry does not wait out its 60 s on the default null.
+        # answers a new value after the first read, and the reset reason moves
+        # from 'power-on' to 'software' -- the reboot's proof the boot wait
+        # now requires next to the slot change -- so the wait for the other
+        # slot ends at its first poll instead of running out its 120 s; the
+        # resetReason route answers on the healthy HTTP side so the reason's
+        # bounded retry does not wait out its 60 s on the default null.
         slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
+        reason = [(200, 'application/json', b'"power-on"'), (200, 'application/json', b'"software"')]
         s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot,
-                      '/peers/x/sys/status/resetReason': [(200, 'application/json', b'"software"')]}, ws='garble')
+                      '/peers/x/sys/status/resetReason': reason}, ws='garble')
         with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
             image = os.path.join(tmp, 'fw.bin')
             with open(image, 'wb') as f:
@@ -177,6 +194,57 @@ class Scripts(unittest.TestCase):
         self.assertIn('E2E pass=', out)  # it went on to the end
         self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
         self.assertIn('FAIL relay: firmware uploaded', out)
+
+
+class SlotWait(unittest.TestCase):
+    """wait_boot behind 'the device boots the other slot': a reboot has to
+    show -- /sys/status/resetReason moving, or /sys/status/state going away
+    and coming back 'online' -- not just the slot answering a different value
+    twice."""
+
+    SLOT = [(200, 'application/json', b'"ota_1"')]
+    SOFTWARE = [(200, 'application/json', b'"software"')]
+
+    def boot(self, routes, timeout):
+        s = Server(routes)
+        try:
+            dev = e2e_transfers.Http(s.url)
+            t0 = time.time()
+            got = e2e_transfers.wait_boot(dev, '', 'ota_0', timeout, 'the device')
+            return got, time.time() - t0
+        finally:
+            s.stop()
+
+    def test_spurious_flip_without_reboot(self):
+        # The card's case: the slot changes, but nothing rebooted -- the
+        # reason never moves and the state never goes away.  The wait must
+        # not pass on the flip alone; before the fix the predicate did, and
+        # the script PASSed 'the device boots the other slot' against this
+        # fake (the card's task directory has the repro, repro-before.txt).
+        got, _ = self.boot({'/sys/firmware/slot': self.SLOT, '/sys/status/state': ONLINE,
+                            '/sys/status/resetReason': self.SOFTWARE}, 2)
+        self.assertFalse(got)
+
+    def test_reset_reason_moving(self):
+        # The reason moves from 'power-on' to 'software': the device rebooted.
+        # The wait passes at once, not by its timeout.
+        routes = {'/sys/firmware/slot': self.SLOT, '/sys/status/state': ONLINE,
+                  '/sys/status/resetReason': [(200, 'application/json', b'"power-on"')] + self.SOFTWARE}
+        got, took = self.boot(routes, 5)
+        self.assertTrue(got)
+        self.assertLess(took, 2)
+
+    def test_state_gone_and_back(self):
+        # The reason was 'software' before and after (a serial-open reset it,
+        # say), so it never moves; the state going away -- the device down --
+        # and coming back 'online' is the reboot's proof.
+        routes = {'/sys/firmware/slot': self.SLOT,
+                  '/sys/status/state': [ONLINE, (200, 'application/json', b'null'), ONLINE],
+                  '/sys/status/resetReason': self.SOFTWARE}
+        got, took = self.boot(routes, 8)
+        self.assertTrue(got)
+        self.assertLess(took, 6)
+
 
 if __name__ == '__main__':
     unittest.main()
