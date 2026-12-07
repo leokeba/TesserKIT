@@ -765,5 +765,81 @@ class JoinNode(unittest.TestCase):
         self.assertEqual(f.pins, [])  # nothing written to the wrong board
 
 
+_ABSENT = object()
+
+
+class PyserialPreflight(unittest.TestCase):
+    """hil.main() needs pyserial in its own process when the boards file names
+    an access point (it pins a board's network over the board's serial port),
+    and says so with one line before any build or flash, not a traceback
+    mid-run (2026-12-07 nightly: plain python3 died in join_node after the
+    flash). Without a "bssid" nothing in hil's process opens a port, so it
+    may run without pyserial."""
+
+    def setUp(self):
+        hil.FAILURES.clear()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.calls = []
+        self._saved = {}
+        for name in ('suite', 'wait_up', 'check_heap', 'fetch_siblings'):
+            self._saved[name] = getattr(hil, name)
+        hil.suite = lambda name, cmd, boards, floors, work: self.calls.append('suite:' + name)
+        hil.wait_up = lambda boards, settle: self.calls.append('wait_up')
+        hil.check_heap = lambda boards, floors, after: self.calls.append('heap:' + after)
+        hil.fetch_siblings = lambda work: (self.calls.append('siblings'), {})[1]
+        self._node = hil.NODE
+        self._serial = sys.modules.get('serial', _ABSENT)
+        sys.modules['serial'] = None  # import serial then fails, installed or not
+
+    def tearDown(self):
+        for name, fn in self._saved.items():
+            setattr(hil, name, fn)
+        hil.FAILURES.clear()
+        hil.NODE = self._node
+        if self._serial is _ABSENT:
+            del sys.modules['serial']
+        else:
+            sys.modules['serial'] = self._serial
+        self.tmp.cleanup()
+
+    def run_hil(self, cfg):
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                rc = hil.main()
+        finally:
+            sys.argv = argv
+        return rc, out.getvalue()
+
+    def cfg(self, bssid=None):
+        c = {
+            'work': self.tmp.name,
+            'boards': [{'name': 'B', 'role': 'gateway', 'mac': 'aa:bb:cc:dd:ee:ff',
+                        'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                        'hostname': 'tesserkit-eeff', 'build': 'full'}],
+        }
+        if bssid:
+            c['bssid'] = bssid
+        return c
+
+    def test_missing_pyserial_exits_before_anything(self):
+        with self.assertRaises(SystemExit) as e:
+            self.run_hil(self.cfg(bssid='44:d1:fa:9d:d7:f3'))
+        msg = str(e.exception.code)
+        self.assertIn('pyserial', msg)  # names the missing module
+        self.assertIn('uv run --with pyserial', msg)  # and how to get it
+        self.assertEqual(self.calls, [])  # no siblings fetch, no wait, no suite
+
+    def test_without_a_bssid_pyserial_is_not_needed(self):
+        rc, out = self.run_hil(self.cfg())
+        self.assertEqual(rc, 0, out)  # the run proceeds to the suites
+        self.assertIn('suite:device', self.calls)
+
+
 if __name__ == '__main__':
     unittest.main()

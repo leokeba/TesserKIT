@@ -53,8 +53,12 @@ Waits are bounded; every step prints what it saw. A boards file that fails
 validation (a missing mac or port, a role main() does not know, two boards
 with one name, a build naming no profile of its "builds", a linkLocal
 naming no board) exits 2 with one line per problem, before any build.
+When the boards file names a "bssid" too, hil needs pyserial in its own
+process (it pins a board's network over its serial port) and exits with one
+line before any build when it is missing.
 Exit status: 0 when every suite passed and no board fell below the floor.
 """
+import importlib.util
 import json
 import os
 import subprocess
@@ -465,6 +469,15 @@ def main():
         for problem in problems:
             log(problem)
         sys.exit(2)
+    # With a "bssid", hil pins a board's network over its serial port, and
+    # pyserial is the only import this process can be missing (the suites get
+    # their own through uv): one line before any build or flash, not a
+    # traceback mid-run (2026-12-07 nightly: plain python3 died in join_node
+    # after the flash). Without one nothing here opens a port.
+    if cfg.get('bssid') and '--build-only' not in args:
+        if importlib.util.find_spec('serial') is None:
+            sys.exit("pyserial is not installed: hil needs it to pin boards over their serial ports "
+                     "(run `uv run --with pyserial python test/hil.py ...`)")
     only = set(args[args.index('--only') + 1].split(',')) if '--only' in args else None
     work = os.path.expanduser(cfg.get('work', '/tmp/tesserkit-hil'))
     # A profile's floor: the classic one, without Bluetooth, keeps far more
