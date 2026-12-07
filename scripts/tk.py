@@ -29,7 +29,11 @@ works too.
   tk ota BOARD IMAGE.bin [--wait]    a firmware update over HTTP: no cable
   tk log BOARD [--recent]            the device's log lines over the network
   tk watch BOARD PATH                a path's changes and events, live
-  tk coredump BOARD [--elf F | --image NAME]   fetch the stored core dump, and decode it
+  tk coredump BOARD [--serial] [--elf F]   fetch the stored core dump; without --elf, find the
+                                   crashed build's ELF by the dump's hash (--search DIR,
+                                   $TK_ELF_PATH, $TK_BUILD_ROOT/build-*, ./build-*, and the
+                                   release's .elf with --image NAME), then decode it
+  tk coredump --file DUMP [--search DIR]   decode a dump already fetched, with no board
   tk find [--seconds N]              TesserKIT devices on the network (mDNS)
   tk build PROFILE [--pinned] [--flash BOARD]  an example's firmware (full, classic,
                                      classic-gledopto, psram, minimal), its room printed
@@ -56,6 +60,7 @@ Run it as scripts/tk.py (uv provides pyserial), or link it into your PATH:
   ln -s "$PWD/scripts/tk.py" ~/.local/bin/tk
 """
 import argparse
+import base64
 import getpass
 import glob
 import hashlib
@@ -64,6 +69,7 @@ import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -642,6 +648,14 @@ def sha1(path):
     return h.hexdigest()
 
 
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def cmd_backup(a):
     b = Board(a.board)
     if a.flash:
@@ -1019,29 +1033,225 @@ def cmd_watch(a):
     follow(b, a.path, 'sub' + ('' if a.snapshot else '&snapshot=false'), token_for(b, a), line, a.seconds)
 
 
+# Core dump header sizes per version (esp-coredump's corefile/loader.py, from
+# ESP-IDF's esp_core_dump_priv.h): the ELF core file starts after the header.
+_CORE_DUMP_HDR = {0x0001: 16, 0x0002: 20, 0x0003: 24,
+                  0x0100: 20, 0x0101: 20, 0x0102: 24, 0x0103: 24, 0x0104: 12}
+# ESP-IDF's core_dump_elf.c: the note's name (NUL included) and type.
+ESP_CORE_DUMP_INFO = b'ESP_CORE_DUMP_INFO\x00'
+ESP_CORE_DUMP_INFO_TYPE = 8266
+PT_NOTE = 4
+
+
+def core_dump_elf_sha(path):
+    """The crashed build's ELF sha256 a core dump stores, lowercase hex
+    (CONFIG_APP_RETRIEVE_LEN_ELF_SHA characters, 9 by default), or None when
+    the dump holds none: a legacy raw dump (no ELF inside), a truncated file,
+    or no ESP_CORE_DUMP_INFO note. The layout is ESP-IDF's core_dump_elf.c:
+    a core_dump_header_t, then an ELF core file whose PT_NOTE segment holds
+    the note -- a version and the app ELF's sha256 as hex, NUL-padded -- and
+    esp-coredump's corefile/loader.py reads the same note."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return None
+    if len(data) < 8:
+        return None
+    hdr = _CORE_DUMP_HDR.get(struct.unpack_from('<I', data, 4)[0] & 0xFFFF)
+    if hdr is None or data[hdr:hdr + 4] != b'\x7fELF' or len(data) < hdr + 52:
+        return None  # 52: a 32-bit ELF header (ELF_HLEN in core_dump_elf.c)
+    e_phoff = struct.unpack_from('<I', data, hdr + 28)[0]
+    e_phentsize, e_phnum = struct.unpack_from('<HH', data, hdr + 42)
+    for i in range(e_phnum):
+        ph = hdr + e_phoff + i * e_phentsize
+        if ph + 32 > len(data):
+            break
+        p_type, p_offset, _vaddr, _paddr, p_filesz = struct.unpack_from('<IIIII', data, ph)
+        if p_type != PT_NOTE:
+            continue
+        at, end = hdr + p_offset, min(hdr + p_offset + p_filesz, len(data))
+        while at + 12 <= end:
+            namesz, descsz, n_type = struct.unpack_from('<III', data, at)
+            desc_at = at + 12 + namesz + ((-namesz) % 4)
+            nxt = desc_at + descsz + ((-descsz) % 4)
+            if data[at + 12:at + 12 + namesz] == ESP_CORE_DUMP_INFO \
+                    and n_type == ESP_CORE_DUMP_INFO_TYPE and descsz > 4:
+                # The note's data: a version, then the hash as hex, NUL-padded.
+                sha = data[desc_at + 4:desc_at + descsz].rstrip(b'\0')
+                try:
+                    sha = sha.decode('ascii').lower()
+                except UnicodeDecodeError:
+                    sha = ''
+                if re.fullmatch(r'[0-9a-f]+', sha):
+                    return sha
+            at = nxt
+    return None
+
+
+def find_build_elf(sha_prefix, dirs):
+    """The build's ELF whose sha256 starts with sha_prefix: (path, sha256) of
+    the first match looking in dirs in order, else None. Every *.elf under a
+    directory is hashed, not just the first: a wrong ELF decodes to a plausible
+    but false backtrace."""
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        for root, subs, files in os.walk(d):
+            subs.sort()
+            for name in sorted(files):
+                if name.endswith('.elf'):
+                    path = os.path.join(root, name)
+                    full = sha256(path)
+                    if full.startswith(sha_prefix):
+                        return path, full
+    return None
+
+
+def elf_search_dirs(a):
+    """Where tk looks for the crashed build's ELF, in order: the --search DIRs,
+    $TK_ELF_PATH (colon-separated), $TK_BUILD_ROOT's build dirs, and the
+    current directory's build dirs."""
+    dirs = list(a.search or [])
+    dirs += [d for d in os.environ.get('TK_ELF_PATH', '').split(os.pathsep) if d]
+    root = os.environ.get('TK_BUILD_ROOT')
+    if root:
+        dirs += [d for d in sorted(glob.glob(os.path.join(root, 'build-*'))) if os.path.isdir(d)]
+    dirs += [d for d in sorted(glob.glob('build-*')) if os.path.isdir(d)]
+    return list(dict.fromkeys(dirs))  # no directory looked in twice
+
+
+def _env_reply(s, rid, timeout):
+    """One envelope's reply on an open port: its body when `rid` answers, None
+    on silence. Unlike ask() it does not resend: a download asked again at
+    offset 0 restarts the transfer (TesserAPI's file.cpp)."""
+    buf, end = b'', time.time() + timeout
+    while time.time() < end:
+        data = s.read(max(1, s.in_waiting))
+        if not data:
+            continue
+        end = time.time() + timeout
+        buf += data
+        while b'\n' in buf:
+            line, buf = buf.split(b'\n', 1)
+            text = line.decode('utf-8', 'replace')
+            at = text.find('{"')  # log lines can share it
+            if at < 0:
+                continue
+            try:
+                msg = json.loads(text[at:])
+            except ValueError:
+                continue
+            if msg.get('id') == rid:
+                if msg.get('status') not in ('ok', 200):
+                    die(f"{msg.get('status')}: {msg.get('body')}")
+                return msg.get('body')
+    return None
+
+
+def serial_download(b, path, dest, timeout=30.0):
+    """Fetch a file over the console: TesserAPI's download envelope, base64
+    chunks (DESIGN §10.1.1). The board's serial is about 10 KB/s: a 64 KB
+    core dump takes about half a minute."""
+    s = open_serial(b)
+    try:
+        rid, offset, total, size = int(time.time() * 1000) % 1000000, 0, 0, None
+        with open(dest, 'wb') as f:
+            while True:
+                s.write(b'\n' + json.dumps({'id': rid, 'op': 'download', 'path': path,
+                                            'offset': offset}).encode() + b'\n')
+                body = _env_reply(s, rid, timeout)
+                if not isinstance(body, dict):
+                    die(f'{b.port}: no reply to the download in {timeout:.0f} s')
+                if offset == 0 and isinstance(body.get('size'), int):
+                    size = body['size']
+                    say(f'{path}: {size} bytes over the console (about 10 KB/s)')
+                data = base64.b64decode(body.get('data') or '')
+                if not data and not body.get('end'):
+                    die(f'{b.port}: an empty chunk at offset {offset}: not fetching')
+                f.write(data)
+                total += len(data)
+                if body.get('end'):
+                    break
+                offset = body.get('offset', offset) + len(data)
+                rid = (rid + 1) % 1000000
+        if size is not None and total != size:
+            die(f'{dest}: {total} bytes, the board said {size}: the line lost some')
+    finally:
+        s.close()
+
+
 def cmd_coredump(a):
-    b = Board(a.board)
-    tok = token_for(b, a)
-    if http(b, 'GET', '/sys/coredumpPresent', token=tok) is not True:
-        say(f'{b.name}: no core dump stored')
-        return
-    payload, _ = http(b, 'GET', '/sys/coredump', token=tok, raw=True, timeout=60)
-    out = a.output or f'{b.slug()}-coredump-{stamp()}.bin'
-    with open(out, 'wb') as f:
-        f.write(payload)
-    say(f'{out}: {len(payload)} bytes')
+    if bool(a.board) == bool(a.file):
+        die('give a board, or --file DUMP for a dump already fetched')
+    b = tok = None
+    if a.file:
+        if a.serial:
+            die('--serial fetches from a board: --file needs none')
+        if not os.path.exists(a.file):
+            die(f'{a.file}: no such file')
+        dump = a.file
+    else:
+        b = Board(a.board)
+        tok = token_for(b, a)
+        if a.serial:
+            r = envelope(b, 'get', '/sys/coredumpPresent')
+            if r.get('status') not in ('ok', 200) or r.get('body') is not True:
+                say(f'{b.name}: no core dump stored')
+                return
+        elif http(b, 'GET', '/sys/coredumpPresent', token=tok) is not True:
+            say(f'{b.name}: no core dump stored')
+            return
+        dump = a.output or f'{b.slug()}-coredump-{stamp()}.bin'
+        if a.serial:
+            serial_download(b, '/sys/coredump', dump)
+        else:
+            payload, _ = http(b, 'GET', '/sys/coredump', token=tok, raw=True, timeout=60)
+            with open(dump, 'wb') as f:
+                f.write(payload)
+        say(f'{dump}: {os.path.getsize(dump)} bytes')
+    sha = core_dump_elf_sha(dump)
+    if sha:
+        say(f'crashed build: sha256 {sha}' + ('' if len(sha) == 64 else '…'))
     elf = a.elf
-    if not elf and a.image:
-        ver = http(b, 'GET', '/sys/firmware/version', token=tok)
-        tag = ver if isinstance(ver, str) and ver.startswith('v') else f'v{ver}'
-        if not re.fullmatch(r'v\d+\.\d+\.\d+', tag):
-            die(f'{b.name} runs {ver}, not a release: give its build\'s ELF with --elf')
-        elf = release_asset(tag, a.image, a.target or b.target, False, ext='.elf')
     if not elf:
-        say('decode it with --elf <the running build\'s .elf>, or --image NAME for a release')
-        return
+        dirs = elf_search_dirs(a)
+        found = find_build_elf(sha, dirs) if sha else None
+        if not found and sha and b is not None:
+            # The release the board runs: its .elf asset, when the version is a tag.
+            if a.serial:
+                r = envelope(b, 'get', '/sys/firmware/version')
+                ver = r.get('body') if r.get('status') in ('ok', 200) else None
+            else:
+                ver = http(b, 'GET', '/sys/firmware/version', token=tok)
+            tag = ver if isinstance(ver, str) and ver.startswith('v') else f'v{ver}'
+            if ver is not None and re.fullmatch(r'v\d+\.\d+\.\d+', tag):
+                if a.image:
+                    rel = release_asset(tag, a.image, a.target or b.target, False, ext='.elf')
+                    full = sha256(rel)
+                    if full.startswith(sha):
+                        found = (rel, full)
+                    else:
+                        say(f'the release\'s {a.image} ELF is sha256 {full}, not the crashed build\'s')
+                else:
+                    say(f'{b.name} runs the release {tag}: --image NAME would try its ELF')
+            elif a.image:
+                say(f'{b.name} runs {ver}, not a release: --image has no ELF to fetch')
+        if found:
+            elf, full = found
+            say(f'found the crashed build\'s ELF: {elf} (sha256 {full})')
+        else:
+            if not sha:
+                say('the dump holds no ELF hash (a legacy raw dump, or not a core dump)')
+            else:
+                say(f'no ELF whose sha256 starts with {sha}, the crashed build\'s: not decoding,')
+                say('a wrong ELF gives a plausible but false backtrace. Looked for *.elf in:')
+                for d in dirs:
+                    say(f'  {d}' + ('' if os.path.isdir(d) else '  (not there)'))
+            die("give --elf <the crashed build's .elf>"
+                + ('' if a.file else ', or --image NAME for the release the board runs'))
     say(f'decoding against {elf} (the ELF must be the build that crashed)')
-    rc = idf_shell(f'esp-coredump info_corefile -t raw -c "{os.path.abspath(out)}" "{os.path.abspath(elf)}"')
+    rc = idf_shell(f'esp-coredump info_corefile -t raw -c "{os.path.abspath(dump)}" "{os.path.abspath(elf)}"')
     if rc:
         die('esp-coredump failed (it needs ESP-IDF\'s environment: IDF_PATH or ~/esp/esp-idf)')
 
@@ -1423,12 +1633,18 @@ def main():
     p.add_argument('--seconds', type=float, help='stop after this long (else Ctrl-C)')
     auth(p)
 
-    p = board_cmd('coredump', cmd_coredump, 'fetch the stored core dump, and decode it')
-    p.add_argument('-o', '--output')
-    p.add_argument('--elf', help='the ELF of the build that crashed')
+    p = sub.add_parser('coredump', help='fetch the stored core dump, and decode it')
+    p.add_argument('board', nargs='?', help='a name from the boards file, a port or a URL')
+    p.add_argument('--file', metavar='DUMP', help='decode a dump already fetched, with no board')
+    p.add_argument('-o', '--output', help='where to save the fetched dump (default: <board>-coredump-<time>.bin)')
+    p.add_argument('--serial', action='store_true', help='fetch over the console UART instead of HTTP')
+    p.add_argument('--elf', help='the ELF of the build that crashed (else found by the dump\'s hash)')
+    p.add_argument('--search', action='append', metavar='DIR',
+                   help='a directory to look for that ELF in, walked for *.elf, first (repeatable)')
     p.add_argument('--image', help='a release image name (full, classic, ...): its ELF from the release the board runs')
     p.add_argument('--target', help='with --image: else the board\'s "target", or esp32')
     auth(p)
+    p.set_defaults(fn=cmd_coredump)
 
     p = sub.add_parser('find', help='TesserKIT devices on the network (mDNS)')
     p.add_argument('--seconds', type=float, default=5.0)

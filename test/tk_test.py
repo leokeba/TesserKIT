@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Host tests of tk coredump's ELF search: the stored dump holds the crashed
+build's ELF sha256 (its ESP_CORE_DUMP_INFO note), and tk must find that
+build's .elf by hash instead of being given --elf, because decoding against
+the wrong ELF gives a plausible but false backtrace.
+The fake dumps and ELFs follow ESP-IDF's core_dump_elf.c (core_dump_header_t,
+then an ELF core file whose PT_NOTE segment holds the note: a version and the
+app ELF's sha256 as hex, NUL-padded) and esp-coredump's corefile/loader.py,
+which reads the same layout. No board, no ESP-IDF.
+
+  python3 test/tk_test.py [-v]
+"""
+import hashlib
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
+import tk  # noqa: E402
+
+TK_PY = os.path.join(HERE, '..', 'scripts', 'tk.py')
+# ESP-IDF's core_dump_elf.c: ELF_ESP_CORE_DUMP_INFO_TYPE and the note's name.
+ESP_CORE_DUMP_INFO = b'ESP_CORE_DUMP_INFO'
+ESP_CORE_DUMP_INFO_TYPE = 8266
+PT_NOTE = 4
+
+
+def make_dump(sha_hex, version=0x0104, chip_rev=3):
+    """A core dump file as IDF 6.1 writes one: a core_dump_header_t (data_len,
+    version, chip_rev for 0x0104; five fields for 0x0101), then an ELF core
+    file with one PT_NOTE segment holding the ESP_CORE_DUMP_INFO note, then
+    the checksum (32 bytes for the SHA256 versions, 4 for the CRC ones)."""
+    name = ESP_CORE_DUMP_INFO + b'\0'
+    desc = struct.pack('<I', version) + sha_hex.encode('ascii').ljust(66, b'\0')
+    note = struct.pack('<III', len(name), len(desc), ESP_CORE_DUMP_INFO_TYPE)
+    note += name + b'\0' * (-len(name) % 4)
+    note += desc + b'\0' * (-len(desc) % 4)
+    elf = (b'\x7fELF\x01\x01\x01\x00' + b'\0' * 8            # e_ident
+           + struct.pack('<HHI', 4, 94, 1)                    # ET_CORE, EM_XTENSA, version
+           + struct.pack('<III', 0, 52, 0)                    # entry, phoff, shoff
+           + struct.pack('<I', 0)                             # flags
+           + struct.pack('<HHHHHH', 52, 32, 1, 0, 0, 0))      # sizes, phnum, shnum, shstrndx
+    elf += struct.pack('<IIIIIIII', PT_NOTE, len(elf) + 32, 0, 0, len(note), len(note), 0, 0)
+    elf += note
+    if version == 0x0104:
+        hdr = struct.pack('<III', 0, version, chip_rev)
+    elif version == 0x0101:  # EspCoreDumpV2Header: task_num, tcbsz, segs_num too
+        hdr = struct.pack('<IIIII', 0, version, 1, 1024, 1)
+    else:
+        raise ValueError(f'no header layout for {version:#06x}')
+    checksum_len = 32 if version in (0x0101, 0x0103, 0x0104) else 4
+    hdr = struct.pack('<I', len(hdr) + len(elf) + checksum_len) + hdr[4:]
+    return hdr + elf + b'\0' * checksum_len
+
+
+def write_file(dirpath, name, data):
+    path = os.path.join(dirpath, name)
+    with open(path, 'wb') as f:
+        f.write(data)
+    return path, hashlib.sha256(data).hexdigest()
+
+
+def run_tk(*args, **env_over):
+    """tk as the host tests run it: a bogus IDF_PATH so a decode attempt fails
+    at once instead of sourcing ESP-IDF's export.sh (the search is what these
+    cases are about; decoding a fake dump cannot work either way), and no
+    TK_ELF_PATH/TK_BUILD_ROOT so the search stays inside the case's own
+    directories instead of walking the bench's builds."""
+    env = dict(os.environ, IDF_PATH='/nonexistent-esp-idf', TK_ELF_PATH='', TK_BUILD_ROOT='')
+    env.update(env_over)
+    return subprocess.run([sys.executable, TK_PY, *args], capture_output=True,
+                          text=True, timeout=60, env=env)
+
+
+class CoreDumpElfSha(unittest.TestCase):
+    def test_reads_the_note(self):
+        # The 9 hex characters CONFIG_APP_RETRIEVE_LEN_ELF_SHA=9 stores.
+        with tempfile.TemporaryDirectory() as d:
+            path, _ = write_file(d, 'dump.bin', make_dump('6e051628b'))
+            self.assertEqual(tk.core_dump_elf_sha(path), '6e051628b')
+
+    def test_other_versions(self):
+        sha = hashlib.sha256(b'an app').hexdigest()
+        with tempfile.TemporaryDirectory() as d:
+            for version in (0x0101, 0x0104):
+                path, _ = write_file(d, f'dump-{version:x}.bin', make_dump(sha, version=version))
+                self.assertEqual(tk.core_dump_elf_sha(path), sha, f'version {version:#06x}')
+
+    def test_no_hash(self):
+        with tempfile.TemporaryDirectory() as d:
+            # Not a core dump at all, and an old raw (BIN) dump: no ELF inside.
+            path, _ = write_file(d, 'junk.bin', b'not a dump at all' * 8)
+            self.assertIsNone(tk.core_dump_elf_sha(path))
+            raw = struct.pack('<II', 40, 0x0002) + b'\0' * 32  # a BIN_V2 header, no ELF
+            path, _ = write_file(d, 'raw.bin', raw)
+            self.assertIsNone(tk.core_dump_elf_sha(path))
+            self.assertIsNone(tk.core_dump_elf_sha(os.path.join(d, 'missing.bin')))
+
+
+class FindBuildElf(unittest.TestCase):
+    def test_finds_the_match_not_the_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            # The wrong build's ELF comes first in the search order: hashing
+            # every candidate is what keeps it out.
+            wdir, rdir = os.path.join(d, 'wrong'), os.path.join(d, 'right')
+            os.makedirs(wdir)
+            os.makedirs(rdir)
+            wpath, wsha = write_file(wdir, 'tesserkit_full.elf', b'wrong build')
+            rpath, rsha = write_file(rdir, 'tesserkit_classic.elf', b'the crashed build')
+            self.assertFalse(wsha.startswith(rsha[:9]))
+            found = tk.find_build_elf(rsha[:9], [wdir, rdir])
+            self.assertEqual(found, (rpath, rsha))
+
+    def test_no_match_and_missing_dirs(self):
+        with tempfile.TemporaryDirectory() as d:
+            write_file(d, 'tesserkit_full.elf', b'wrong build')
+            self.assertIsNone(tk.find_build_elf('deadbee12', [d]))
+            # A directory that is not there is skipped, not an error.
+            found = tk.find_build_elf('deadbee12', [os.path.join(d, 'gone')])
+            self.assertIsNone(found)
+
+
+class CoredumpCli(unittest.TestCase):
+    def test_cli_finds_the_crashed_build(self):
+        with tempfile.TemporaryDirectory() as d:
+            rpath, rsha = write_file(d, 'right.elf', b'the crashed build')
+            wpath, _ = write_file(d, 'wrong.elf', b'wrong build')
+            dump, _ = write_file(d, 'dump.bin', make_dump(rsha[:9]))
+            r = run_tk('coredump', '--file', dump, '--search', d)
+            self.assertIn(f'crashed build: sha256 {rsha[:9]}', r.stdout)
+            self.assertIn(rpath, r.stdout)       # where it found it
+            self.assertNotIn(wpath, r.stdout)    # the wrong one never used
+
+    def test_cli_uses_tk_elf_path(self):
+        # The bench sets TK_ELF_PATH (colon-separated directories of builds):
+        # the dump's hash finds the ELF there, with no --search.
+        with tempfile.TemporaryDirectory() as d:
+            rpath, rsha = write_file(d, 'right.elf', b'the crashed build')
+            write_file(d, 'wrong.elf', b'wrong build')
+            dump, _ = write_file(d, 'dump.bin', make_dump(rsha[:9]))
+            r = run_tk('coredump', '--file', dump, TK_ELF_PATH=d)
+            self.assertIn(rpath, r.stdout)
+            self.assertNotIn('wrong.elf', r.stdout)    # the wrong one never used
+
+    def test_cli_no_match_exits(self):
+        with tempfile.TemporaryDirectory() as d:
+            write_file(d, 'wrong.elf', b'wrong build')
+            dump, _ = write_file(d, 'dump.bin', make_dump('deadbee12'))
+            r = run_tk('coredump', '--file', dump, '--search', d)
+            self.assertEqual(r.returncode, 1)    # non-zero, without decoding
+            self.assertIn('crashed build: sha256 deadbee12', r.stdout)
+            self.assertIn(d, r.stdout)           # the places it looked
+            self.assertNotIn('decoding against', r.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()
