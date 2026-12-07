@@ -1144,11 +1144,27 @@ def idf_shell(command, cwd=None):
     if venv:
         env['PATH'] = os.pathsep.join(p for p in env.get('PATH', '').split(os.pathsep)
                                       if not p.startswith(venv))
-    if shutil.which('idf.py', path=env.get('PATH')):
+    # Already exported: IDF_PATH set and idf.py on the PATH. An idf.py alone
+    # may be a wrapper that exports only for itself (the nightly bench's
+    # ~/.local/bin/idf.py), which leaves esp-coredump and the toolchain out.
+    if env.get('IDF_PATH') and shutil.which('idf.py', path=env.get('PATH')):
         return subprocess.run(['bash', '-c', command], cwd=cwd, env=env).returncode
     idf = env.get('IDF_PATH') or os.path.expanduser('~/esp/esp-idf')
     if not os.path.exists(os.path.join(idf, 'export.sh')):
         die(f'no ESP-IDF at {idf} (set IDF_PATH)')
+    # export.sh takes the first python3 on the PATH and looks for the virtual
+    # environment made for that version: put the one ESP-IDF installed first,
+    # or a system Python of another version stops it (the bench: 3.11 against
+    # an environment made for 3.12).
+    try:
+        with open(os.path.join(idf, 'tools', 'cmake', 'version.cmake')) as f:
+            v = dict(re.findall(r'set\(IDF_VERSION_(MAJOR|MINOR) (\d+)\)', f.read()))
+        ver = f"{v['MAJOR']}.{v['MINOR']}"
+    except (OSError, KeyError):
+        ver = '*'
+    envs = sorted(glob.glob(os.path.expanduser(f'~/.espressif/python_env/idf{ver}_py*_env/bin')))
+    if envs:
+        env['PATH'] = envs[-1] + os.pathsep + env.get('PATH', '')
     log = os.path.join(CACHE, 'export.log')
     os.makedirs(CACHE, exist_ok=True)
     script = (f'. "{idf}/export.sh" >"{log}" 2>&1; command -v idf.py >/dev/null || '
