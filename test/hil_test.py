@@ -850,9 +850,9 @@ class CoredumpFake(http.server.ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, dump):
+    def __init__(self, dump, present=True):
         super().__init__(('127.0.0.1', 0), self.Handler)
-        self.dump, self.present, self.cleared = dump, True, False
+        self.dump, self.present, self.cleared = dump, present, False
         threading.Thread(target=self.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -968,6 +968,38 @@ class CoredumpSweep(unittest.TestCase):
         self.assertTrue(fake.cleared)  # clearCoredump was called …
         self.assertFalse(fake.present)  # … and the dump is gone from the board
         self.assertIn('board B had a stored core dump from an earlier image (sha 6e051628b)', out)
+
+    def test_a_dump_during_a_suite_still_fails(self):
+        # Scenario: the board holds no dump when hil sweeps (the flash left it
+        # clean), and a dump is stored during a suite — the board crashed
+        # mid-run, and the dump is the run's own. hil must not sweep it: the
+        # suite fails on it as before (2026-12-06-2200: the transfers suite's
+        # "serial: no core dump, refused" check failed when a stored dump
+        # answered the download the suite expected refused), so the run fails.
+        fake = CoredumpFake(make_dump('deadbee12'), present=False)  # clean at the sweep
+
+        def stop():
+            fake.shutdown()
+            fake.server_close()
+
+        self.addCleanup(stop)
+
+        def suite_failing(name, cmd, boards, floors, work):
+            # What a real suite does when the board crashes under it: it fails
+            # (its exit code lands in hil.FAILURES), and the board now stores
+            # the run's own dump.
+            self.calls.append('suite:' + name)
+            fake.present = True
+            hil.FAILURES.append(f'{name}: exit 1')
+
+        hil.suite = suite_failing
+        rc, out = self.run_hil(self.cfg(f'http://127.0.0.1:{fake.server_address[1]}'))
+        self.assertEqual(rc, 1, out)  # the run's own dump does not pass it off
+        self.assertIn('FAIL device: exit 1', out)  # the suite's failure is the run's
+        self.assertFalse(fake.cleared)  # hil left the run's own dump stored …
+        self.assertTrue(fake.present)  # … and noted nothing: it is not an earlier image's
+        self.assertNotIn('had a stored core dump', out)
+        self.assertEqual([f for f in os.listdir(self.tmp.name) if f.startswith('B-coredump-')], [])
 
 
 if __name__ == '__main__':
