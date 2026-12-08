@@ -491,6 +491,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
   error         string
   updateFailed  event, error toast: a download's error (with fw.downloads(); an upload's is its reply)
   pending       boolean: running a new image that isn't confirmed yet
+  pendingNote   string, warning callout while pending: the firmware rolls back at the next restart unless kept, kept automatically after a minute online or with someone on its access point
   confirm       action, Admin: mark the running image valid now
   rollback      action, Admin, ui.confirm: boot the previous image
   github/       (with fw.github("owner/repo", "name-{target}.bin"))
