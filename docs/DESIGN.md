@@ -168,7 +168,7 @@ A service needing something TesserAPI lacks adds it to TesserAPI (§14), not a w
 
 ### 4.2 Task
 
-One FreeRTOS task (`tesserkit`, 6 KB stack, priority 3; 8 KB and priority 5 with pollers) runs every 20 ms:
+One FreeRTOS task (`tesserkit`, 6 KB stack, priority 3; 7070 bytes and priority 5 with pollers) runs every 20 ms:
 
 - `api.poll()`: change notifications, watched values, debounced persistence
 - each service's `tick(nowMs)`: Wi-Fi state machine, timers, MQTT publishing
@@ -176,7 +176,7 @@ One FreeRTOS task (`tesserkit`, 6 KB stack, priority 3; 8 KB and priority 5 with
 
 **Transports in the device's task:** a transport's worker runs the requests that arrive by it, and each worker's stack is heap on a chip without PSRAM.
 NowTp and UdpApi therefore have none by default: their messages are handled by the pollers, and `dev.wake()`, called from the transport as a message is queued, runs the pollers at once rather than at the next period.
-The task's stack is then 8 KB, since requests run in it as in the HTTP task (up to 5 KB).
+The task's stack is then 7070 bytes, the HTTP task's, since requests run in it as in the HTTP task: the 2026-12-06/07 census peaked it at 5032 B under the relay work, the HTTP task at 5656.
 Measured on DEVKIT-V3 and DEVKIT-R1 with `examples/idf/full` (2026-10-13, three runs of 40 reads each way): about 11 KB more free heap on each board (18.8 → 29.5 KB, the lowest after two minutes 10.2 → 21.1 KB), NowTP's round trip unchanged (19–22 ms), UDP's about 10 ms longer (69–84 → 82–88 ms, through a Wi-Fi access point that holds it near 100 ms anyway).
 `espNow.ownTask(true)` and `udp.ownTask(true)` bring the workers back.
 
@@ -1131,7 +1131,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
   Ethernet alone keeps a show network's traffic off Wi-Fi entirely.
   With one interface the socket is bound to it, which needs the interface up: the transport starts again when the device's address changes (the interface came up, or got another address).
 - **Runtime:** `enabled`, `port` and `interfaces` apply at once (the transport says goodbye, closes its socket and opens the new one), `peerAccess` too; `mountPeers` at the next restart.
-- **Platform:** `UdpApiTransport` (§3.3), which owns TesserAPI's transport: its receive task (4 KB of stack) reads the socket, and the requests run in the device's task (§4.2; TesserAPI's `Tasks::Receive`, 6336093), or in a worker of their own (6 KB) with `udp.ownTask(true)`.
+- **Platform:** `UdpApiTransport` (§3.3), which owns TesserAPI's transport: its receive task (2912 bytes of stack) reads the socket, and the requests run in the device's task (§4.2; TesserAPI's `Tasks::Receive`, 6336093), or in a worker of their own (6 KB) with `udp.ownTask(true)`.
   The protocol is TesserAPI's platform-independent `UdpLink`, which the host tests run over an in-memory network.
 - **Factory defaults:** `udp.port(8484).peerAccess(tesser::Access::User).mountPeers(true).interfaces(tesserkit::UdpApi::kEthernet)` (`peerAccess` an explicit level instead of auto); `udp.enable(false)` leaves it off until enabled; `udp.maxCalls(n)`, the calls in flight to other nodes (default 8, §5.19).
 
@@ -1431,7 +1431,7 @@ Writes applied at a network time rather than when they arrive (2026-11-13, balle
   Timed stream writes keep their order without a sequence on the wire: `stream()` keeps `at` strictly increasing per node, moving a write at or before the previous one's time to 1 µs after it, so the node's queue sorts by `at`, stably.
   Without a scheduler (no Clock), a timed write is refused (`not_allowed`), and so it is before the Clock is synchronized, so a master knows.
   `"at"` makes the envelope strict (TesserAPI 7c85168), so a node on a TesserAPI that predates it refuses the write (`unknown_option`) rather than applying it on arrival; `view=info` lists the feature `at`.
-- **On the node:** NetworkClock is TesserAPI's scheduler (`api.setScheduler()`, TesserAPI 7c85168): a queue ordered by local time, then arrival, bounded (64 writes, 8 KB of paths and values; `busy` beyond), applied through `api.applyTimed()` by a task of its own (the platform's `Alarm`: `tk_clock`, priority 6 above the device's 5, 6 KB of stack, woken by an `esp_timer` at the first write's time), under the API lock, as the client that sent it (its device for TesserAPI's writer tracking, its `persist`).
+- **On the node:** NetworkClock is TesserAPI's scheduler (`api.setScheduler()`, TesserAPI 7c85168): a queue ordered by local time, then arrival, bounded (64 writes, 8 KB of paths and values; `busy` beyond), applied through `api.applyTimed()` by a task of its own (the platform's `Alarm`: `tk_clock`, priority 6 above the device's 5, 6 KB of stack (a timed write runs the node's setter and its notifications, which the RAM census never exercised), woken by an `esp_timer` at the first write's time), under the API lock, as the client that sent it (its device for TesserAPI's writer tracking, its `persist`).
   Without an alarm (the host), the device's task applies them each period.
   A write the lock held up past its time is applied all the same, its lateness in `writes/lateMax`: the state must end as written.
   Whatever holds the lock for long delays them all: an application's save (ballet-photophonique's recorder) copies under the lock and writes outside it.
@@ -1734,7 +1734,7 @@ CI enforces the room left in the app partition (§13: every release's image leav
 | Flash: the UI | TesserUI's `ui.js`, ≤ 65 KB gzipped (Leo raised it from 60 KB on 2026-10-14; the launcher's `launcher.js` isn't served by devices), with its widgets' chunk ≤ 70 KB (Leo, 2026-10-22; TesserUI dde641f: 54 KB and 67 KB) |
 | Flash: an application with every first-release service, Wi-Fi and HTTP | ≤ 1.25 MB, to fit Arduino's default partition table |
 | RAM at rest, above Wi-Fi and `esp_http_server` | ≤ 12 KB, the task's stack included: a target, not met (below) |
-| Stack | TesserKIT's task: 6 KB, the HTTP server's 6 KB (Mqtt adds esp-mqtt's task, 6 KB, and its publishing task, 4 KB) |
+| Stack | TesserKIT's task: 6 KB (7070 bytes with pollers), the HTTP server's 7070 bytes (Mqtt adds esp-mqtt's task, 6 KB, and its publishing task, 4 KB) |
 
 **Measured** (2026-10-10, ESP-IDF 6.1-dev, ESP32, `-Os`): `examples/idf/minimal` against its `-DFOOTPRINT_BASELINE=1` build, the same application on TesserAPI, TesserUI and a plain Wi-Fi station.
 
@@ -1777,7 +1777,7 @@ CI enforces the room left in the app partition (§13: every release's image leav
 
 **Ethernet on hardware** (2026-10-13, a Gledopto GL-C-611WL on a router, `examples/idf/full -DETHERNET_BOARD=gledopto`, ESP-IDF 6.1-dev): a firmware upload of 1.7 MB at 170 KB/s (Wi-Fi: 70 KB/s), a file upload of 300 KB at 129 KB/s.
 Heap at rest 30 to 32 KB free (45 KB without Ethernet, so Ethernet takes about 18 KB: its DMA buffers, 10 + 10 of 512 B, its receive task and lwIP's interface), 13.9 KB at the lowest during the file upload.
-The receive task (`emac_rx`) used 1 KB of its stack through that upload, an Art-Net flood (165 frames a second on four universes) and 27 API reads a second, so TesserKIT gives it 2.5 KB rather than ESP-IDF's 4 KB (1.5 KB of headroom for its error logs): the same load then left 15.5 KB at the lowest.
+The receive task (`emac_rx`) used 1 KB of its stack through that upload, an Art-Net flood (165 frames a second on four universes) and 27 API reads a second (the 2026-12-06/07 census peaked it at 996 B), so TesserKIT gives it 2020 bytes rather than ESP-IDF's 4 KB (1 KB of headroom for its error logs): the same load then left 15.5 KB at the lowest.
 
 **Files on hardware** (2026-10-12, DEVKIT-V3, `examples/idf/full`): uploads of 100 KB at about 40 KB/s (LittleFS writes; firmware uploads, which erase up front, go at 70 KB/s), downloads at about 110 KB/s.
 
@@ -1796,7 +1796,7 @@ NowTP takes about 25 KB while running, an MQTT session 15 KB, and an HTTPS conne
 - **Settings in memory:** Backup's download and stored backups reserve the persisted state's text from the same budget (measured first, then one block of its size: TesserAPI 5bfd30a), a restore its parsed document (twice the text, in pieces), and a stored backup's restore its file's text (`Files::read()`, one block), each held while the buffer lives; refused, they answer `busy` ("not enough free memory ..."), and nothing changes.
 - **Plain downloads wait for memory too:** a plain HTTP download reserves 16 KB the same way (`not enough free memory for a download now`, about 24 KB free with the floor): its task and the client's buffers took a Gledopto with every service and Ethernet (18 KB free) down to 268 bytes, one allocation from an abort (2026-10-14).
 - **What the full example gives up for it:** mbedTLS allocates its buffers as it needs them and frees the certificates once verified, six Wi-Fi receive buffers rather than ten (a little less throughput under load), and NimBLE configured as a one-client peripheral (§5.10).
-  The HTTP server's stack is 6 KB rather than 8 (3 KB used).
+  The HTTP server's stack is 7070 bytes: the 2026-12-06/07 census peaked it at 5656 B under the e2e suites, 488 B short of the old 6 KB.
 - **TLS and Wi-Fi as the device uses them** (2026-10-28, from the review of 2026-10-27): every profile builds mbedTLS as a TLS client only (nothing in TesserKIT, TesserAPI or TesserUI serves TLS), without the Brainpool, secp256k1 and secp521r1 curves, CRL and CSR parsing, PEM writing and PKCS#7, and Wi-Fi without enterprise (802.1X) networks, which Network has no settings for.
   The `full` profile also takes ESP-IDF's common CA bundle (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`: Amazon, DigiCert, GlobalSign, Go Daddy, Google, IdenTrust, ISRG, Sectigo and USERTrust roots, which GitHub's are) rather than the full one: 14 KB rather than 56 KB, but a broker whose root isn't in it fails its handshake; `classic` and `psram` keep the full bundle.
   Measured on ESP32 (local ESP-IDF 6.2): the full image 52.5 KB smaller (the ESP32-S3's too), classic 14 KB.

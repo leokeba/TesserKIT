@@ -84,10 +84,10 @@ bool newRmii(const EthernetBoard& b, eth_mac_config_t& macConfig, esp_eth_mac_t*
         gpio_set_level(pin, 1);
         vTaskDelay(pdMS_TO_TICKS(20));  // the oscillator settles
     }
-    // ESP-IDF's 4 KB is far more than the receive task uses (1 KB under
-    // load on a GL-C-611WL, DESIGN.md section 11); the rest is headroom
-    // for its error logs.
-    macConfig.rx_task_stack_size = 2560;
+    // The 2026-12-06/07 census peaked this task at 996 B under load on a
+    // GL-C-611WL (DESIGN.md section 11 saw 1 KB): 996 + 1 KB beats its 25%,
+    // and the rest is headroom for its error logs.
+    macConfig.rx_task_stack_size = 2020;
     eth_esp32_emac_config_t emac = ETH_ESP32_EMAC_DEFAULT_CONFIG();
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0)
     emac.smi_gpio.mdc_num = b.mdc;

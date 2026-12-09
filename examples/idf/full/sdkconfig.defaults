@@ -118,3 +118,16 @@ CONFIG_LWIP_AUTOIP=y
 CONFIG_LWIP_IPV6=n
 # NowTP's Streams: neither TesserKIT nor TesserAPI opens one (NowTP d0af51b).
 CONFIG_NOWTP_NO_STREAMS=y
+# Task stacks sized from the 2026-12-06/07 RAM census: each stack goes to
+# its measured peak plus 1 KB or 25%, whichever is more, and ESP-IDF's own
+# defaults stay unless the census shows them more than half unused. The peaks
+# (classic, classic-gledopto and full on devkit-2 and gledopto-c, under the
+# e2e suites): the mdns task 1940 B of 4096, the TCP/IP task 1692 of 3584
+# (CONFIG_LWIP_TCPIP_TASK_STACK_SIZE 3072 plus ESP-IDF's 512), the event loop
+# task 1008 of 2816 (2304 + 512) and NimBLE's host task 1560 of 4096. The Wi-
+# Fi driver task (6656 B, 38% used) has no Kconfig knob — its size is inside
+# ESP-IDF's prebuilt library — so it stays.
+CONFIG_MDNS_TASK_STACK_SIZE=2964
+CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=2204
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=1520
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=2584

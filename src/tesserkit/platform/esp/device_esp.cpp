@@ -87,7 +87,9 @@ void captiveRedirect(bool on, uint32_t apIp) {
 bool Device::startServer() {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = httpPort_;
-    config.stack_size = 6144;  // measured: 3 KB used serving the interface, uploads and schemas
+    // The 2026-12-06/07 census peaked this task at 5656 B under the e2e
+    // suites (92% of the old 6144): its 25%, more than + 1 KB.
+    config.stack_size = 7070;
     config.lru_purge_enable = true;
     // What is used, never set by hand: the API (4, CORS 1, WebSocket 1), the
     // page, the bundle and its widgets' chunks (3), and the application's
@@ -145,8 +147,12 @@ void Device::wake() {
 
 bool Device::startTask() {
     // Measured: the services use 1.3 KB. A transport polled here also runs
-    // its requests here, which take up to 5 KB as in the HTTP task.
-    uint32_t stack = pollers_.empty() ? 6144 : 8192;
+    // its requests here, the same work as the HTTP task: the 2026-12-06/07
+    // census peaked this task at 5032 B under the relay work and the HTTP
+    // task at 5656 B, so it gets the HTTP task's 7070 (5656 and its 25%),
+    // not 5032's. Without pollers the 6144 stands: the census never
+    // measured that shape.
+    uint32_t stack = pollers_.empty() ? 6144 : 7070;
     // Their work runs at the priority their own tasks had (NowTP's and the
     // HTTP server's, 5): at 3, a relay through a gateway waits behind the
     // HTTP task that feeds it (DESIGN.md section 4.2).
