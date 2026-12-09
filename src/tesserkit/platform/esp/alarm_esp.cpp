@@ -18,8 +18,12 @@ public:
     // Above the device's task (5): a write isn't held up by a service's tick.
     static constexpr UBaseType_t kPriority = 6;
     // applyTimed() parses the value and runs the node's setter and its
-    // notifications.
-    static constexpr uint32_t kStackBytes = 6144;
+    // notifications: 3024 bytes measured under a timeline of timed writes to
+    // a node whose setter emits a ui.toast event, with WebSocket subscribers
+    // connected (the census high-water, 2026-12-09), at max(peak + 1 KB,
+    // peak x 1.25); before that it was 6144 by guess, the task's idle peak
+    // being 460 bytes (the RAM census never exercised a timed write).
+    static constexpr uint32_t kStackBytes = 4048;
 
     bool begin(std::function<void()> fire) override {
         if (task_) return true;
