@@ -7,6 +7,7 @@
 // message per pass of its task, which waits up to a second for input.
 #if defined(ESP_PLATFORM)
 
+#include "tesser/platform.h"
 #include "tesserkit/platform.h"
 
 #if __has_include("mqtt_client.h")
@@ -46,6 +47,7 @@ struct Session {
     std::atomic<bool> live{true};
     std::atomic<bool> connected{false};
     std::atomic<size_t> queuedBytes{0};
+    std::atomic<uint32_t> droppedMessages{0};  // received messages refused for want of room, warned with the count
     esp_mqtt_client_handle_t handle = nullptr;
     QueueHandle_t queue = nullptr;  // messages for its publishing task
     // The session's bytes (Mqtt's reservation): released with the session,
@@ -148,14 +150,30 @@ void onEvent(void* arg, esp_event_base_t, int32_t id, void* data) {
             // A failed connection attempt: say why at once.
             if (!s->connected.load()) post(s, Event::Type::MqttDisconnected, s->error);
             break;
-        case MQTT_EVENT_DATA:
+        case MQTT_EVENT_DATA: {
             // Messages larger than the client's buffer come in pieces: not
             // commands, ignored.
             if (ev->current_data_offset == 0 && ev->data_len == ev->total_data_len) {
-                post(s, Event::Type::MqttMessage, std::string(ev->topic, static_cast<size_t>(ev->topic_len)),
-                     std::string(ev->data, static_cast<size_t>(ev->data_len)));
+                // The copies below are plain allocations on esp-mqtt's task,
+                // and on ESP-IDF without exceptions an exhausted heap aborts
+                // it: their bytes are reserved from the byte budget first, as
+                // publish() and the Wi-Fi scan reserve theirs. A broker
+                // publishing to a node at a low heap drops the message,
+                // counted and warned, rather than aborting the node.
+                size_t bytes = static_cast<size_t>(ev->topic_len) + static_cast<size_t>(ev->data_len) + 2;
+                tesser::Reservation room = tesser::reserveBytes(bytes, false);
+                if (room) {
+                    post(s, Event::Type::MqttMessage, std::string(ev->topic, static_cast<size_t>(ev->topic_len)),
+                         std::string(ev->data, static_cast<size_t>(ev->data_len)));
+                } else {
+                    uint32_t n = s->droppedMessages.fetch_add(1) + 1;
+                    tesser::logWarning("tesserkit: no memory for the MQTT message on %.*s (%u bytes): %u dropped",
+                                       ev->topic_len, ev->topic, static_cast<unsigned>(bytes),
+                                       static_cast<unsigned>(n));
+                }
             }
             break;
+        }
         default:
             break;
     }

@@ -708,6 +708,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
   Once the session stops, that task skips what is left, publishes the will, destroys the client and ends, freeing its queue: a stopped session holds no memory. esp-mqtt's own queue (`esp_mqtt_client_enqueue`) isn't used: its task sends one queued message per pass and waits up to a second between passes.
   A message the queue refuses counts in `dropped`.
   Its strings are moved in, not copied, and their bytes are reserved from TesserAPI's byte budget while they wait: refused when the heap nears its floor, rather than a queue of 16 KB growing into it.
+  A received message reserves its copy the same way first: esp-mqtt's event handler builds the topic and payload strings on its own task, where a plain allocation on an exhausted heap aborts, so short of the bytes the message is dropped and the drop warned with its size and the session's count, never posted.
 - **Memory:** a session reserves its memory from the byte budget before it starts: `kTlsBytes` over TLS (below), `Mqtt::kSessionBytes` (12 KB: esp-mqtt's task, the publishing task, the client's buffers) plain, which it couldn't before.
   Refused, `error` says so (`not enough free memory for MQTT now`) and the client tries again 10 s later.
   The platform's session holds the reservation until it has ended, so on a restart the old session's teardown (its task ends asynchronously, after its will) and the new session's connection never count on the same heap.
