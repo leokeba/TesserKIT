@@ -36,6 +36,27 @@ TEST(backup_download) {
     CHECK_EQ(r.download("/sys/backup/settings", false).status, Status::Unauthorized);
 }
 
+// A settings download's source reports how many bytes it will send
+// (FileTransfer::size() → StringSource::size(), backup.cpp:23).
+TEST(backup_download_reports_its_size) {
+    BackupRig r;
+    r.net.defaultNetwork("Home", "hunter22");
+    CHECK(r.dev.begin());
+    r.set("/app/level", "4");
+    rig::Reply d = r.download("/sys/backup/settings", true);
+    CHECK_EQ(d.status, Status::Ok);
+    CHECK(!d.body.empty());
+    {
+        // Its source reports the size it will send.
+        tesser::FileTransfer t(r.dev.api());
+        tesser::Client c;
+        c.authenticated = true;
+        tesser::StringReply reply;
+        CHECK(t.openDownload("/sys/backup/settings", c, reply) == tesser::FileTransfer::Open::Ok);
+        CHECK_EQ(t.size(), static_cast<int64_t>(d.body.size()));
+    }
+}
+
 TEST(backup_restore) {
     BackupRig r;
     CHECK(r.dev.begin());
