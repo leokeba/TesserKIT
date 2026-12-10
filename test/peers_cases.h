@@ -310,6 +310,34 @@ TEST(peers_restart_after_a_loss_is_told) {
     CHECK_EQ(r.lost.size(), 1u);
 }
 
+// The same restart after a loss with no grace (DESIGN §5.19): the silent loss
+// is told at once, and the restart within it is told too, so onDeviceLost()
+// hears "silent" then "restarted" - the restart is not swallowed just because
+// the device is back at once.
+TEST(peers_restart_after_a_loss_without_grace_is_told) {
+    PeersRig r;  // no grace(): it stays 0, losses are told at once
+    r.start();
+    r.discoverOverNowTp();
+    CHECK_EQ(r.fromPeer(Op::Set, "/lamp/on", "true").status, Status::Ok);
+    // Lost over both transports (Silent), one route at a time so the device is
+    // told once: NowTP first (UDP still reaches it, so not told), then UDP,
+    // the last route - told at once, no grace to wait out.
+    r.now()->forgetPeer(PeersRig::mac(kPeerMac), tesser::PeerLoss::Silent);
+    r.pumpAll(500);
+    CHECK(r.lost.empty());  // still reachable over UDP
+    r.link()->endpoint().forgetPeer(r.other, tesser::PeerLoss::Silent);
+    r.pumpAll(500);
+    CHECK_EQ(r.lost.size(), 1u);
+    if (!r.lost.empty()) CHECK_EQ(r.lost[0], std::string(1, char(0x7c)) + "silent");
+    // It restarts: a new boot nonce over UDP, back at once.
+    r.peer->start(0x9100);
+    r.peer->advertise();
+    r.pumpAll(500);
+    // The restart is told too, though the device is back at once (DESIGN §5.19).
+    CHECK_EQ(r.lost.size(), 2u);
+    if (r.lost.size() == 2) CHECK_EQ(r.lost[1], std::string(1, char(0x7c)) + "restarted");
+}
+
 // Losses while a device waits out its grace: a second loss — another
 // transport reporting the same device in the same tick window — doesn't
 // queue it twice (the first loss's reason stands). A final event ends the
