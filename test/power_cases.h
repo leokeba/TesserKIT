@@ -259,6 +259,27 @@ TEST(battery_adc_without_pins) {
     CHECK_EQ(r.get("/sys/battery/charging").status, Status::NotFound);
 }
 
+// The ADC stops answering after a first sample (a divider that died, or a pin
+// the build lost): tick() still updates charging, holding voltage and soc.
+// battery.cpp:127-128.
+TEST(battery_adc_read_fails_after_a_sample) {
+    BatteryRig r;
+    r.fake.pins.mv[35] = 1950;
+    r.fake.pins.level[4] = true;  // CHRG high: not charging
+    r.battery.adc(35).chargingPin(4);
+    CHECK(r.dev.begin());
+    r.step();
+    CHECK_EQ(r.value("/sys/battery/charging"), "false");
+    auto v0 = r.value("/sys/battery/voltage");
+    auto s0 = r.value("/sys/battery/soc");
+    r.fake.pins.mv.erase(35);  // analogMv now fails (fake_platform.h:904-906)
+    r.fake.pins.level[4] = false;
+    r.run(1100);
+    CHECK_EQ(r.value("/sys/battery/charging"), "true");
+    CHECK_EQ(r.value("/sys/battery/voltage"), v0);
+    CHECK_EQ(r.value("/sys/battery/soc"), s0);
+}
+
 TEST(battery_from_the_application_and_low_warning) {
     BatteryRig r;
     r.battery.lowAt(20);
