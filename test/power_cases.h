@@ -245,6 +245,20 @@ TEST(battery_charge_pin_unreadable) {
     CHECK_EQ(r.value("/sys/battery/voltage"), "0");
 }
 
+// A battery with only an ADC pin in a build without Pins: describe() links the
+// ADC driver (espPins(), null on the host), so start() finds no voltage source
+// (adcOk_ false) and tick() never samples. battery.cpp:76.
+TEST(battery_adc_without_pins) {
+    BatteryRig r;
+    r.battery.adc(34);
+    r.dev.platform().pins = nullptr;  // a build without Pins
+    CHECK(r.dev.begin());
+    r.step();
+    CHECK_EQ(r.value("/sys/battery/soc"), "0");
+    CHECK_EQ(r.value("/sys/battery/voltage"), "0");
+    CHECK_EQ(r.get("/sys/battery/charging").status, Status::NotFound);
+}
+
 TEST(battery_from_the_application_and_low_warning) {
     BatteryRig r;
     r.battery.lowAt(20);
