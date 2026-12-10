@@ -37,7 +37,10 @@ private:
 
     std::vector<uint16_t> syncAddresses_;  // seen in data packets, under lock_
     UdpGroups* groups_ = nullptr;
-    std::vector<uint32_t> joined_;         // the groups asked for the socket
+    std::vector<uint32_t> wanted_;  // the groups wanted this period: cleared
+                                    // and refilled by ticked(), its capacity
+                                    // kept, so a tick at rest allocates nothing
+    std::vector<uint32_t> joined_;  // the groups asked for the socket
     uint32_t joinedAtMs_ = 0;
     uint32_t joinedAddress_ = 0;  // the device's address then
 };

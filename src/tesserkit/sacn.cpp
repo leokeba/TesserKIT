@@ -60,20 +60,20 @@ void Sacn::opened() {
 }
 
 void Sacn::ticked(uint32_t nowMs) {
-    std::vector<uint32_t> wanted;
+    wanted_.clear();  // the capacity stays: a tick at rest allocates nothing
     {
         tesser::MutexGuard g(lock_);
-        for (const Track& t : tracks_) wanted.push_back(group(t.universe));
+        for (const Track& t : tracks_) wanted_.push_back(group(t.universe));
         for (uint16_t a : syncAddresses_) {
-            if (std::find(wanted.begin(), wanted.end(), group(a)) == wanted.end()) wanted.push_back(group(a));
+            if (std::find(wanted_.begin(), wanted_.end(), group(a)) == wanted_.end()) wanted_.push_back(group(a));
         }
     }
     uint32_t address = dev_.address();
-    if (!groups_ || (wanted == joined_ && address == joinedAddress_ && nowMs - joinedAtMs_ < kRejoinMs)) return;
-    joined_ = wanted;
+    if (!groups_ || (wanted_ == joined_ && address == joinedAddress_ && nowMs - joinedAtMs_ < kRejoinMs)) return;
+    joined_ = wanted_;
     joinedAddress_ = address;
     joinedAtMs_ = nowMs;
-    groups_->set(*socket_, wanted);
+    groups_->set(*socket_, wanted_);
 }
 
 void Sacn::received(const uint8_t* buf, size_t n, uint32_t ip, uint64_t atUs) {

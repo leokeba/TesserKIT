@@ -5,6 +5,7 @@
 
 #include <vector>
 
+#include "alloc_cap.h"
 #include "artnet_cases.h"
 #include "rig.h"
 
@@ -424,6 +425,24 @@ TEST(sacn_sync_packets_reach_the_sink) {
         CHECK_EQ(r.sink.syncs[0].address, 7000);
         CHECK_EQ(r.sink.syncs[0].source, 0xC0A80165u);
     }
+}
+
+// At rest, a device period allocates nothing for the groups' wanted list:
+// it is a member, cleared and reused, its capacity kept (sacn.cpp's ticked()).
+// 50 periods (a second) inside a 64 KB heap, as a classic ESP32's without
+// PSRAM.
+TEST(sacn_ticked_does_not_allocate) {
+    SacnRig r;
+    r.sacn.sink(&r.sink);
+    CHECK(r.dev.begin());
+    r.settle();
+    long long allocations;
+    {
+        alloccap::Heap h(64 * 1024);
+        for (int i = 0; i < 50; i++) r.step();
+        allocations = h.allocations();
+    }
+    CHECK(allocations < 5);
 }
 
 }  // namespace sacn_cases
