@@ -471,6 +471,7 @@ struct AccountsRig : PeersRig {
     int logins = 0, wrongLogins = 0;
     bool secret = false;
     bool noAccounts = false;  // the node has no accounts: logins answer NotFound
+    bool busy = false;        // the node's login fails otherwise: Internal, with a message
 
     AccountsRig() {
         peerApi.object("secret").value("on", secret).writeAccess(tesser::Access::Admin);
@@ -478,6 +479,7 @@ struct AccountsRig : PeersRig {
         a.action("login", [this](const tesserkit::Credentials& c, tesser::Call& call) {
             logins++;
             if (noAccounts) return call.fail(Status::NotFound, "the node has no accounts");
+            if (busy) return call.fail(Status::Internal, "node is busy");
             if (c.name != "show" || c.password != "pw") {
                 wrongLogins++;
                 return call.fail(Status::Unauthorized, "wrong name or password");
@@ -574,6 +576,23 @@ TEST(peers_sign_in_when_the_node_has_no_accounts) {
     CHECK_EQ(r.writeSecret(), Status::Unauthorized);
     r.run(65000);  // not retried: the node would answer the same forever
     CHECK_EQ(r.logins, 1);
+}
+
+// A login that fails otherwise (an internal error, a bad request): Peers
+// tells the node's reason and retries after kSignInRetryMs — unlike a wrong
+// password, which the node would lock sign-ins out over.
+TEST(peers_sign_in_retries_a_failed_login) {
+    AccountsRig r;
+    r.busy = true;
+    r.peers.account("show", "pw");
+    r.start();
+    CHECK_EQ(r.logins, 1);
+    CHECK_EQ(r.status("signIn"), "\"couldn't sign in: node is busy\"");  // the node's reason
+    r.run(20000);  // not yet: kSignInRetryMs is 30 s, and the credentials stand
+    CHECK_EQ(r.logins, 1);
+    r.run(15000);
+    CHECK_EQ(r.logins, 2);  // retried with the same credentials
+    CHECK_EQ(r.status("signIn"), "\"couldn't sign in: node is busy\"");
 }
 
 }  // namespace peers_cases
