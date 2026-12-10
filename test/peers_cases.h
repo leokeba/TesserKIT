@@ -279,6 +279,37 @@ TEST(peers_grace_does_not_wait_for_a_restart) {
     CHECK(r.set("/sys/peers/grace", "60001").status != Status::Ok);
 }
 
+// A restart right after another loss is told (DESIGN §5.19: a restart counts
+// even when the device is back at once; a restarted loss is told at once and
+// ends a grace wait). The device is lost over both transports (Silent, queued
+// by the grace), then restarts within it with a new boot nonce: onDeviceLost()
+// hears "restarted" at once, and the queued "silent" never fires.
+// TODO: TesserAPI's DatagramEndpoint::dropPeer (datagram_peers.cpp) raises
+// onPeerLost_ only when the peer was online at the drop, so a Restarted right
+// after a Silent is swallowed there; the fix goes in that layer.
+TEST(peers_restart_after_a_loss_is_told) {
+    PeersRig r;
+    r.peers.grace(5000);
+    r.start();
+    r.discoverOverNowTp();
+    CHECK_EQ(r.fromPeer(Op::Set, "/lamp/on", "true").status, Status::Ok);
+    // Lost over both transports (Silent): the grace queues it, not told yet.
+    r.link()->endpoint().forgetPeer(r.other, tesser::PeerLoss::Silent);
+    r.now()->forgetPeer(PeersRig::mac(kPeerMac), tesser::PeerLoss::Silent);
+    r.pumpAll(500);
+    CHECK(r.lost.empty());  // waiting out the grace
+    // It restarts within the grace: a new boot nonce over UDP, back at once.
+    r.peer->start(0x9100);
+    r.peer->advertise();
+    r.pumpAll(500);
+    // Told at once with the restart, which ends the wait (DESIGN §5.19).
+    CHECK_EQ(r.lost.size(), 1u);
+    if (!r.lost.empty()) CHECK_EQ(r.lost[0], std::string(1, char(0x7c)) + "restarted");
+    // The queued silent never fires once the grace has run out.
+    r.pumpAll(6000);
+    CHECK_EQ(r.lost.size(), 1u);
+}
+
 // Losses while a device waits out its grace: a second loss — another
 // transport reporting the same device in the same tick window — doesn't
 // queue it twice (the first loss's reason stands). A final event ends the
