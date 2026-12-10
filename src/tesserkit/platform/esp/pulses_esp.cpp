@@ -17,6 +17,7 @@
 #include "esp_timer.h"
 #include "esp_idf_version.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hal/gpio_ll.h"
 #include "sdkconfig.h"
@@ -60,11 +61,18 @@ public:
         // callback: core 1, away from Wi-Fi, whose driver holds core 0's
         // interrupts for hundreds of µs (a 500 µs pulse ended 600 µs late
         // there on a Gledopto).
+        // The helper answers on a semaphore of this call's own, waited for
+        // without a timeout (it always gives it): the caller's task
+        // notification also carries Device::wake(), so a wake pending when
+        // begin() runs used to end the wait at once, and the helper then
+        // wrote into this frame after it was gone.
         Setup setup;
         setup.self = this;
-        setup.caller = xTaskGetCurrentTaskHandle();
-        if (xTaskCreatePinnedToCore(startTimer, "tk_pulses", 3072, &setup, 5, nullptr, kCore) != pdPASS ||
-            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) == 0 || !setup.timer) {
+        setup.done = xSemaphoreCreateBinaryStatic(&setup.doneBuffer);
+        bool created = xTaskCreatePinnedToCore(startTimer, "tk_pulses", 3072, &setup, 5, nullptr, kCore) == pdPASS;
+        if (created) xSemaphoreTake(setup.done, portMAX_DELAY);
+        vSemaphoreDelete(setup.done);
+        if (!created || !setup.timer) {
             ESP_LOGE(kTag, "pulses on GPIO %d: the timer didn't start", pin);
             return false;
         }
@@ -122,7 +130,8 @@ public:
 private:
     struct Setup {
         EspPulses* self = nullptr;
-        TaskHandle_t caller = nullptr;
+        StaticSemaphore_t doneBuffer;
+        SemaphoreHandle_t done = nullptr;
         gptimer_handle_t timer = nullptr;
     };
     static constexpr BaseType_t kCore = portNUM_PROCESSORS > 1 ? 1 : 0;
@@ -149,7 +158,7 @@ private:
                 gptimer_del_timer(t);
             }
         }
-        xTaskNotifyGive(setup->caller);
+        xSemaphoreGive(setup->done);
         vTaskDelete(nullptr);
     }
 
