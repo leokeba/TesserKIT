@@ -279,6 +279,40 @@ TEST(peers_grace_does_not_wait_for_a_restart) {
     CHECK(r.set("/sys/peers/grace", "60001").status != Status::Ok);
 }
 
+// Losses while a device waits out its grace: a second loss — another
+// transport reporting the same device in the same tick window — doesn't
+// queue it twice (the first loss's reason stands). A final event ends the
+// wait at once: a refused pairing key is final, the device is told it is
+// gone, and the queued loss never fires after the grace has run out.
+TEST(peers_grace_dedups_and_a_refused_key_ends_the_wait) {
+    PeersRig r;
+    r.peers.grace(5000);
+    r.start();
+    r.discoverOverNowTp();
+    // The other node writes here over both transports, so both know it.
+    CHECK_EQ(r.fromPeer(Op::Set, "/lamp/on", "true").status, Status::Ok);
+    auto done = std::make_shared<bool>(false);
+    r.peerNow->request(PeersRig::mac(kSelfMac), Op::Set, "/lamp/on", "false",
+                       [done](Status, JsonVariantConst) { *done = true; });
+    r.pumpAll();
+    CHECK(*done);
+    // Both lose it before the next pump: UDP goes silent, NowTP forgets it.
+    // The device is queued once — the second loss finds it already waiting.
+    r.link()->endpoint().forgetPeer(r.other, tesser::PeerLoss::Silent);
+    r.now()->forgetPeer(PeersRig::mac(kPeerMac), tesser::PeerLoss::Lost);
+    r.pumpAll(500);
+    CHECK(r.lost.empty());  // waiting out the grace, not told yet
+    // NowTP can't authenticate it either: a final event, told at once, and
+    // it takes the queued loss with it.
+    r.now()->forgetPeer(PeersRig::mac(kPeerMac), tesser::PeerLoss::AuthFailed);
+    r.pumpAll(500);
+    CHECK_EQ(r.lost.size(), 1u);
+    if (!r.lost.empty()) CHECK_EQ(r.lost[0], std::string(1, char(0x7c)) + "auth_failed");
+    // The grace ran out with nothing left queued: no second telling.
+    r.pumpAll(6000);
+    CHECK_EQ(r.lost.size(), 1u);
+}
+
 // NowTP can't authenticate the node (another pairing key): a toast that says
 // so, though UDP still reaches it, and the device isn't counted as gone.
 TEST(peers_wrong_pairing_key_is_told) {
