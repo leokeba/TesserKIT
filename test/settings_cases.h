@@ -651,4 +651,32 @@ TEST(settings_kept_before_an_update_not_twice) {
     CHECK_EQ(r.value("/app/level"), "4");
 }
 
+// A record NVS refused is erased once every value is back at its default
+// (persistence removes the record then). The refusal must go with it: a
+// status that still says "not saved" would tell of a record no longer there.
+TEST(settings_refusal_goes_with_the_erased_record) {
+    SettingsRig r;
+    r.fake.fs.present = false;  // the settings in NVS, where the capacity is
+    r.dev.settingsCapacity(8192);
+    CHECK(r.dev.begin());
+    CHECK(!r.dev.settingsOnFiles());
+    r.run(2500);
+    CHECK_EQ(r.set("/app/note", "\"hello\"").status, Status::Ok);
+    r.run(2500);
+    CHECK_EQ(r.fake.nvs.records.count("app"), 1u);
+    // A note NVS couldn't rewrite beside the other records: refused, and the
+    // stored one stays (settings_store.cpp:69-78).
+    CHECK_EQ(r.set("/app/note", "\"" + std::string(2000, 'n') + "\"").status, Status::Ok);
+    r.run(2500);
+    CHECK(r.value("/sys/status/settings").find("not saved") != std::string::npos);
+    CHECK(r.fake.nvs.records["app"].find("hello") != std::string::npos);
+    // Every value back at its default: the record goes, and the refusal
+    // with it (settings_store.cpp:126-130) — no status for a record no
+    // longer there.
+    CHECK_EQ(r.set("/app/note", "\"\"").status, Status::Ok);
+    r.run(2500);
+    CHECK_EQ(r.fake.nvs.records.count("app"), 0u);
+    CHECK(r.value("/sys/status/settings").find("not saved") == std::string::npos);
+}
+
 }  // namespace settings_cases
