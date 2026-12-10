@@ -665,14 +665,13 @@ TEST(settings_refusal_goes_with_the_erased_record) {
     r.run(2500);
     CHECK_EQ(r.fake.nvs.records.count("app"), 1u);
     // A note NVS couldn't rewrite beside the other records: refused, and the
-    // stored one stays (settings_store.cpp:69-78).
+    // stored one stays.
     CHECK_EQ(r.set("/app/note", "\"" + std::string(2000, 'n') + "\"").status, Status::Ok);
     r.run(2500);
     CHECK(r.value("/sys/status/settings").find("not saved") != std::string::npos);
     CHECK(r.fake.nvs.records["app"].find("hello") != std::string::npos);
     // Every value back at its default: the record goes, and the refusal
-    // with it (settings_store.cpp:126-130) — no status for a record no
-    // longer there.
+    // with it: no status for a record no longer there.
     CHECK_EQ(r.set("/app/note", "\"\"").status, Status::Ok);
     r.run(2500);
     CHECK_EQ(r.fake.nvs.records.count("app"), 0u);

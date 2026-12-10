@@ -247,7 +247,7 @@ TEST(battery_charge_pin_unreadable) {
 
 // A battery with only an ADC pin in a build without Pins: describe() links the
 // ADC driver (espPins(), null on the host), so start() finds no voltage source
-// (adcOk_ false) and tick() never samples. battery.cpp:76.
+// (adcOk_ false) and tick() never samples.
 TEST(battery_adc_without_pins) {
     BatteryRig r;
     r.battery.adc(34);
@@ -261,7 +261,6 @@ TEST(battery_adc_without_pins) {
 
 // The ADC stops answering after a first sample (a divider that died, or a pin
 // the build lost): tick() still updates charging, holding voltage and soc.
-// battery.cpp:127-128.
 TEST(battery_adc_read_fails_after_a_sample) {
     BatteryRig r;
     r.fake.pins.mv[35] = 1950;
@@ -272,7 +271,7 @@ TEST(battery_adc_read_fails_after_a_sample) {
     CHECK_EQ(r.value("/sys/battery/charging"), "false");
     auto v0 = r.value("/sys/battery/voltage");
     auto s0 = r.value("/sys/battery/soc");
-    r.fake.pins.mv.erase(35);  // analogMv now fails (fake_platform.h:904-906)
+    r.fake.pins.mv.erase(35);  // analogMv now fails
     r.fake.pins.level[4] = false;
     r.run(1100);
     CHECK_EQ(r.value("/sys/battery/charging"), "true");

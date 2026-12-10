@@ -349,12 +349,10 @@ TEST(udp_interfaces) {
     CHECK_EQ(int(f.fake.udpApi.interfaces), 5);
 }
 
-// The fluent setters port(), peerAccess() and mountPeers() (udp_api.cpp:40-42,
-// 45-47, 70-72) configure UdpApi before it starts; no host test configures them
-// today (2026-11-30 gap report). Scenario: set the three on the service before
-// online(); the transport binds the configured port (not the default 8484) and
-// the tree reports the peerAccess level and the mountPeers switch, each moved
-// off its default.
+// The fluent setters port(), peerAccess() and mountPeers() configure UdpApi
+// before it starts: set on the service before online(), the transport binds
+// the configured port (not the default 8484) and the tree reports the
+// peerAccess level and the mountPeers switch, each moved off its default.
 TEST(udp_fluent_setters_configure_the_service) {
     UdpRig r;
     r.udp.port(9000).peerAccess(tesser::Access::User).mountPeers(false);

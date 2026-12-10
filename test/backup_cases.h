@@ -37,7 +37,7 @@ TEST(backup_download) {
 }
 
 // A settings download's source reports how many bytes it will send
-// (FileTransfer::size() → StringSource::size(), backup.cpp:23).
+// (FileTransfer::size() → StringSource::size()).
 TEST(backup_download_reports_its_size) {
     BackupRig r;
     r.net.defaultNetwork("Home", "hunter22");
