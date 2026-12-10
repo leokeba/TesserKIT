@@ -470,12 +470,14 @@ struct AccountsRig : PeersRig {
     int token = 1;  // the valid one is "tok-<token>"
     int logins = 0, wrongLogins = 0;
     bool secret = false;
+    bool noAccounts = false;  // the node has no accounts: logins answer NotFound
 
     AccountsRig() {
         peerApi.object("secret").value("on", secret).writeAccess(tesser::Access::Admin);
         auto& a = peerApi.object("sys").object("auth");
         a.action("login", [this](const tesserkit::Credentials& c, tesser::Call& call) {
             logins++;
+            if (noAccounts) return call.fail(Status::NotFound, "the node has no accounts");
             if (c.name != "show" || c.password != "pw") {
                 wrongLogins++;
                 return call.fail(Status::Unauthorized, "wrong name or password");
@@ -555,6 +557,23 @@ TEST(peers_wrong_password_isnt_retried) {
     r.run(1000);
     CHECK_EQ(r.status("signIn"), "\"\"");
     CHECK_EQ(r.status("access"), "\"\"");
+}
+
+// The node has no accounts: its login answers Status::NotFound. Peers stops
+// signing in then (the node would answer the same forever, and locking
+// sign-ins out after failures is the node's job, not ours) and tells the
+// reason in /sys/peers' signIn.
+TEST(peers_sign_in_when_the_node_has_no_accounts) {
+    AccountsRig r;
+    r.noAccounts = true;
+    r.peers.account("show", "pw");
+    r.start();
+    CHECK_EQ(r.logins, 1);
+    CHECK_EQ(r.status("signIn"), "\"the node has no accounts\"");
+    CHECK_EQ(r.status("access"), "\"\"");  // no token: nothing an admin may do
+    CHECK_EQ(r.writeSecret(), Status::Unauthorized);
+    r.run(65000);  // not retried: the node would answer the same forever
+    CHECK_EQ(r.logins, 1);
 }
 
 }  // namespace peers_cases
