@@ -188,6 +188,7 @@ tk flash devkit-2 ~/.cache/tesserkit/build/build-hardware-esp32
 
 The boards file and the board commands are the same whichever repository you are in.
 `$TK_CMAKE_ARGS` adds options to every host configure (`tk test`, `tk check`): the bench uses it for FetchContent's local copies.
+`tk test --gcc` passes them to the gcc:14 container's cmake and mounts the host paths they name, so the container configures from the same local copies.
 
 ## On the nightly bench
 
