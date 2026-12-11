@@ -352,6 +352,38 @@ TEST(settings_move_marker_nvs_save_failed) {
     CHECK_EQ(next.value("/sys/time/tz"), "\"EST5EDT\"");
 }
 
+// The filesystem can't be written — read-only, as when it is full or was
+// remounted after an error — and NVS holds nothing to move yet (only a
+// record for a node that is gone), so the move reaches the marker's save
+// and fails there (settings_store.cpp:200): the boot says the filesystem
+// couldn't be written, NVS keeps its records, and the settings run from NVS.
+TEST(settings_move_marker_fs_save_failed) {
+    std::map<std::string, std::string> nvs = {{"gone", "{\"x\":1}"}};  // no such node: not a key
+    std::string dir;
+    {
+        SettingsRig r;
+        r.fake.nvs.records = nvs;
+        CHECK_EQ(chmod(r.fake.fs.dir.c_str(), 0555), 0);  // read-only: its saves fail
+        CHECK(r.dev.begin());
+        chmod(r.fake.fs.dir.c_str(), 0755);
+        CHECK(!r.dev.settingsOnFiles());
+        CHECK(!r.files.holdsSettings());
+        CHECK_EQ(r.value("/sys/status/settings"),
+                 "\"in NVS: moving them to the filesystem failed (the filesystem couldn't be written)\"");
+        CHECK_EQ(r.fake.nvs.records["gone"], nvs["gone"]);  // the older copy, kept
+        CHECK_EQ(r.fake.nvs.records["@version"], std::to_string(tesserkit::Device::kSettingsVersion));
+        CHECK_EQ(r.records(), "");  // nothing written, the marker's save refused
+        dir = r.keepDir();
+    }
+    // The next boot, with the filesystem writable, moves on and marks NVS.
+    SettingsRig next(dir);
+    next.fake.nvs.records = nvs;
+    CHECK(next.dev.begin());
+    CHECK(next.dev.settingsOnFiles());
+    CHECK_EQ(next.value("/sys/status/settings"), "\"\"");
+    CHECK_EQ(next.fake.nvs.records[tesserkit::SettingsStore::kMoved], "1");
+}
+
 TEST(settings_in_nvs_without_a_filesystem) {
     SettingsRig r;
     r.fake.fs.present = false;
