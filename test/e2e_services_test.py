@@ -184,7 +184,66 @@ class Scripts(unittest.TestCase):
         for name in ('mqtt_command_result', 'mqtt_command_user_access'):
             self.assertIn(f'FAIL {name}', out)
             self.assertNotIn(f'PASS {name}', out)
-        self.assertIn('DONE pass=15 fail=3', out)
+        self.assertIn('DONE pass=16 fail=3', out)
+
+    def test_services_mqtt_led_restored(self):
+        # e2e_services' mqtt command cases leave /led at test values (set
+        # brightness 77 over HTTP, then 42 and on=false by MQTT command,
+        # e2e_services.py:183-195) and never restore them; /led is persisted
+        # (examples/idf/full/main/main.cpp:84-85), so the values survive reboot
+        # and reflash (verified on gledopto-c: GET /led {"on":false,
+        # "brightness":42}). Scenario, copied from test_services_mqtt_garbled_result:
+        # run `e2e_services.py --only mqtt --broker` against the MqttBroker and
+        # Server fakes, /led served from one dict the commands dirty (the fake
+        # broker's state ends at {'on': False, 'brightness': 42}); done when,
+        # after the run, GET /led on the fake device equals its pre-run value
+        # {'on': True, 'brightness': 128}.
+        # The fake broker answers every /result with an HTML page, so some
+        # checks FAIL by design (as in test_services_mqtt_garbled_result):
+        # what this case pins is that the run still puts /led back before it
+        # ends, the way mqtt_end puts the MQTT settings back.
+        python = self.paho_python()
+        initial = {'on': True, 'brightness': 128}  # broker.state's start; no command case writes it
+        led = dict(initial)
+
+        def serve():
+            s.routes['/led'] = (200, 'application/json', json.dumps(led).encode())
+
+        def on_state(state):
+            led.update(state)
+            serve()
+
+        broker = MqttBroker(on_state=on_state)
+
+        def on_write(path, method, body):
+            if path == '/led':
+                led.update(json.loads(body))  # the device applying a write
+                serve()
+            elif path == '/led/brightness':
+                broker.set_brightness(body)
+            elif path == '/sys/mqtt/prefix':
+                broker.set_prefix(json.loads(body))
+            elif path == '/sys/restart':
+                broker.restart()
+
+        s = Server({'/sys/auth/open': (200, 'application/json', b'true'),
+                    '/sys/mqtt/status': (200, 'application/json', b'{"connected": true}'),
+                    '/led': (200, 'application/json', json.dumps(led).encode())},
+                   default=HTML_PAGE, on_write=on_write)
+        try:
+            rc, out = self.run_script('e2e_services.py', s.url, '--only', 'mqtt',
+                                      '--broker', f'127.0.0.1:{broker.port}',
+                                      prefix=python)
+            final = e2e_http.Device(s.url).value('/led')
+        finally:
+            broker.stop()
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The command cases ran: the fake broker's view of the LED ended at
+        # the test values, so the check below is not vacuous.
+        self.assertEqual(broker.state, {'on': False, 'brightness': 42}, broker.state)
+        # The run left the board as it found it: GET /led is the pre-run value.
+        self.assertEqual(final, initial)
 
 
 class MqttCleanup(unittest.TestCase):

@@ -16,7 +16,9 @@ reachable at the same address from this machine and from the device: a
 device not already connected to it (MQTT_URI in the example's secrets.h) is
 pointed at it, and its MQTT settings are put back after - or left off when
 they were unreadable or an interrupted run had already pointed the device
-here, since the broker is gone between runs. The device restarts once. A
+here, since the broker is gone between runs. The LED's values are captured
+before the MQTT command cases and put back after them: /led is persisted, so
+they would survive the run. The device restarts once. A
 device with an admin account (as test/e2e_device.py leaves it) is signed in
 to with --user and --password.
 """
@@ -179,48 +181,59 @@ def test_mqtt(dev, host, port):
           (b.last(pre + '/led/brightness'), led))
     check('mqtt_status_published', b.wait(pre + '/sys/status/state') == '"online"', b.last(pre + '/sys/status/state'))
 
-    t = time.time()
-    dev.set('/led/brightness', 77)
-    check('mqtt_change_published', b.wait(pre + '/led/brightness', '77', since=t) == '77', b.last(pre + '/led/brightness'))
+    # The command cases below leave the LED at test values, and /led is
+    # persisted: the values survive a reboot and a reflash. Capture it here
+    # and put it back in the teardown, the way mqtt_end puts the MQTT
+    # settings back, so a --only mqtt run leaves the board as it found it.
+    led_before = dev.value('/led')
+    try:
+        t = time.time()
+        dev.set('/led/brightness', 77)
+        check('mqtt_change_published', b.wait(pre + '/led/brightness', '77', since=t) == '77', b.last(pre + '/led/brightness'))
 
-    t = time.time()
-    b.publish(pre + '/led/brightness/set', '42')
-    result = b.wait(pre + '/led/brightness/result', since=t)
-    check('mqtt_command_result', result and json_field(result, 'status') == 'ok', result)
-    check('mqtt_command_applied', wait_for(lambda: field(dev.value('/led'), 'brightness') == 42), dev.value('/led'))
+        t = time.time()
+        b.publish(pre + '/led/brightness/set', '42')
+        result = b.wait(pre + '/led/brightness/result', since=t)
+        check('mqtt_command_result', result and json_field(result, 'status') == 'ok', result)
+        check('mqtt_command_applied', wait_for(lambda: field(dev.value('/led'), 'brightness') == 42), dev.value('/led'))
 
-    t = time.time()
-    b.publish(pre + '/led/on/set', 'false')
-    b.wait(pre + '/led/on/result', since=t)
-    check('mqtt_command_boolean', field(dev.value('/led'), 'on') is False, dev.value('/led'))
+        t = time.time()
+        b.publish(pre + '/led/on/set', 'false')
+        b.wait(pre + '/led/on/result', since=t)
+        check('mqtt_command_boolean', field(dev.value('/led'), 'on') is False, dev.value('/led'))
 
-    t = time.time()
-    b.publish(pre + '/sys/mqtt/enabled/set', 'false')
-    result = b.wait(pre + '/sys/mqtt/enabled/result', since=t)
-    check('mqtt_command_user_access', result and json_field(result, 'status') == 'unauthorized', result)
-    check('mqtt_still_enabled', dev.value('/sys/mqtt/enabled') is True)
+        t = time.time()
+        b.publish(pre + '/sys/mqtt/enabled/set', 'false')
+        result = b.wait(pre + '/sys/mqtt/enabled/result', since=t)
+        check('mqtt_command_user_access', result and json_field(result, 'status') == 'unauthorized', result)
+        check('mqtt_still_enabled', dev.value('/sys/mqtt/enabled') is True)
 
-    # New prefix: the session restarts, the old one says offline.
-    t = time.time()
-    b.subscribe('e2e/lamp/#')
-    check('mqtt_prefix_set', dev.set('/sys/mqtt/prefix', 'e2e/lamp') == 200)
-    check('mqtt_old_session_offline', b.wait(pre + '/status', 'offline', since=t, timeout=10) == 'offline',
-          b.last(pre + '/status'))
-    check('mqtt_new_prefix_online', b.wait('e2e/lamp/status', 'online', since=t, timeout=15) == 'online',
-          b.last('e2e/lamp/status'))
-    check('mqtt_new_prefix_leaves', b.wait('e2e/lamp/led/brightness', since=t) == '42', b.last('e2e/lamp/led/brightness'))
-    dev.set('/sys/mqtt/prefix', '')
-    check('mqtt_prefix_back', b.wait(pre + '/status', 'online', since=time.time(), timeout=15) == 'online')
+        # New prefix: the session restarts, the old one says offline.
+        t = time.time()
+        b.subscribe('e2e/lamp/#')
+        check('mqtt_prefix_set', dev.set('/sys/mqtt/prefix', 'e2e/lamp') == 200)
+        check('mqtt_old_session_offline', b.wait(pre + '/status', 'offline', since=t, timeout=10) == 'offline',
+              b.last(pre + '/status'))
+        check('mqtt_new_prefix_online', b.wait('e2e/lamp/status', 'online', since=t, timeout=15) == 'online',
+              b.last('e2e/lamp/status'))
+        check('mqtt_new_prefix_leaves', b.wait('e2e/lamp/led/brightness', since=t) == '42', b.last('e2e/lamp/led/brightness'))
+        dev.set('/sys/mqtt/prefix', '')
+        check('mqtt_prefix_back', b.wait(pre + '/status', 'online', since=time.time(), timeout=15) == 'online')
 
-    # A restart: the device comes back online. It reconnects with the same
-    # client ID before the broker misses it, so whether the will shows in
-    # between is the broker's choice (a session taken over).
-    t = time.time()
-    dev.set('/sys/restart', None)
-    time.sleep(3)
-    check('mqtt_online_after_restart', b.wait(pre + '/status', 'online', since=t, timeout=60) == 'online',
-          b.last(pre + '/status'))
-    mqtt_end(dev, token)
+        # A restart: the device comes back online. It reconnects with the same
+        # client ID before the broker misses it, so whether the will shows in
+        # between is the broker's choice (a session taken over).
+        t = time.time()
+        dev.set('/sys/restart', None)
+        time.sleep(3)
+        check('mqtt_online_after_restart', b.wait(pre + '/status', 'online', since=t, timeout=60) == 'online',
+              b.last(pre + '/status'))
+        mqtt_end(dev, token)
+    finally:
+        # /led is persisted: put it back even when a check failed or the run
+        # was interrupted, and say so when it could not be restored.
+        check('mqtt_led_restored', led_before is not None
+              and dev.request('PATCH', '/led', led_before)[0] == 200, led_before)
     b.client.loop_stop()
 
 
