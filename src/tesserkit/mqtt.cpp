@@ -22,10 +22,12 @@ constexpr uint32_t kCheckMs = 1000;   // the session's state read back
 constexpr int kAnnouncePerTick = 4;   // discovery shares the queue with the states
 // Reserved before what the device's task builds, in TesserAPI's byte budget:
 // past the heap, operator new aborts it (2026-10-30, a classic ESP32 on full
-// with Bluetooth). Short of them discovery waits and a state is dropped.
+// with Bluetooth). Short of them discovery waits, a state is dropped, and a
+// command is dropped and counted.
 constexpr size_t kStateBytes = 512;      // one state's payload
 constexpr size_t kConfigBytes = 2048;    // one discovery config, in one block
 constexpr size_t kDiscoverBytes = 4096;  // the lists of paths and topics
+constexpr size_t kCommandBytes = 1024;   // a command's fixed copies: the prefix, the closure, the reply's document and out
 
 bool startsWith(const std::string& s, const char* prefix) { return s.compare(0, strlen(prefix), prefix) == 0; }
 
@@ -461,6 +463,20 @@ void Mqtt::command(const std::string& t, const std::string& payload) {
         t.compare(t.size() - kSet, kSet, "/set") != 0) {
         return;
     }
+    // What follows is plain operator new in the device's task — rel, body,
+    // the document, result, the closure's result — and the reply's document
+    // and out are built the same way when the inbox delivers the reply; on
+    // ESP-IDF without exceptions an exhausted heap aborts it. Their bytes
+    // come from the byte budget first, as the publish and discovery paths
+    // reserve theirs: short of them the command is dropped and counted,
+    // rather than aborting the node (DESIGN 5.8). The prefix built for the
+    // filter above is small and fixed, and counts here.
+    size_t bytes = kCommandBytes + 3 * t.size() + 2 * payload.size();
+    tesser::Reservation room = tesser::reserveBytes(bytes);
+    if (!room) {
+        dropped_++;
+        return;
+    }
     std::string rel = t.substr(pre.size(), t.size() - pre.size() - kSet);
     std::string body = payload;
     JsonDocument doc;
@@ -474,14 +490,19 @@ void Mqtt::command(const std::string& t, const std::string& payload) {
         serializeJson(doc, body);
     }
     std::string result = pre + rel + "/result";
-    commander_->set("/" + rel, body, [this, result](Status s, JsonVariantConst b) {
-        JsonDocument r;
-        r["status"] = tesser::toString(s);
-        r["body"] = b;
-        std::string out;
-        serializeJson(r, out);
-        send(result, std::move(out), false);
-    });
+    // The room rides with the request: the reply is built when the inbox
+    // delivers it, and the bytes go with the closure (a std::function
+    // cannot hold a move-only Reservation, so it shares one).
+    commander_->set("/" + rel, body,
+                    [this, result, room = std::make_shared<tesser::Reservation>(std::move(room))](
+                        Status s, JsonVariantConst b) {
+                        JsonDocument r;
+                        r["status"] = tesser::toString(s);
+                        r["body"] = b;
+                        std::string out;
+                        serializeJson(r, out);
+                        send(result, std::move(out), false);
+                    });
 }
 
 void Mqtt::setError(const std::string& e) {

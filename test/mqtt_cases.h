@@ -581,6 +581,56 @@ TEST(mqtt_waits_for_memory) {
     tesser::setHeapFloor(0);
 }
 
+TEST(mqtt_drops_command_without_memory) {
+    // A received command the heap cannot hold is dropped and counted, not
+    // allocated: command()'s copies (pre, rel, body, the JsonDocument, the
+    // result and the reply's out) are plain operator new in the device's
+    // task for every received command (Mqtt::command) — the
+    // abort class mqtt_waits_for_memory guards, one layer up, and
+    // host-reachable: the fake delivers through its Mqtt::message.
+    // The command is queued while the heap is healthy — the event queue grows
+    // its vector from the budget in the posting task (Device::post), and at
+    // the floor a fresh post would be dropped there, not by command() — and
+    // the heap drops before the device's task runs it, as on a node filling
+    // up with traffic ("even after the handler's copy is reserved").
+    static size_t freeHeap = 0;
+    tesser::setHeapFloor(8 * 1024);
+    tesser::setFreeHeapProbe([] { return freeHeap; });
+    freeHeap = 64 * 1024;
+    {
+        // No published leaf: a state publish reserves and drops at the floor
+        // too (Mqtt::publishTree), and its drop would blur the command's own.
+        struct NoPublish : rig::Rig {
+            tesserkit::Mqtt mqtt{dev};
+            bool on = false;
+            NoPublish() {
+                dev.api().object("led").value("on", on);
+                mqtt.broker("mqtt://broker.local:1883", "device", "pw").enable(true);
+            }
+        } r;
+        CHECK(r.dev.begin());
+        r.settle();
+        r.fake.mqtt.connect();
+        r.settle();
+        std::string pre = "tesser/" + r.dev.hostname();
+        uint32_t dropped = static_cast<uint32_t>(std::stoul(r.value("/sys/mqtt/status/dropped")));
+        r.fake.mqtt.message(pre + "/led/on/set", "true");  // queued while the heap is healthy
+        freeHeap = 8 * 1024;  // at the floor: nothing can be reserved
+        r.settle();  // the device's task runs the queued command
+        CHECK(!r.on);  // the command was not applied
+        CHECK_EQ(r.fake.mqtt.last(pre + "/led/on/result"), "<none>");  // no reply, nothing built for it
+        CHECK(std::stoul(r.value("/sys/mqtt/status/dropped")) > dropped);  // dropped and counted
+        freeHeap = 64 * 1024;  // room again
+        r.settle();
+        r.fake.mqtt.message(pre + "/led/on/set", "true");
+        r.settle();
+        CHECK(r.on);  // the command goes through
+        CHECK_EQ(at(r.fake.mqtt.last(pre + "/led/on/result"), "status"), "\"ok\"");
+    }
+    tesser::setFreeHeapProbe(nullptr);
+    tesser::setHeapFloor(0);
+}
+
 TEST(mqtt_discovery_removes_what_goes) {
     HaRig r;
     r.online();

@@ -701,6 +701,8 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
   An automation sending commands often to a persisted node rewrites the settings every 2 s (TesserAPI's debounce), so it should drive nodes that aren't persisted.
   The reply goes to `<prefix>/<path>/result`, unretained: `{"status": "ok", "body": true}` or the error.
   Commands come through the device's event queue, where at most 8 wait (§4.2): a burst larger than that while the task is busy (a broker's retained commands at connection, during an OTA chunk) keeps the latest 8, and the others count in `status/missed`.
+  A command reserves its copies' bytes from the byte budget before building them, as the publish and discovery paths reserve theirs: the relative path, the body, the document, the result and the closure are plain operator new in the device's task, and the reply's document and out are built the same way when the inbox delivers the reply.
+  Short of them the command is dropped and counted in `dropped`, the bytes riding with the request until its reply is sent, rather than aborting the node (§15).
 - **Availability:** `<prefix>/status` is `online` on each connection and the last will is `offline` (QoS 1), both retained.
   Stopping a session publishes the will itself before disconnecting, since a clean disconnection doesn't.
 - **Platform:** `MqttClient` (§3.3) on esp-mqtt, a component of ESP-IDF 5 and `espressif/mqtt` from ESP-IDF 6 (a dependency of TesserKIT's manifest for those versions).
