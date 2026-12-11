@@ -352,20 +352,23 @@ TEST(settings_move_marker_nvs_save_failed) {
     CHECK_EQ(next.value("/sys/time/tz"), "\"EST5EDT\"");
 }
 
-// The filesystem can't be written — read-only, as when it is full or was
-// remounted after an error — and NVS holds nothing to move yet (only a
-// record for a node that is gone), so the move reaches the marker's save
-// and fails there (settings_store.cpp:200): the boot says the filesystem
-// couldn't be written, NVS keeps its records, and the settings run from NVS.
+// The filesystem can't be written — its settings directory is a dangling
+// link, as a corrupted root leaves one — and NVS holds nothing to move yet
+// (only a record for a node that is gone), so the move reaches the marker's
+// save and fails there (settings_store.cpp:200): the boot says the
+// filesystem couldn't be written, NVS keeps its records, and the settings
+// run from NVS. (A read-only directory would do the same, but only for a
+// user it belongs to: root writes through it, as the gcc:14 container runs.)
 TEST(settings_move_marker_fs_save_failed) {
     std::map<std::string, std::string> nvs = {{"gone", "{\"x\":1}"}};  // no such node: not a key
     std::string dir;
     {
         SettingsRig r;
         r.fake.nvs.records = nvs;
-        CHECK_EQ(chmod(r.fake.fs.dir.c_str(), 0555), 0);  // read-only: its saves fail
+        // The marker's record isn't there (ENOENT, as after a format) and
+        // nothing can be saved under the link.
+        CHECK_EQ(symlink("lost", r.path(".settings").c_str()), 0);
         CHECK(r.dev.begin());
-        chmod(r.fake.fs.dir.c_str(), 0755);
         CHECK(!r.dev.settingsOnFiles());
         CHECK(!r.files.holdsSettings());
         CHECK_EQ(r.value("/sys/status/settings"),
@@ -373,9 +376,11 @@ TEST(settings_move_marker_fs_save_failed) {
         CHECK_EQ(r.fake.nvs.records["gone"], nvs["gone"]);  // the older copy, kept
         CHECK_EQ(r.fake.nvs.records["@version"], std::to_string(tesserkit::Device::kSettingsVersion));
         CHECK_EQ(r.records(), "");  // nothing written, the marker's save refused
+        // The link gone: the next boot finds a clean root.
+        CHECK_EQ(unlink(r.path(".settings").c_str()), 0);
         dir = r.keepDir();
     }
-    // The next boot, with the filesystem writable, moves on and marks NVS.
+    // The next boot, with the root clean, moves on and marks NVS.
     SettingsRig next(dir);
     next.fake.nvs.records = nvs;
     CHECK(next.dev.begin());
