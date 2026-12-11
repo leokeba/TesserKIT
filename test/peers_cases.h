@@ -146,6 +146,41 @@ TEST(peers_one_node_two_routes_in_order) {
     CHECK_EQ(r.status("routes"), "\"nowtp, udp\"");
 }
 
+// Two declared nodes map to the same /peers/<name>: a node discovered as
+// "lamp-f37c" holds that name, and two entries of /sys/peers/nodes declare it
+// for devices sharing the last three bytes of their MAC (aa:bb:cc:dd:ee:ff and
+// 11:22:33:dd:ee:ff, tail "ddeeff"). The first entry falls back to
+// "lamp-f37c-ddeeff" (peers.cpp:412); the second entry's fallback is taken too,
+// so Peers warns "tesserkit: /peers/lamp-f37c-ddeeff is taken" and skips it
+// (peers.cpp:413-415): that device must end up with no node.
+TEST(peers_a_taken_name_is_skipped) {
+    PeersRig r;
+    r.peers.order("nowtp, udp");
+    r.start();
+    r.discoverOverNowTp();
+    r.run(1500);
+    // One node for the device, whichever transport announced it first.
+    CHECK(tesserkit::findNode(r.dev.api(), "/peers/lamp-f37c") != nullptr);
+    CHECK(tesserkit::findNode(r.dev.api(), "/peers/lamp-f37c-75f37c") == nullptr);
+    // The two entries declare the discovered node's name for devices that
+    // share the last three bytes of their MAC.
+    const uint8_t first[6] = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
+    const uint8_t second[6] = {0x11, 0x22, 0x33, 0xdd, 0xee, 0xff};
+    CHECK_EQ(r.set("/sys/peers/nodes",
+                   "[{\"id\": \"aa:bb:cc:dd:ee:ff\", \"name\": \"lamp-f37c\", \"address\": \"10.0.0.1:8484\"},"
+                   " {\"id\": \"11:22:33:dd:ee:ff\", \"name\": \"lamp-f37c\", \"address\": \"10.0.0.2:8484\"}]")
+                 .status,
+             Status::Ok);
+    r.run(1500);
+    // The first entry's name was taken: it mounted under the name the MAC end
+    // was added to (peers.cpp:412).
+    CHECK(tesserkit::findNode(r.dev.api(), "/peers/lamp-f37c-ddeeff") != nullptr);
+    CHECK(tesser::RemoteNode::byDevice(r.peers.nodes(), PeersRig::mac(first)) != nullptr);
+    // The second's fallback name was taken too: skipped with the warning
+    // (peers.cpp:413-415), so its device has no node.
+    CHECK(tesser::RemoteNode::byDevice(r.peers.nodes(), PeersRig::mac(second)) == nullptr);
+}
+
 TEST(peers_settings_are_checked) {
     PeersRig r;
     r.start();
