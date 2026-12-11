@@ -960,6 +960,16 @@ struct UdpApi : tesserkit::UdpApiTransport {
     void onSide(SideFn fn) override { side = std::move(fn); }
 };
 
+// The NVS the settings go to without a filesystem: the test can make it
+// refuse one key's saves, as a full or worn NVS does.
+struct Nvs : tesser::MemoryStorage {
+    std::string_view refuseSave;  // this key's saves fail (empty: never)
+    bool save(std::string_view key, const std::string& data) override {
+        if (!refuseSave.empty() && key == refuseSave) return false;
+        return tesser::MemoryStorage::save(key, data);
+    }
+};
+
 struct Platform {
     Core core;
     Wifi wifi;
@@ -981,7 +991,7 @@ struct Platform {
     Pins pins;
     UdpApi udpApi;
     Chaos chaos;
-    tesser::MemoryStorage nvs;  // NVS, where the settings go without a filesystem
+    Nvs nvs;  // NVS, where the settings go without a filesystem
     void install(tesserkit::Device& dev, bool withCoredump = true) {
         tesserkit::Platform& p = dev.platform();
         p.core = &core;

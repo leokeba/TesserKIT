@@ -319,6 +319,39 @@ TEST(settings_move_failing_midway_keeps_nvs) {
     CHECK(next.fake.nvs.records == nvs);  // NVS keeps its copy, and gets the marker
 }
 
+// The move succeeds, but NVS refuses the move's marker, as a full or worn
+// NVS would: the settings are on the filesystem and the boot says nothing,
+// while NVS keeps its records without "@moved" — the warning "NVS couldn't
+// keep the settings' move marker" (settings_store.cpp:153) goes to the log,
+// which on the host is stderr, not a ring a case can read. The next boot,
+// with NVS writable again, adds the marker it missed.
+TEST(settings_move_marker_nvs_save_failed) {
+    std::map<std::string, std::string> nvs = {
+        {"@version", std::to_string(tesserkit::Device::kSettingsVersion)},
+        {"sys", "{\"time\":{\"tz\":\"EST5EDT\"}}"},
+    };
+    std::string dir;
+    {
+        SettingsRig r;
+        r.fake.nvs.records = nvs;
+        r.fake.nvs.refuseSave = tesserkit::SettingsStore::kMoved;
+        CHECK(r.dev.begin());
+        CHECK(r.dev.settingsOnFiles());
+        CHECK_EQ(r.value("/sys/time/tz"), "\"EST5EDT\"");
+        CHECK_EQ(r.records(), "@moved,@version,sys");
+        // The marker was refused: NVS keeps its old copy, without it.
+        CHECK(r.fake.nvs.records.count(tesserkit::SettingsStore::kMoved) == 0);
+        CHECK_EQ(r.fake.nvs.records["sys"], nvs["sys"]);
+        CHECK_EQ(r.value("/sys/status/settings"), "\"\"");  // the move stands
+        dir = r.keepDir();
+    }
+    // The next boot, with NVS writable again, adds the marker it missed.
+    SettingsRig next(dir);
+    CHECK(next.dev.begin());
+    CHECK_EQ(next.fake.nvs.records[tesserkit::SettingsStore::kMoved], "1");
+    CHECK_EQ(next.value("/sys/time/tz"), "\"EST5EDT\"");
+}
+
 TEST(settings_in_nvs_without_a_filesystem) {
     SettingsRig r;
     r.fake.fs.present = false;
