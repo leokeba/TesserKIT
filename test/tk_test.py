@@ -157,5 +157,43 @@ class CoredumpCli(unittest.TestCase):
             self.assertNotIn('decoding against', r.stdout)
 
 
+def run_gcc(d, cmake_args):
+    """`tk test <KIT> --gcc` with a fake docker on PATH: it records its argv
+    (one argument per line, the bash script included) to d/docker-argv, so a
+    case can check the command tk builds without Docker. cmake_args is the
+    TK_CMAKE_ARGS value the case sets; returns the run and the recorded lines
+    (empty if the fake docker never ran)."""
+    bindir = os.path.join(d, 'bin')
+    os.makedirs(bindir)
+    fake = os.path.join(bindir, 'docker')
+    log = os.path.join(d, 'docker-argv')
+    with open(fake, 'w') as f:
+        f.write("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$DOCKER_LOG\"\n")
+    os.chmod(fake, 0o755)
+    r = run_tk('test', tk.KIT, '--gcc', TK_CMAKE_ARGS=cmake_args, DOCKER_LOG=log,
+               PATH=f'{bindir}{os.pathsep}{os.environ["PATH"]}')
+    return r, (open(log).read().splitlines() if os.path.exists(log) else [])
+
+
+class GccCmakeArgs(unittest.TestCase):
+    def test_gcc_configure_carries_tk_cmake_args(self):
+        # Scenario: the bench sets TK_CMAKE_ARGS to FetchContent's local copies
+        # because its downloads stall, e.g.
+        # -DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON=<host dir>. tk test --gcc
+        # configures inside the gcc:14 container: the option must reach the
+        # in-container cmake configure line, as the host configure gets it,
+        # or the container fetches ArduinoJson from the network instead of
+        # using the local copy.
+        with tempfile.TemporaryDirectory() as d:
+            local = os.path.join(d, 'arduinojson-src')
+            os.makedirs(local)
+            opt = f'-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON={local}'
+            r, lines = run_gcc(d, opt)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            configures = [ln for ln in lines if 'cmake -S' in ln]
+            self.assertEqual(len(configures), 1, f'one configure line, got {configures}')
+            self.assertIn(opt, configures[0])
+
+
 if __name__ == '__main__':
     unittest.main()

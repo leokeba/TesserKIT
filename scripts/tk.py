@@ -764,8 +764,9 @@ def test_repo(repo, filt=None, gcc=False):
     if gcc:
         if not shutil.which('docker'):
             die('--gcc needs Docker')
+        extra = ''.join(' ' + shlex.quote(a) for a in cmake_extra())
         script = ('set -e; apt-get -qq update >/dev/null; apt-get -qq install -y cmake >/dev/null; '
-                  'cmake -S . -B /b -Wno-dev >/dev/null; cmake --build /b -j"$(nproc)"; '
+                  f'cmake -S . -B /b -Wno-dev{extra} >/dev/null; cmake --build /b -j"$(nproc)"; '
                   f'ctest --test-dir /b --output-on-failure {"-R " + filt if filt else ""}')
         # The repository's parent is mounted, so CMake finds the siblings beside it.
         cmd = ['docker', 'run', '--rm', '-v', f'{os.path.dirname(path)}:/src', '-w', f'/src/{os.path.basename(path)}',
