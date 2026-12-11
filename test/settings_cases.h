@@ -322,7 +322,7 @@ TEST(settings_move_failing_midway_keeps_nvs) {
 // The move succeeds, but NVS refuses the move's marker, as a full or worn
 // NVS would: the settings are on the filesystem and the boot says nothing,
 // while NVS keeps its records without "@moved" — the warning "NVS couldn't
-// keep the settings' move marker" (settings_store.cpp:153) goes to the log,
+// keep the settings' move marker" (SettingsStore's move) goes to the log,
 // which on the host is stderr, not a ring a case can read. The next boot,
 // with NVS writable again, adds the marker it missed.
 TEST(settings_move_marker_nvs_save_failed) {
@@ -355,7 +355,7 @@ TEST(settings_move_marker_nvs_save_failed) {
 // The filesystem can't be written — its settings directory is a dangling
 // link, as a corrupted root leaves one — and NVS holds nothing to move yet
 // (only a record for a node that is gone), so the move reaches the marker's
-// save and fails there (settings_store.cpp:200): the boot says the
+// save and fails there (SettingsStore's move): the boot says the
 // filesystem couldn't be written, NVS keeps its records, and the settings
 // run from NVS. (A read-only directory would do the same, but only for a
 // user it belongs to: root writes through it, as the gcc:14 container runs.)

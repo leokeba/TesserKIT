@@ -150,9 +150,9 @@ TEST(peers_one_node_two_routes_in_order) {
 // "lamp-f37c" holds that name, and two entries of /sys/peers/nodes declare it
 // for devices sharing the last three bytes of their MAC (aa:bb:cc:dd:ee:ff and
 // 11:22:33:dd:ee:ff, tail "ddeeff"). The first entry falls back to
-// "lamp-f37c-ddeeff" (peers.cpp:412); the second entry's fallback is taken too,
+// "lamp-f37c-ddeeff" (Peers::declare()); the second entry's fallback is taken too,
 // so Peers warns "tesserkit: /peers/lamp-f37c-ddeeff is taken" and skips it
-// (peers.cpp:413-415): that device must end up with no node.
+// (Peers::declare()): that device must end up with no node.
 TEST(peers_a_taken_name_is_skipped) {
     PeersRig r;
     r.peers.order("nowtp, udp");
@@ -173,11 +173,11 @@ TEST(peers_a_taken_name_is_skipped) {
              Status::Ok);
     r.run(1500);
     // The first entry's name was taken: it mounted under the name the MAC end
-    // was added to (peers.cpp:412).
+    // was added to (Peers::declare()).
     CHECK(tesserkit::findNode(r.dev.api(), "/peers/lamp-f37c-ddeeff") != nullptr);
     CHECK(tesser::RemoteNode::byDevice(r.peers.nodes(), PeersRig::mac(first)) != nullptr);
     // The second's fallback name was taken too: skipped with the warning
-    // (peers.cpp:413-415), so its device has no node.
+    // (Peers::declare()), so its device has no node.
     CHECK(tesser::RemoteNode::byDevice(r.peers.nodes(), PeersRig::mac(second)) == nullptr);
 }
 
