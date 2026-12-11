@@ -758,6 +758,23 @@ def cmake_extra():
     return shlex.split(os.environ.get('TK_CMAKE_ARGS', ''))
 
 
+def cmake_mounts():
+    """`-v` pairs for $TK_CMAKE_ARGS' host paths: the gcc:14 container sees
+    only what docker mounts, and a local FetchContent copy lives outside the
+    repository's parent (the gcc branch's one mount, at /src). Same path in
+    and out of the container, since the configure line passes an option's
+    value as it is on the host; only absolute paths that exist, so a stale
+    option cannot have docker create an empty directory where sources
+    should be."""
+    mounts = []
+    for a in cmake_extra():
+        if a.startswith('-D') and '=' in a:
+            p = a.split('=', 1)[1]
+            if os.path.isabs(p) and os.path.exists(p) and f'{p}:{p}' not in mounts:
+                mounts.append(f'{p}:{p}')
+    return mounts
+
+
 def test_repo(repo, filt=None, gcc=False):
     path = repo_dir(repo)
     name = repo_kind(path)
@@ -768,9 +785,11 @@ def test_repo(repo, filt=None, gcc=False):
         script = ('set -e; apt-get -qq update >/dev/null; apt-get -qq install -y cmake >/dev/null; '
                   f'cmake -S . -B /b -Wno-dev{extra} >/dev/null; cmake --build /b -j"$(nproc)"; '
                   f'ctest --test-dir /b --output-on-failure {"-R " + filt if filt else ""}')
-        # The repository's parent is mounted, so CMake finds the siblings beside it.
-        cmd = ['docker', 'run', '--rm', '-v', f'{os.path.dirname(path)}:/src', '-w', f'/src/{os.path.basename(path)}',
-               '--tmpfs', '/b:exec', 'gcc:14', 'bash', '-c', script]
+        # The repository's parent is mounted, so CMake finds the siblings beside it;
+        # cmake_mounts() adds the host paths $TK_CMAKE_ARGS names.
+        mounts = [x for m in cmake_mounts() for x in ('-v', m)]
+        cmd = ['docker', 'run', '--rm', '-v', f'{os.path.dirname(path)}:/src', *mounts,
+               '-w', f'/src/{os.path.basename(path)}', '--tmpfs', '/b:exec', 'gcc:14', 'bash', '-c', script]
         return run(cmd, path, f'{name} host tests, gcc:14')
     build = os.path.join(path, 'build')
     for cmd, what in ((['cmake', '-S', '.', '-B', build, '-Wno-dev', *cmake_extra()], 'configure'),

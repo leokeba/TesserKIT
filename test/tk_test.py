@@ -194,6 +194,22 @@ class GccCmakeArgs(unittest.TestCase):
             self.assertEqual(len(configures), 1, f'one configure line, got {configures}')
             self.assertIn(opt, configures[0])
 
+    def test_gcc_mounts_the_paths_they_point_at(self):
+        # Scenario: TK_CMAKE_ARGS' local copies live on the host, outside the
+        # repository's parent — the one thing the gcc branch mounts (at /src,
+        # so CMake finds the siblings). The container's cmake cannot see a
+        # path docker was not given: tk must derive extra -v mounts from the
+        # options, at the same path inside the container, because the
+        # configure line passes each option's value as it is on the host.
+        with tempfile.TemporaryDirectory() as d:
+            local = os.path.join(d, 'arduinojson-src')
+            os.makedirs(local)
+            opt = f'-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON={local}'
+            r, lines = run_gcc(d, opt)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            mounts = [lines[i + 1] for i, ln in enumerate(lines) if ln == '-v']
+            self.assertIn(f'{local}:{local}', mounts)
+
 
 if __name__ == '__main__':
     unittest.main()
