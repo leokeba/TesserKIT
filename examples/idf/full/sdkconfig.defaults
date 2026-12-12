@@ -52,6 +52,13 @@ CONFIG_BTDM_CTRL_BLE_MAX_CONN=1
 CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=16
 CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=0
 CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=16
+# The HCI transport's event buffers, 72 B each and calloc'd at init: ESP-IDF's
+# 30 + 8 default serves several connections, this firmware has one. 12 + 4
+# freed an exact 1584 B of heap on devkit-2 (2026-12-11's measurement) with
+# every BLE check passing; the discardable pool only holds advertising
+# reports, which a peripheral that never scans never receives.
+CONFIG_BT_NIMBLE_TRANSPORT_EVT_COUNT=12
+CONFIG_BT_NIMBLE_TRANSPORT_EVT_DISCARD_COUNT=4
 CONFIG_BT_NIMBLE_ATT_MAX_PREP_ENTRIES=16
 CONFIG_BT_NIMBLE_GATT_MAX_PROCS=0
 CONFIG_BT_NIMBLE_MAX_CCCDS=2
