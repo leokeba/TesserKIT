@@ -7,7 +7,7 @@ Usage:
   uv run --with pyserial python test/e2e_transfers.py --http http://<ip> \
       [--serial PORT] [--peer NAME] [--image <build>/tesserkit_full.bin] \
       [--peer-image <build>/tesserkit_full.bin] [--no-serial-firmware] \
-      [--envelope-timeout SECONDS]
+      [--relay-saturation --peer2 NAME] [--envelope-timeout SECONDS]
 
 The device (and the peer) run examples/idf/full: Files, Backup, Firmware,
 NowTp with the peer mounted under /peers. Opening the serial port may reset
@@ -22,7 +22,14 @@ slot, not from a panic.
 Relay (--peer): through the gateway's WebSocket, a file on the peer uploaded
 and read back, and with --image the peer's firmware updated, each chunk's
 reply time measured (the relay waits 3 s per chunk), the peer coming back on
-the other slot. Prints "E2E pass=<n> fail=<n>".
+the other slot.
+
+Saturation (--relay-saturation --peer2): the gateway's HTTP relay fallback
+(relayAsync, taken when both tesser_remote workers are busy) is exercised by
+holding both workers with a download and a status GET of --peer, then PUTting
+a small file to --peer2 and checking it lands there; --peer2 must be a peer
+no transfer is running against, the relay keeps one transfer per node.
+Prints "E2E pass=<n> fail=<n>".
 """
 import argparse
 import base64
@@ -31,6 +38,7 @@ import os
 import socket
 import struct
 import sys
+import threading
 import time
 
 import e2e_http as e2e
@@ -372,6 +380,114 @@ def test_relay(dev, host, port, peer, image, timeout=15):
     print(f'  gateway minHeap after: {heap}')
 
 
+def test_relay_saturation(dev, host, port, peer, peer2, timeout=15):
+    # Card relay-saturation-coverage: the gateway's HTTP relay fallback
+    # (TesserAPI http_server.cpp:360, relayAsync) runs when dispatchRemote
+    # (:343; pool of kRemoteWorkers = 2, http_async.cpp) finds both
+    # tesser_remote workers busy: the third file op below /peers is then
+    # served by a tesser_relay task instead of a worker.  saturation.py
+    # proved the path works and is measurable (3 hits in 7 attempts,
+    # tesser_relay stack peak 2172 B); this case turns it into a test, on
+    # the card's scenario:
+    #   1. upload a 64 KB file to the peer (the holders' peer) through the
+    #      gateway, while the workers are free;
+    #   2. start a 64 KB download of it: it takes one tesser_remote worker
+    #      for the download's whole duration (~3 s measured);
+    #   3. 0.15 s later, a status GET of the same peer: it takes the other
+    #      worker for its duration (0.27-0.5 s measured);
+    #   4. 0.15 s after that, PUT a small file to the second peer: with
+    #      both workers held, its dispatchRemote falls through to
+    #      relayAsync, the fallback (the GET's worker is still busy: the
+    #      PUT was issued inside the GET's measured duration);
+    #   5. the PUT gets 200, the file reads back from the second peer byte-
+    #      identical, and the PUT's reply precedes the download's: the
+    #      observable that the fallback ran (the path logs nothing, and no
+    #      HTTP reply distinguishes the two paths; the timing the test
+    #      itself ordered is what shows it).
+    # Bounded retry: an attempt where the numbers miss (a fast GET, a slow
+    # dispatch) is tried again, up to 7; the gap is 0.15 s against the GET's
+    # 0.27 s worst case, so it lands on the first attempt but for jitter.
+    # The relay keeps one transfer per node (remote_relay.cpp's claim), so
+    # the PUT must go to a peer no transfer is running against: the second
+    # peer, as the card says.
+    base = '/peers/' + peer
+    other = '/peers/' + peer2
+    holder, target = '/e2e-sat-holder.bin', '/e2e-sat-target.bin'
+    blob = os.urandom(65536)  # the holders' file
+    small = os.urandom(1024)  # the third file op's file
+    gateway = e2e.Device(dev.base, timeout=60)
+    gap = 0.15  # between the two holders, and the GET and the PUT
+
+    def call(method, path, body=None, node=base, timeout=60):
+        """(status, payload); (None, b'') after a FAIL line, as request()."""
+        try:
+            status, _, payload = gateway.exchange(method, node + path, body, timeout)
+            return status, payload
+        except (e2e.Unreachable, e2e.BadReply) as e:
+            e2e.failed(method, path, e)
+            return None, b''
+
+    # The holders' file, on the holders' peer, while the workers are free.
+    status, _ = call('PUT', '/sys/files/file?filename=' + holder, blob)
+    check('relay saturation: holder file on the peer', status == 200, status)
+    if status != 200:
+        return
+
+    done = {}
+
+    def timed(method, path, what, node=base):
+        d = e2e.Device(dev.base, timeout=60)
+        t0 = time.time()
+        try:
+            st, _, payload = d.exchange(method, node + path, timeout=60)
+            done[what] = (time.time() - t0, st, len(payload or b''))
+        except (e2e.Unreachable, e2e.BadReply) as e:
+            done[what] = (time.time() - t0, None, e2e.describe(e))
+
+    attempts, ran, detail = 0, False, ''
+    for attempt in range(1, 8):
+        attempts = attempt
+        done = {}
+        # The two holders: a 64 KB download, then a status GET, 0.15 s apart.
+        download = threading.Thread(target=timed, args=('GET', '/sys/files/file?filename=' + holder, 'a'),
+                                    daemon=True)
+        download.start()
+        time.sleep(gap)
+        getter = threading.Thread(target=timed, args=('GET', '/sys/status/state', 'b'), daemon=True)
+        getter.start()
+        time.sleep(gap)
+        # The third file op, to the second peer, while both holders run.
+        t_put = time.time()
+        status, _ = call('PUT', '/sys/files/file?filename=' + target, small, node=other)
+        t_end = time.time() - t_put
+        download.join(timeout=30)
+        getter.join(timeout=30)
+        d1, d2 = done.get('a'), done.get('b')
+        # The fallback ran when both workers were busy at the PUT's
+        # dispatch: the download (d1, ~3 s) held worker 1, and the GET --
+        # issued `gap` before the PUT and measured to outlast it (d2) --
+        # held worker 2.  A miss (d2 short, or the download gone early)
+        # means the PUT went to a free worker; try again.
+        ran = (status == 200 and d1 and d2 and d1[1] == 200 and d1[2] == len(blob)
+               and d2[1] == 200 and t_end < d1[0] - gap
+               and d2[0] > gap + 0.08)
+        detail = (f'attempt {attempts}: PUT {status} in {t_end:.2f} s, download '
+                  f'{d1[0]:.2f} s/{d1[1]}/{d1[2]} B, GET {d2[0]:.2f} s/{d2[1]}')
+        if ran:
+            break
+    print(f'  relay saturation: {detail}')
+
+    # The third file op's result: the file landed on the second peer.
+    status, payload = call('GET', '/sys/files/file?filename=' + target, node=other)
+    check('relay saturation: the file landed on the second peer, bytes identical',
+          status == 200 and payload == small, f'{status}, {len(payload or b"")} bytes')
+    check('relay saturation: fallback ran, both workers busy when the PUT arrived', ran, detail)
+
+    for node, name in ((base, holder), (other, target)):
+        status, _ = call('POST', '/sys/files/delete', name, node=node)
+        check(f'relay saturation: delete {name}', status == 200, status)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--http', required=True)
@@ -384,6 +500,9 @@ def main():
     # gateway's image on a devkit peer).
     ap.add_argument('--peer-image')
     ap.add_argument('--no-serial-firmware', action='store_true')
+    ap.add_argument('--relay-saturation', action='store_true',
+                    help='also run the worker-saturation relay case after the relay checks (needs --peer and --peer2)')
+    ap.add_argument('--peer2', help='the second peer for --relay-saturation, the PUT target')
     ap.add_argument('--envelope-timeout', type=float, default=15,
                     help='seconds to wait for an envelope reply; host tests lower it, '
                          'since a line that stays open but never answers would cost this '
@@ -402,11 +521,21 @@ def main():
             return 1
         line.drain()
         test_serial(line, dev, None if args.no_serial_firmware else args.image)
+    if args.relay_saturation and (not args.peer or not args.peer2):
+        print('--relay-saturation needs --peer and --peer2')
+        return 2
     if args.peer:
         if not check('peer online', dev.wait(lambda: dev.get(f'/peers/{args.peer}/sys/status/state') is not None, 90,
                                              'the peer under /peers')):
             return 1
+        if args.relay_saturation and not check(
+                'second peer online',
+                dev.wait(lambda: dev.get(f'/peers/{args.peer2}/sys/status/state') is not None, 90,
+                         'the second peer under /peers')):
+            return 1
         test_relay(dev, host, port, args.peer, args.peer_image or args.image, args.envelope_timeout)
+        if args.relay_saturation:
+            test_relay_saturation(dev, host, port, args.peer, args.peer2, args.envelope_timeout)
     print(f'E2E pass={e2e.PASS} fail={e2e.FAIL}')
     return 1 if e2e.FAIL else 0
 
