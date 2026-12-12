@@ -143,6 +143,26 @@ struct Rig {
     Reply set(std::string_view path, std::string_view body = {}) { return request(admin, Op::Set, path, body); }
     std::string value(std::string_view path) { return get(path).body; }
 
+    // What the case has printed so far, as lines, in order: the harness
+    // captures each case's stdout and stderr (check.h), and tesser::logWarning
+    // /logError print to stderr on the host. Empty if the run isn't captured
+    // (a startCapture() failure).
+    std::vector<std::string> recentLines() const {
+        std::vector<std::string> out;
+        const std::string text = check::detail::captured();
+        size_t at = 0;
+        while (at < text.size()) {
+            size_t end = text.find('\n', at);
+            if (end == std::string::npos) {
+                out.push_back(text.substr(at));
+                break;
+            }
+            out.push_back(text.substr(at, end - at));
+            at = end + 1;
+        }
+        return out;
+    }
+
     // A file transfer over the core (HTTP's job on the device).
     Reply upload(std::string_view path, const std::string& data, bool asAdmin = true, size_t chunk = 2048,
                  size_t stopAfter = SIZE_MAX, std::string_view filename = {}) {

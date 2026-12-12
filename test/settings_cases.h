@@ -323,8 +323,9 @@ TEST(settings_move_failing_midway_keeps_nvs) {
 // NVS would: the settings are on the filesystem and the boot says nothing,
 // while NVS keeps its records without "@moved" — the warning "NVS couldn't
 // keep the settings' move marker" (SettingsStore's move) goes to the log,
-// which on the host is stderr, not a ring a case can read. The next boot,
-// with NVS writable again, adds the marker it missed.
+// which on the host is stderr: the harness captures it, and
+// settings_move_marker_warning_logged below checks the captured line. The
+// next boot, with NVS writable again, adds the marker it missed.
 TEST(settings_move_marker_nvs_save_failed) {
     std::map<std::string, std::string> nvs = {
         {"@version", std::to_string(tesserkit::Device::kSettingsVersion)},
@@ -350,6 +351,31 @@ TEST(settings_move_marker_nvs_save_failed) {
     CHECK(next.dev.begin());
     CHECK_EQ(next.fake.nvs.records[tesserkit::SettingsStore::kMoved], "1");
     CHECK_EQ(next.value("/sys/time/tz"), "\"EST5EDT\"");
+}
+
+// The move succeeds, but NVS refuses the move's marker, as a full or worn
+// NVS would: SettingsStore's move reports it with tesser::logWarning, "NVS
+// couldn't keep the settings' move marker", which on the host is stderr.
+// The harness captures each case's output and the rig exposes the lines it
+// wrote: this case checks the captured text.
+TEST(settings_move_marker_warning_logged) {
+    std::map<std::string, std::string> nvs = {
+        {"@version", std::to_string(tesserkit::Device::kSettingsVersion)},
+        {"sys", "{\"time\":{\"tz\":\"EST5EDT\"}}"},
+    };
+    SettingsRig r;
+    r.fake.nvs.records = nvs;
+    r.fake.nvs.refuseSave = tesserkit::SettingsStore::kMoved;
+    CHECK(r.dev.begin());
+    CHECK(r.dev.settingsOnFiles());
+    CHECK_EQ(r.value("/sys/time/tz"), "\"EST5EDT\"");
+    // The marker was refused: NVS keeps its old copy, without it.
+    CHECK(r.fake.nvs.records.count(tesserkit::SettingsStore::kMoved) == 0);
+    // The move reported it (settings_store.cpp's markNvs, the line quoted
+    // there); logv's host format is "W tesser: " + the message + a newline.
+    const std::vector<std::string> lines = r.recentLines();
+    CHECK(std::find(lines.begin(), lines.end(),
+                    "W tesser: tesserkit: NVS couldn't keep the settings' move marker") != lines.end());
 }
 
 // The filesystem can't be written — its settings directory is a dangling

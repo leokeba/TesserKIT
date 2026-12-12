@@ -9,8 +9,11 @@
 //   DONE pass=<n> fail=<n>
 // A sanitizer report in a case's log fails that case, since UBSan doesn't
 // stop the run and the report would otherwise go unseen.
-// `-v` (or CHECK_VERBOSE=1) prints every case as it runs, with its log, and
-// "PASS <name>" lines.
+// Every run captures each case's stdout and stderr, so a case can read what
+// it printed (check::detail::captured(), as lines on rig::Rig::recentLines()):
+// tesser::logWarning and logError print to stderr on the host.
+// `-v` (or CHECK_VERBOSE=1) prints every case with its log, and "PASS
+// <name>" lines.
 #pragma once
 
 #include <fcntl.h>
@@ -223,17 +226,25 @@ inline bool sanitizerReport(const std::string& log) {
 
 // Runs every case whose name contains `filter` (all when null or empty).
 inline int run(const char* filter, bool verbose) {
-    bool quiet = !verbose && detail::startCapture();
+    // Every run captures, so a case can read its own output; `quiet` is only
+    // about what the run shows (a failing case's tail, or -v's log per case).
+    bool captured = detail::startCapture();
+    bool quiet = !verbose && captured;
     int pass = 0, failed = 0;
     for (const Case& c : registry()) {
         if (filter && *filter && !strstr(c.name, filter)) continue;
         g_caseFailures = 0;
         g_firstFailure.clear();
-        if (quiet) detail::beginCase(c.name);
+        if (captured) detail::beginCase(c.name);
         c.fn();
-        if (quiet) {
+        if (captured) {
             detail::endCase();
-            if (g_caseFailures == 0 && detail::sanitizerReport(detail::captured())) {
+            std::string log = detail::captured();
+            if (verbose && !log.empty()) {
+                fputs(log.c_str(), stdout);
+                if (log.back() != '\n') fputc('\n', stdout);
+            }
+            if (g_caseFailures == 0 && detail::sanitizerReport(log)) {
                 g_caseFailures = 1;
                 g_firstFailure = "sanitizer report in its log";
             }
