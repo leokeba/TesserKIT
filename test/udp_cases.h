@@ -174,6 +174,24 @@ TEST(udp_status_shows_dropped_datagrams) {
     CHECK_EQ(std::stoul(r.value("/sys/udp/status/received")), std::stoul(received0) + 2);
 }
 
+// What was served is nowhere in the status either: DatagramEndpoint counts
+// the requests it serves (its Stats::requests, raised in EndpointServer::serve),
+// reachable through UdpLink::endpoint().stats(), but /sys/udp/status did not
+// show them — so "arrived and served" could not be told from "nothing
+// happened" beyond the datagram counts. A framed request from a peer moves
+// status/requests by one.
+TEST(udp_status_counts_served_requests) {
+    UdpRig r;
+    r.online();
+    r.pump(1200);  // settle: the traffic of the start, carried and answered
+    r.step(1100);  // and the poll: the status shows the settled counters
+    CHECK_EQ(r.value("/sys/udp/status/requests"), "0");  // the start's traffic is advertisements, not requests
+    rig::Reply got = r.fromPeer(Op::Get, "/lamp/on");
+    CHECK_EQ(got.status, Status::Ok);
+    r.step(1100);
+    CHECK_EQ(r.value("/sys/udp/status/requests"), "1");
+}
+
 // A device with an admin account: no longer open to everyone (DESIGN.md
 // section 5.7), so the nodes' level applies.
 struct LockedRig : UdpRig {
