@@ -142,6 +142,38 @@ TEST(udp_starts_with_an_address_and_mounts_nodes) {
     CHECK(r.value("/sys/udp/status/sent") != "0");
 }
 
+// The board cannot tell "nothing arrived" from "arrived and dropped":
+// /sys/udp/status showed running/sent/received/retransmits/failed only, while
+// a malformed or headerless datagram is dropped before stats_.received++
+// (TesserAPI's UdpLink::packet, udp_link.cpp) and UdpLink::Stats::dropped was
+// not exposed there. A headerless datagram through the fake link moves
+// status/dropped, received unmoved; a valid framed request moves received.
+TEST(udp_status_shows_dropped_datagrams) {
+    UdpRig r;
+    r.online();
+    r.pump(1200);  // settle: the traffic of the start, carried and answered
+    r.step(1100);  // and the poll: the status shows the settled counters
+    CHECK_EQ(r.value("/sys/udp/status/running"), "true");
+    CHECK_EQ(r.value("/sys/udp/status/dropped"), "0");
+    const std::string received0 = r.value("/sys/udp/status/received");
+    // A headerless datagram: any bytes will do — too short for the link's
+    // header (readHeader wants kHeader of them), and the first is no
+    // kSideMagic (0x55), so packet() takes neither path but the drop.
+    const uint8_t junk[3] = {0x01, 0x02, 0x03};
+    r.link()->packet(r.other, junk, sizeof(junk));
+    r.step(1100);  // past kPollMs: the poll refreshes the status
+    CHECK_EQ(r.value("/sys/udp/status/dropped"), "1");
+    CHECK_EQ(r.value("/sys/udp/status/received"), received0);  // the drop is before the count
+    // A valid framed request from the peer: served (the status says Ok), and
+    // counted in received — twice: the request datagram, and the peer's
+    // acknowledgement of our reply; every valid datagram counts, whatever its
+    // type, while a headerless one counts none of them.
+    rig::Reply got = r.fromPeer(Op::Get, "/lamp/on");
+    CHECK_EQ(got.status, Status::Ok);
+    r.step(1100);
+    CHECK_EQ(std::stoul(r.value("/sys/udp/status/received")), std::stoul(received0) + 2);
+}
+
 // A device with an admin account: no longer open to everyone (DESIGN.md
 // section 5.7), so the nodes' level applies.
 struct LockedRig : UdpRig {

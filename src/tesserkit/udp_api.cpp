@@ -130,6 +130,10 @@ void UdpApi::describe(tesser::Object& o) {
         .label("Messages failed")
         .doc("Never acknowledged: the node went away")
         .ui("advanced");
+    st.value("dropped", static_cast<const uint32_t&>(dropped_))
+        .label("Datagrams dropped")
+        .doc("Arrived, then dropped: malformed or headerless, or a new node with no room")
+        .ui("advanced");
 }
 
 void UdpApi::start() {
@@ -190,11 +194,14 @@ void UdpApi::refresh() {
     tesser::UdpLink* link = transport_ ? transport_->link() : nullptr;
     if (!link) return;
     tesser::UdpLink::Stats s = link->stats();
-    if (s.sent == sent_ && s.received == received_ && s.retransmits == retransmits_ && s.failed == failed_) return;
+    if (s.sent == sent_ && s.received == received_ && s.retransmits == retransmits_ && s.failed == failed_ &&
+        s.dropped == dropped_)
+        return;
     sent_ = s.sent;
     received_ = s.received;
     retransmits_ = s.retransmits;
     failed_ = s.failed;
+    dropped_ = s.dropped;
     statusNode_->changed();
 }
 
