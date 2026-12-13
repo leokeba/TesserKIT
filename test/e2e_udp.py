@@ -57,6 +57,21 @@ def read_led(dev, timeout=0.25):
     return v
 
 
+def read_name(dev, timeout=1.0):
+    """The device's /sys/network/host, else its hostname setting, in retried
+    reads: a board's hostname in use is never empty (device.h: it ends in the
+    label made one with the MAC's end), so an empty answer is a failed read,
+    not a state. Soak 2026-11-29-2018 run 17: a board's host route answered
+    an empty body once, the name fell to the empty hostname setting, and its
+    broadcasts were recorded under an empty sender."""
+    end = time.time() + timeout
+    while True:
+        v = dev.value('/sys/network/host') or dev.value('/sys/network/hostname')
+        if (isinstance(v, str) and v) or time.time() >= end:
+            return v
+        time.sleep(0.05)
+
+
 def preset(dev, want):
     """dev's LED set to `want` and read back. The reply of a set only says it
     was sent: a device that restarts after answering (its /led/on isn't
@@ -75,7 +90,7 @@ def main():
         sys.exit(__doc__)
     devs = [Device(u) for u in sys.argv[1:]]
     for d in devs:
-        d.name = d.value('/sys/network/host') or d.value('/sys/network/hostname')
+        d.name = read_name(d)
         st = d.value('/sys/udp/status')
         check(f'running_{d.name}', _dict(st).get('running'), st)
         # Failures before this run (a peer restarted by another test) don't count.

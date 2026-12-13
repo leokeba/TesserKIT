@@ -85,6 +85,40 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('FAIL ', out)
 
     @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
+    def test_udp_empty_host_reply(self):
+        # Soak 2026-11-29-2018, run 17: tesserkit-ce48's /sys/network/host
+        # answered an empty body once, while the broadcast traffic ran. The
+        # script's `host or hostname` took "" (a board's /sys/network/hostname
+        # answers "" by default), named the board "", and recorded its two
+        # broadcasts under an empty sender. A board's hostname in use is never
+        # empty (device.h: hostname() ends in the label made one with the MAC's
+        # end), so an empty answer is a failed read, not a state: it must be
+        # retried like read_led retries a failed /led read (f4e8808).
+        # a answers an empty /sys/network/host body once, then its real name;
+        # /sys/network/hostname is "" (the real-board default), so the empty
+        # reply is what names a board: the script must still name every board
+        # and run to its summary.
+        fakes = []
+        for ip, name in (('127.0.0.1', 'a'), ('127.0.0.2', 'b'), ('127.0.0.3', 'c')):
+            fakes.append(UdpFake(ip, name))
+        for f in fakes:
+            f.peers = [o for o in fakes if o is not f]
+        fakes[0].empty_host = 1
+        try:
+            rc, out = self.run_script('e2e_udp.py', *(f.url for f in fakes), timeout=300)
+        finally:
+            for f in fakes:
+                f.stop()
+        self.assertEqual(fakes[0].empty_host, 0, out)  # the empty reply landed
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('FAIL ', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+        # No check under an empty board name: run 17 recorded `running_` and
+        # `broadcast_sent__True`; all three names are here.
+        run = sorted(l for l in out.splitlines() if l.startswith('PASS running_'))
+        self.assertEqual(run, ['PASS running_a', 'PASS running_b', 'PASS running_c'], out)
+
+    @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
     def test_udp_lost_led_preset(self):
         # b's LED is already on (stale from a previous iteration) and its
         # pre-set to off answers 200 but doesn't apply: the broadcast then

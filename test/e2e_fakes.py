@@ -754,7 +754,8 @@ class UdpFake(http.server.ThreadingHTTPServer):
     server occasionally gives. `lost_led_sets` answers that many POST /led/on
     with 200 without applying them: a set undone by a restart before the
     script read it back (/led/on isn't persisted, so the LED comes back as
-    it was)."""
+    it was). `empty_host` answers that many /sys/network/host GETs with an
+    empty body: the racy reply of soak 2026-11-29-2018 run 17."""
 
     daemon_threads = True
 
@@ -769,6 +770,7 @@ class UdpFake(http.server.ThreadingHTTPServer):
         self.seq_running = False
         self.flaky_led = 0
         self.lost_led_sets = 0
+        self.empty_host = 0
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     @property
@@ -828,7 +830,13 @@ class UdpFake(http.server.ThreadingHTTPServer):
                         dev.on = json.loads(body)
                 payload = b'{}'
             elif path == '/sys/network/host':
-                payload = json.dumps(dev.name).encode()
+                with dev.lock:
+                    empty = dev.empty_host > 0
+                    if empty:
+                        dev.empty_host -= 1
+                payload = b'' if empty else json.dumps(dev.name).encode()
+            elif path == '/sys/network/hostname':
+                payload = b'""'  # the setting, empty by default, as on a board
             elif path == '/sys/udp/status':
                 payload = b'{"running": true, "failed": 0}'
             elif path == '/peers?depth=1':
