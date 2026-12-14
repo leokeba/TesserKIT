@@ -343,7 +343,7 @@ def test_serial(line, dev, image):
     check(name, status == 'ok', (status, body))
     came_back = wait_boot(dev, '', slot, 90, 'the device on its new slot')
     check(f'serial: the device boots the other slot ({dev.get("/sys/firmware/slot")})', came_back)
-    reason = dev.get('/sys/status/resetReason')
+    reason = wait_reason(dev, '/sys/status/resetReason')
     check(f'serial: restarted by software, not a panic ({reason})', reason == 'software', reason)
 
 

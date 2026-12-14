@@ -164,6 +164,44 @@ class Scripts(unittest.TestCase):
         self.assertIn('PASS relay: the peer restarted by software (software)', out)
         self.assertNotIn('FAIL relay: the peer restarted by software', out)
 
+    def test_transfers_serial_reason_settles(self):
+        # The serial reset-reason read right after the device boots: the first
+        # read comes back busy (the route to the device is still settling; the
+        # same single-read pattern that failed the relay check with None at
+        # 2026-12-05-2200), the next answers 'software'.  A single read took the
+        # None as the answer and failed the check; wait_reason's bounded retry
+        # waits for the reason.  The route sequence feeds both waits: the boot
+        # wait reads 'power-on' at its start and 'software' at its first poll --
+        # the reason moving is the reboot's proof it requires next to the slot
+        # change, so the 90 s wait ends at once -- and then the read after the
+        # boot comes back busy once, as in the incident, before the retry gets
+        # 'software'.  The device answers the reason over HTTP here (the serial
+        # line carries only the file envelopes), so the race is smaller than the
+        # relay's, but the None-on-timeout semantics are the same.
+        if importlib.util.find_spec('serial') is None:
+            self.skipTest('pyserial is not installed')
+        line = PtyLine()
+        slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
+        reason = [(200, 'application/json', b'"power-on"'),
+                  (200, 'application/json', b'"software"'),
+                  (503, 'application/json', b'{"error": "busy"}'),
+                  (200, 'application/json', b'"software"')]
+        s = Server({'/sys/status/state': ONLINE, '/sys/firmware/slot': slot,
+                    '/sys/status/resetReason': reason})
+        with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
+            image = os.path.join(tmp, 'fw.bin')
+            with open(image, 'wb') as f:
+                f.write(b'\x00' * 16)
+            try:
+                rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
+                                          '--image', image)
+            finally:
+                s.stop()
+                line.stop()
+        self.assertNotIn('Traceback', out)
+        self.assertIn('PASS serial: restarted by software, not a panic (software)', out)
+        self.assertNotIn('FAIL serial: restarted by software', out)
+
     def test_transfers_relay_ws_garble(self):
         # The relay against a gateway that answers the WebSocket handshake and
         # then garbles: one frame that isn't JSON, then the connection drops.
