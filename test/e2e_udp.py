@@ -92,6 +92,13 @@ def main():
     for d in devs:
         d.name = read_name(d)
         st = d.value('/sys/udp/status')
+        if st is None and d.name:
+            # The device answered its name but not its status: soak run 14's
+            # board was dead to one read and answered the next run — wait a
+            # few seconds for it instead of ending the run with 0 broadcast
+            # checks. A device whose name didn't answer is down: exit at once
+            # (2026-11-27's stop, kept for the dead).
+            st = wait_for(lambda: d.value('/sys/udp/status'), 5)
         check(f'running_{d.name}', _dict(st).get('running'), st)
         # Failures before this run (a peer restarted by another test) don't count.
         d.failed_before = _dict(st).get('failed', 0)

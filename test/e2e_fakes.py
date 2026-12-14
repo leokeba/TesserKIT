@@ -755,7 +755,9 @@ class UdpFake(http.server.ThreadingHTTPServer):
     with 200 without applying them: a set undone by a restart before the
     script read it back (/led/on isn't persisted, so the LED comes back as
     it was). `empty_host` answers that many /sys/network/host GETs with an
-    empty body: the racy reply of soak 2026-11-29-2018 run 17."""
+    empty body: the racy reply of soak 2026-11-29-2018 run 17. `dead_status`
+    closes that many /sys/udp/status GETs without a reply: run 14's board,
+    dead to one read and answering the next run."""
 
     daemon_threads = True
 
@@ -771,6 +773,7 @@ class UdpFake(http.server.ThreadingHTTPServer):
         self.flaky_led = 0
         self.lost_led_sets = 0
         self.empty_host = 0
+        self.dead_status = 0
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     @property
@@ -796,7 +799,10 @@ class UdpFake(http.server.ThreadingHTTPServer):
                 flaky = dev.flaky_led > 0 and self.command == 'GET' and path == '/led'
                 if flaky:
                     dev.flaky_led -= 1
-            if flaky:
+                dead = dev.dead_status > 0 and self.command == 'GET' and path == '/sys/udp/status'
+                if dead:
+                    dev.dead_status -= 1
+            if flaky or dead:
                 self.close_connection = True  # a failed read, not a state
                 return
             status = 200

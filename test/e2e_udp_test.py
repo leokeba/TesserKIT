@@ -119,6 +119,38 @@ class Scripts(unittest.TestCase):
         self.assertEqual(run, ['PASS running_a', 'PASS running_b', 'PASS running_c'], out)
 
     @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
+    def test_udp_transient_dead_status(self):
+        # Soak 2026-11-29-2018, run 14: at its start tesserkit-ce48 was dead
+        # to /sys/udp/status: the script's one start read got no reply, the
+        # device "could not take part", and the run ended with 0 broadcast
+        # checks. The board answered the next run: one dropped read is a
+        # transient, not a device that is down. A device whose name read
+        # answered is up, so its status read is waited for a few seconds
+        # before the run gives up on it; a device whose name didn't answer
+        # is down and still exits at once (2026-11-27's stop, kept).
+        # b closes its first /sys/udp/status GET without a reply; the run
+        # must still do every broadcast check.
+        fakes = []
+        for ip, name in (('127.0.0.1', 'a'), ('127.0.0.2', 'b'), ('127.0.0.3', 'c')):
+            fakes.append(UdpFake(ip, name))
+        for f in fakes:
+            f.peers = [o for o in fakes if o is not f]
+        fakes[1].dead_status = 1
+        try:
+            rc, out = self.run_script('e2e_udp.py', *(f.url for f in fakes), timeout=300)
+        finally:
+            for f in fakes:
+                f.stop()
+        self.assertEqual(fakes[1].dead_status, 0, out)  # the dropped read landed
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('FAIL ', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+        # Run 14 ended with 0 broadcast checks; every one is here (three
+        # devices, on and off), each under a non-empty board name.
+        sent = [l for l in out.splitlines() if l.startswith('PASS broadcast_sent_')]
+        self.assertEqual(len(sent), 6, out)
+
+    @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
     def test_udp_lost_led_preset(self):
         # b's LED is already on (stale from a previous iteration) and its
         # pre-set to off answers 200 but doesn't apply: the broadcast then
