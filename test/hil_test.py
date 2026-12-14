@@ -602,6 +602,42 @@ class HilMain(unittest.TestCase):
         self.assertEqual(self.suites, [])  # no suite was started
         self.assertNotIn('== siblings', out.getvalue())  # no board step ran
 
+    def test_only_with_a_value_filters_the_suites(self):
+        # The other side of test_valueless_only_is_a_usage_error's parse:
+        # --only with its value still filters the run to the named suites
+        # (want() gates every suite call in main()), the docstring's own
+        # example. The guard for the valueless flag only adds a branch for a
+        # missing value, so this passes before and after it: it is the parse's
+        # coverage, not a bug case -- it would fail if the guard broke the
+        # path that worked (e.g. a guard that dropped or mis-parsed the value).
+        cfg = {
+            'work': self.tmp.name,
+            'boards': [{'name': 'B', 'role': 'gateway', 'mac': 'aa:bb:cc:dd:ee:ff',
+                        'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                        'hostname': 'tesserkit-eeff', 'build': 'full'},
+                       {'name': 'P', 'role': 'peer', 'mac': 'aa:bb:cc:dd:ee:00',
+                        'port': '/dev/null', 'url': 'http://127.0.0.1:10',
+                        'hostname': 'tesserkit-ee00', 'build': 'full'}],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash',
+                        '--only', 'udp,device']
+            with contextlib.redirect_stdout(out):
+                rc = hil.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(rc, 0, out)
+        by_name = {n: c for n, c in self.suites}
+        self.assertEqual(set(by_name), {'device', 'udp'})  # the named suites only
+        self.assertIn('http://127.0.0.1:9', by_name['device'])  # the gateway's URL
+        for url in ('http://127.0.0.1:9', 'http://127.0.0.1:10'):
+            self.assertIn(url, by_name['udp'])  # udp gets every board's URL
+
 
 class StationFake(http.server.ThreadingHTTPServer):
     """A board's station: /sys/network/wifi/status answers its access point,
