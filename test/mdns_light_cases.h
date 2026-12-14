@@ -676,6 +676,69 @@ TEST(mdns_light_two_interfaces) {
     CHECK_EQ(sock.out.size(), size_t(12));  // the station keeps its address: nothing more
 }
 
+// The card of 2026-12-13 (mdns-linklocal-over-wifi): tesserkit-ce48.local
+// resolved once over Wi-Fi to 169.254.73.206, while the board's Ethernet
+// held 169.254.76.206 in every other run, before and after -- AutoIP held
+// another address for a while, and mDNS announced it on the station's
+// interface, against docs/DESIGN.md section 5.2 ("mDNS answers on each
+// interface with its own"). Copied from mdns_light_two_interfaces: the
+// station on a Wi-Fi lease and the cable on an AutoIP link-local address at
+// once, and the query the bench sends over Wi-Fi is heard on the station.
+TEST(mdns_station_answers_its_own_address) {
+    // The card's addresses, a.b.c.d as (a << 24) | ..., as MdnsSocket's are.
+    constexpr uint32_t kCableAutoIp = 0xA9FE4CCEu;  // 169.254.76.206: the cable's in every other run
+    constexpr uint32_t kStrayAutoIp = 0xA9FE49CEu;  // 169.254.73.206: what the station answered once
+    constexpr uint32_t kBench = 0xC0A80A01u;        // 192.168.10.1: the querier over Wi-Fi
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "tesserkit-ce48", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);  // the station's Wi-Fi lease
+    mdns.address(NetIf::Ethernet, kCableAutoIp);
+    announceRound(mdns, 0);  // both interfaces have claimed the name
+    // A query for the host name, heard on the station.
+    Message q;
+    q.query();
+    CHECK(q.addQuestion("tesserkit-ce48.local", Type::A));
+    hear(sock, NetIf::Station, kBench, 5353, q);
+    mdns.tick(3000);
+    // The answer goes out of the station with the station's address alone:
+    // one A record, kIp1 -- no 169.254 record, the cable's or any other.
+    CHECK_EQ(sock.out.size(), size_t(11));
+    CHECK_EQ(sock.out.back().iface, NetIf::Station);
+    std::vector<Record> r;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
+    CHECK_EQ(r.size(), size_t(1));
+    if (!r.empty()) CHECK_EQ(r[0].ip, kIp1);
+    // The cable's AutoIP re-picks (a conflict on the wire): the station's
+    // answer must not follow it.
+    mdns.address(NetIf::Ethernet, kStrayAutoIp);
+    // The cable says goodbye for its old address, out of the cable: TTL 0.
+    CHECK_EQ(sock.out.size(), size_t(12));
+    CHECK_EQ(sock.out.back().iface, NetIf::Ethernet);
+    std::vector<Record> g;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), g));
+    if (!g.empty()) {
+        CHECK_EQ(g[0].name, std::string("tesserkit-ce48.local"));
+        CHECK_EQ(g[0].ttl, uint32_t(0));
+        CHECK_EQ(g[0].ip, kCableAutoIp);
+    }
+    hear(sock, NetIf::Station, kBench, 5353, q);
+    mdns.tick(5000);
+    // The station answers the second query with its own address still: the
+    // cable's new AutoIP address stayed on the cable.
+    CHECK_EQ(sock.out.size(), size_t(14));
+    CHECK_EQ(sock.out[12].iface, NetIf::Station);
+    std::vector<Record> r2;
+    CHECK(parseAnswers(sock.out[12].data.data(), sock.out[12].data.size(), r2));
+    CHECK_EQ(r2.size(), size_t(1));
+    if (!r2.empty()) CHECK_EQ(r2[0].ip, kIp1);
+    // And the cable probes under its new address, out of the cable.
+    CHECK_EQ(sock.out[13].iface, NetIf::Ethernet);
+    Message p;
+    CHECK(probe(hostOf("tesserkit-ce48", kStrayAutoIp, "1.2.3", "", 80), p));
+    expectPacket("cable probe after the re-pick", sock.out[13].data, p.bytes());
+}
+
 TEST(mdns_light_goodbye_ttl_zero_not_conflict) {
     // RFC 6762 section 10.1: a record with TTL 0 is a goodbye, never a conflict.
     fake::MdnsSocket sock;
