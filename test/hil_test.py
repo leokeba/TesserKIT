@@ -561,6 +561,47 @@ class HilMain(unittest.TestCase):
             self.assertNotIn(fragment, out)
         self.assertGreaterEqual(len(self.suites), 5)  # it reached the run (device, files, ...)
 
+    def test_valueless_only_is_a_usage_error(self):
+        # --only last, with no value: main() reads
+        # args[args.index('--only') + 1] (test/hil.py:553), which indexes past
+        # the end and dies with 'IndexError: list index out of range' and a
+        # traceback instead of the usage and a non-zero exit (checked 2026-12-14
+        # with a valid boards file: python3 test/hil.py <boards> --only).
+        # The guard e2e_device.py got in 582a212 (value_of: a flag that is last
+        # has no value -> the usage and a non-zero exit, before anything is
+        # touched): here the guard must fire before any board step, with a
+        # valid boards config and every board step stubbed (this fixture), so
+        # nothing is fetched, built, flashed or run.
+        cfg = {
+            'work': self.tmp.name,
+            'boards': [{'name': 'B', 'role': 'gateway', 'mac': 'aa:bb:cc:dd:ee:ff',
+                        'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                        'hostname': 'tesserkit-eeff', 'build': 'full'}],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--only']
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as e:
+                    hil.main()
+        finally:
+            sys.argv = argv
+        # The guard is sys.exit(__doc__), as the no-args case's: in process the
+        # usage is the exit's text -- the interpreter prints it to stderr and
+        # exits 1 (checked with the CLI: python3 test/hil.py <boards> --only,
+        # rc=1, the usage block, no traceback) -- not something printed here.
+        code = e.exception.code
+        self.assertNotEqual(code, 0)  # a text exit code: the process exits 1, not 0
+        self.assertEqual(code, hil.__doc__)  # the usage block, hil's docstring
+        self.assertIn('--only udp,device', code)  # the usage line naming --only
+        self.assertNotIn('Traceback', code)
+        self.assertEqual(self.suites, [])  # no suite was started
+        self.assertNotIn('== siblings', out.getvalue())  # no board step ran
+
 
 class StationFake(http.server.ThreadingHTTPServer):
     """A board's station: /sys/network/wifi/status answers its access point,

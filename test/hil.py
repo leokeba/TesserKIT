@@ -550,7 +550,16 @@ def main():
         if importlib.util.find_spec('serial') is None:
             sys.exit("pyserial is not installed: hil needs it to pin boards over their serial ports "
                      "(run `uv run --with pyserial python test/hil.py ...`)")
-    only = set(args[args.index('--only') + 1].split(',')) if '--only' in args else None
+    # --only last, with no value: the usage and a non-zero exit, as the
+    # empty-args case above does, not an IndexError past the end of args
+    # (e2e_device.py's value_of got the same guard in 582a212). It fires
+    # before fetch_siblings, so no board step is touched.
+    only = None
+    if '--only' in args:
+        i = args.index('--only')
+        if i + 1 >= len(args):
+            sys.exit(__doc__)
+        only = set(args[i + 1].split(','))
     work = os.path.expanduser(cfg.get('work', '/tmp/tesserkit-hil'))
     # A profile's floor: the classic one, without Bluetooth, keeps far more
     # headroom than the full one on the same board (DESIGN.md 11, Profiles).
