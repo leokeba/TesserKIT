@@ -1246,6 +1246,37 @@ class ConsoleLogsInMain(unittest.TestCase):
         for name in ('B', 'C'):
             self.assertTrue(os.path.exists(os.path.join(self.tmp.name, f'serial-{name}.log')), out)
 
+    def test_the_transfers_suite_owns_the_gateway_port(self):
+        # Scenario: the transfers suite hands the gateway's port to
+        # e2e_transfers.py (--serial): its upload's envelopes and the
+        # gateway's console capture must not meet on the port. The suite
+        # sees the capture paused (its marker in the log), the log goes on
+        # after it, and the other board's log is untouched by all this.
+        ports = {'/dev/fake-b': FakePort(), '/dev/fake-c': FakePort()}
+        hil.open_console = lambda p, mode='keep': ports[p]
+        during = []
+
+        def suite(name, cmd, boards, floors, work):
+            self.calls.append('suite:' + name)
+            if name == 'transfers':
+                self.assertIn('--serial', cmd)  # the suite does take the port over
+                with open(os.path.join(self.tmp.name, 'serial-B.log')) as f:
+                    during.append(f.read())
+                ports['/dev/fake-b'].feed("tesserkit: a line during the transfer\r\n")
+
+        hil.suite = suite
+        rc, out = self.run_hil(self.cfg())
+        self.assertEqual(rc, 0, out)
+        self.assertIn('suite:transfers', self.calls)
+        self.assertIn('--- paused', during[0])  # the capture yielded to the suite
+        with open(os.path.join(self.tmp.name, 'serial-B.log')) as f:
+            text = f.read()
+        self.assertIn('--- resumed', text)
+        self.assertIn("tesserkit: a line during the transfer", text)  # the log goes on after
+        self.assertIn('--- ended', text)
+        with open(os.path.join(self.tmp.name, 'serial-C.log')) as f:
+            self.assertNotIn('--- paused', f.read())  # the peer's log was never touched
+
 
 class PinYieldsThePort(unittest.TestCase):
     """serial_pin owns a board's port alone while the pin's envelopes are on

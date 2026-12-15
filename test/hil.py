@@ -71,8 +71,9 @@ with no console capture, and the board names it itself when a join fails
 (`tesserkit: couldn't join "<ssid>": wrong password? (reason 202)`). A
 board whose port will not open (no pyserial, the port gone) is said with a
 line and left out: the log is evidence, not a gate. The capture owns a
-board's port while it runs, so serial_pin pauses it while the pin's
-envelopes are on it and the log goes on after, the gap marked.
+board's port while it runs: serial_pin and the transfers suite (which
+hands the gateway's port to e2e_transfers.py) pause it while their
+envelopes are on it, and the log goes on after, the gap marked.
 Exit status: 0 when every suite passed and no board fell below the floor.
 """
 import glob
@@ -807,7 +808,14 @@ def main():
                                                os.path.join(work, f"build-{peer.get('build', 'full')}", 'tesserkit_full.bin'))]
         if gw.get('port'):
             cmd += ['--serial', gw['port'], '--serial-open', gw.get('serialOpen', 'keep')]
-        suite('transfers', cmd, boards, floors, work)
+        cap = SERIAL_LOGS.get(gw['port']) if gw.get('port') else None
+        if cap:
+            cap.pause()  # e2e_transfers' upload opens the port: two readers would split its bytes
+        try:
+            suite('transfers', cmd, boards, floors, work)
+        finally:
+            if cap:
+                cap.resume()
     if len(boards) >= 2 and want('udp'):
         suite('udp', ['test/e2e_udp.py'] + [b['url'] for b in boards], boards, floors, work)
     broker = cfg.get('broker')
