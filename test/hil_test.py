@@ -851,8 +851,10 @@ class PyserialPreflight(unittest.TestCase):
     an access point (it pins a board's network over the board's serial port),
     and says so with one line before any build or flash, not a traceback
     mid-run (2026-12-07 nightly: plain python3 died in join_node after the
-    flash). Without a "bssid" nothing in hil's process opens a port, so it
-    may run without pyserial."""
+    flash). Without a "bssid" hil does not pin over serial: the console logs
+    (SerialCapture) are the only port users then, and a board whose port will
+    not open is said with a line and left out, so the run goes on without
+    pyserial (2026-12-15: hil gained a console log per board)."""
 
     def setUp(self):
         hil.FAILURES.clear()
@@ -913,10 +915,13 @@ class PyserialPreflight(unittest.TestCase):
         self.assertIn('uv run --with pyserial', msg)  # and how to get it
         self.assertEqual(self.calls, [])  # no siblings fetch, no wait, no suite
 
-    def test_without_a_bssid_pyserial_is_not_needed(self):
+    def test_without_a_bssid_the_run_proceeds_without_pyserial(self):
         rc, out = self.run_hil(self.cfg())
-        self.assertEqual(rc, 0, out)  # the run proceeds to the suites
+        self.assertEqual(rc, 0, out)  # the run proceeds to the suites …
         self.assertIn('suite:device', self.calls)
+        # … with a line per board whose port will not open: the console logs
+        # are the only port users without a "bssid", and evidence is not a gate.
+        self.assertIn('no console log', out)
 
 
 class CoredumpFake(http.server.ThreadingHTTPServer):
@@ -1151,6 +1156,95 @@ class SerialCapture(unittest.TestCase):
         self.assertRegex(text, r"(?m)^\d\d:\d\d:\d\d tesserkit: couldn't join")  # timestamped
         self.assertNotIn('\r', text)  # \r stripped, as serial_log.py does
         self.assertTrue(port.closed)  # the port is closed with the capture
+
+
+class ConsoleLogsInMain(unittest.TestCase):
+    """main()'s console logs: every board with a port gets serial-<board>.log
+    in the work (report) dir during the suites, on a passing run as well as a
+    failing one — the 2026-12-02 restart_back failure could not name its
+    reason code afterwards because HIL kept no console capture, and the
+    evidence has to outlive the verdict. Harness as PyserialPreflight's and
+    CoredumpSweep's: every board step stubbed, no board, no pyserial."""
+
+    def setUp(self):
+        hil.FAILURES.clear()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.calls = []
+        self._saved = {}
+        for name in ('suite', 'wait_up', 'check_heap', 'fetch_siblings'):
+            self._saved[name] = getattr(hil, name)
+        hil.suite = lambda name, cmd, boards, floors, work: self.calls.append('suite:' + name)
+        hil.wait_up = lambda boards, settle: self.calls.append('wait_up')
+        hil.check_heap = lambda boards, floors, after: self.calls.append('heap:' + after)
+        hil.fetch_siblings = lambda work: (self.calls.append('siblings'), {})[1]
+        self._console = hil.open_console
+        self._node = hil.NODE
+        hil.NODE = None
+
+    def tearDown(self):
+        for name, fn in self._saved.items():
+            setattr(hil, name, fn)
+        hil.open_console = self._console
+        hil.NODE = self._node
+        hil.stop_serial_logs()  # a test that failed mid-run must not leak its captures
+        hil.FAILURES.clear()
+        self.tmp.cleanup()
+
+    def run_hil(self, cfg):
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                rc = hil.main()
+        finally:
+            sys.argv = argv
+        return rc, out.getvalue()
+
+    def cfg(self):
+        return {
+            'work': self.tmp.name,
+            'boards': [{'name': 'B', 'role': 'gateway', 'mac': 'aa:bb:cc:dd:ee:ff',
+                        'port': '/dev/fake-b', 'url': 'http://127.0.0.1:9',
+                        'hostname': 'tesserkit-eeff', 'build': 'full'},
+                       {'name': 'C', 'role': 'peer', 'mac': 'bb:cc:dd:ee:ff:00',
+                        'port': '/dev/fake-c', 'url': 'http://127.0.0.1:9',
+                        'hostname': 'tesserkit-0000', 'build': 'full'}],
+        }
+
+    def test_every_board_gets_its_log_on_a_pass_and_a_failure(self):
+        # Scenario: two boards, each with a port, and hil runs its suites.
+        # Every board gets serial-<board>.log in the work dir; a board whose
+        # console says what the firmware prints on a failed join — the
+        # reason code the 2026-12-02 restart_back failure lost — keeps it in
+        # its log, timestamped; and a failing run keeps its logs as well:
+        # the evidence outlives the verdict.
+        ports = {'/dev/fake-b': FakePort(), '/dev/fake-c': FakePort()}
+        hil.open_console = lambda p, mode='keep': ports[p]
+        ports['/dev/fake-b'].feed("tesserkit: couldn't join \"LE SAMPLE\": wrong password? (reason 202)\r\n")
+        rc, out = self.run_hil(self.cfg())
+        self.assertEqual(rc, 0, out)  # a passing run keeps its logs …
+        self.assertIn('suite:device', self.calls)
+        for name in ('B', 'C'):
+            path = os.path.join(self.tmp.name, f'serial-{name}.log')
+            self.assertTrue(os.path.exists(path), f'{name} has no console log: {out}')
+        with open(os.path.join(self.tmp.name, 'serial-B.log')) as f:
+            text = f.read()
+        self.assertRegex(text,
+                         r"(?m)^\d\d:\d\d:\d\d .*couldn't join \"LE SAMPLE\": wrong password\? \(reason 202\)")
+
+        def failing_suite(name, cmd, boards, floors, work):
+            self.calls.append('suite:' + name)
+            hil.FAILURES.append(f'{name}: exit 1')
+
+        hil.suite = failing_suite
+        rc, out = self.run_hil(self.cfg())
+        self.assertEqual(rc, 1, out)  # … and a failing run keeps them too
+        for name in ('B', 'C'):
+            self.assertTrue(os.path.exists(os.path.join(self.tmp.name, f'serial-{name}.log')), out)
 
 
 if __name__ == '__main__':

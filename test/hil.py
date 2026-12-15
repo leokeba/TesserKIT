@@ -64,6 +64,13 @@ printed, decoded into the report when an ELF of the run's builds matches it,
 and cleared, with "board X had a stored core dump from an earlier image" noted
 in the summary; a dump stored after the suites start is the run's own and
 fails as before.
+During the suites every board's console is kept, timestamped, read-only, in
+the work dir as serial-<board>.log, on passes as well as failures: the
+2026-12-02 restart_back failure could not name its reason code afterwards
+with no console capture, and the board names it itself when a join fails
+(`tesserkit: couldn't join "<ssid>": wrong password? (reason 202)`). A
+board whose port will not open (no pyserial, the port gone) is said with a
+line and left out: the log is evidence, not a gate.
 Exit status: 0 when every suite passed and no board fell below the floor.
 """
 import glob
@@ -386,6 +393,40 @@ class SerialCapture:
         self.f.write(f'{time.strftime("%H:%M:%S")} {text}\n')
 
 
+SERIAL_LOGS = {}  # port -> SerialCapture: main() starts one per board before the suites
+
+
+def start_serial_logs(boards, work):
+    """One console log per board with a port, kept through the suites
+    (SerialCapture): the run's evidence for whatever the board says after
+    the flash — a join failure's reason code, a restart's cause — on passes
+    as well as failures. A board whose port will not open is said with a
+    line and left out: the log is evidence, not a gate."""
+    for b in boards:
+        if not b.get('port'):
+            continue
+        cap = SerialCapture(b, work)
+        try:
+            cap.start()
+        except (OSError, ValueError, ImportError) as e:
+            log(f'  {b["name"]}: no console log ({e})')
+            continue
+        SERIAL_LOGS[cap.port] = cap
+    if SERIAL_LOGS:
+        log(f'== console logs: {len(SERIAL_LOGS)} board(s) in {work} (serial-<board>.log)')
+
+
+def stop_serial_logs():
+    """Close every console log the run opened (SerialCapture.stop drains the
+    port's last lines first: they are the ones a failure names)."""
+    for cap in SERIAL_LOGS.values():
+        try:
+            cap.stop()
+        except OSError as e:
+            log(f'  {cap.name}: the console log could not be closed ({e})')
+    SERIAL_LOGS.clear()
+
+
 def serial_pin(b, bssid, wait):
     """Over board b's serial port: check its MAC, wait for its station
     (opening the port may have restarted it: see "serialOpen"), pin its
@@ -637,7 +678,9 @@ def main():
     # pyserial is the only import this process can be missing (the suites get
     # their own through uv): one line before any build or flash, not a
     # traceback mid-run (2026-12-07 nightly: plain python3 died in join_node
-    # after the flash). Without one nothing here opens a port.
+    # after the flash). Without one nothing here pins over serial; the
+    # console logs (SerialCapture) try every board's port and say a line per
+    # board they cannot open, and the run goes on.
     if cfg.get('bssid') and '--build-only' not in args:
         if importlib.util.find_spec('serial') is None:
             sys.exit("pyserial is not installed: hil needs it to pin boards over their serial ports "
@@ -691,6 +734,7 @@ def main():
             time.sleep(15)  # the moved boards' routes and peers settle
     check_heap(boards, floors, 'boot')
     sweep_coredumps(boards, work)
+    start_serial_logs(boards, work)
 
     def want(n):
         return only is None or n in only
@@ -778,6 +822,7 @@ def main():
         else:
             log('SKIP dmx: no board with "dmx" in the boards file (a build with -DDMX_PROBE=<n>)')
 
+    stop_serial_logs()
     log('== result')
     for n in NOTES:
         log('  note: ' + n)
