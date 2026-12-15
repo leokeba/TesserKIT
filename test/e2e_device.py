@@ -288,11 +288,18 @@ def test_auth(d):
     check('auth_open', d.value('/sys/auth/open') is True)
     status, _, body = d.request('PUT', '/api/sys/auth/users', [{'name': 'e2e', 'password': 'e2e-pass', 'role': 'admin'}])
     check('auth_add_admin', status == 200, (status, body))
-    # The device closes when the new account's hash lands (DESIGN.md 5.7).
+    # The device closes when the new account's hash lands (DESIGN.md 5.7);
+    # it takes a few hundred ms (84-734 ms over 10 rounds, 2026-12-15), so
+    # 3 s is a wide margin. A read that fails is not "still open": report
+    # what the last read saw, or a lost reply reads as a device fault.
     deadline = time.time() + 3
-    while time.time() < deadline and d.value('/sys/auth/open') is not False:
+    last = None
+    while time.time() < deadline:
+        last = d.value('/sys/auth/open')
+        if last is False:
+            break
         time.sleep(0.1)
-    check('auth_closed', d.value('/sys/auth/open') is False)
+    check('auth_closed', last is False, last)
     status, _, _ = d.set('/sys/restart')
     check('auth_needs_token', status == 403, status)
     status, _, body = d.set('/sys/auth/login', {'name': 'e2e', 'password': 'nope'})
