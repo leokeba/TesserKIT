@@ -70,7 +70,9 @@ the work dir as serial-<board>.log, on passes as well as failures: the
 with no console capture, and the board names it itself when a join fails
 (`tesserkit: couldn't join "<ssid>": wrong password? (reason 202)`). A
 board whose port will not open (no pyserial, the port gone) is said with a
-line and left out: the log is evidence, not a gate.
+line and left out: the log is evidence, not a gate. The capture owns a
+board's port while it runs, so serial_pin pauses it while the pin's
+envelopes are on it and the log goes on after, the gap marked.
 Exit status: 0 when every suite passed and no board fell below the floor.
 """
 import glob
@@ -351,12 +353,48 @@ class SerialCapture:
         self.s = open_console(self.port, self.mode)
         self.f = open(self.path, 'w', encoding='utf-8', buffering=1)  # line-buffered: a hard exit keeps the lines
         self._mark(f'--- {self.port} started {time.strftime("%Y-%m-%d %H:%M:%S")} ---')
-        self.thread = threading.Thread(target=self._pump, daemon=True, name=f'serial-{self.name}')
-        self.thread.start()
+        self._spawn()
 
     def stop(self):
         """Let the pump drain what is left (the last lines before a suite
         ends are the ones a failure names), then close the port and the log."""
+        self._quiet()
+        if self.f:
+            self._mark(f'--- ended {time.strftime("%Y-%m-%d %H:%M:%S")} ---')
+            self.f.close()
+            self.f = None
+
+    def pause(self):
+        """Release the port to its next owner (serial_pin, or a suite that
+        hands --serial to its script) and mark the gap: one reader owns a
+        port alone, two would split its bytes."""
+        self._quiet()
+        if self.f:
+            self._mark('--- paused: another owner has the port ---')
+
+    def resume(self):
+        """Take the port back after its owner closed it; the log goes on.
+        A port that will not reopen ends the log with a marker — evidence,
+        not a gate."""
+        if not self.f:
+            return
+        try:
+            self.s = open_console(self.port, self.mode)
+        except (OSError, ValueError, ImportError) as e:
+            self._mark(f'--- the console will not reopen ({e}): the log ends here ---')
+            self.f.close()
+            self.f = None
+            return
+        self.stop_evt.clear()
+        self._mark('--- resumed ---')
+        self._spawn()
+
+    def _spawn(self):
+        self.thread = threading.Thread(target=self._pump, daemon=True, name=f'serial-{self.name}')
+        self.thread.start()
+
+    def _quiet(self):
+        """Drain the pump and close the port, keeping the log open."""
         self.stop_evt.set()
         if self.thread:
             self.thread.join(timeout=5)
@@ -364,10 +402,6 @@ class SerialCapture:
         if self.s:
             self.s.close()
             self.s = None
-        if self.f:
-            self._mark(f'--- ended {time.strftime("%Y-%m-%d %H:%M:%S")} ---')
-            self.f.close()
-            self.f = None
 
     def _mark(self, text):
         self.f.write(f'{time.strftime("%H:%M:%S")} {text}\n')
@@ -432,6 +466,9 @@ def serial_pin(b, bssid, wait):
     (opening the port may have restarted it: see "serialOpen"), pin its
     network to `bssid` if it is elsewhere and wait for it there. True when it
     was moved."""
+    cap = SERIAL_LOGS.get(b['port'])
+    if cap:
+        cap.pause()  # the pin owns the port alone: two readers on one tty would split its bytes
     line = open_line(b['port'], b.get('serialOpen', 'keep'))
     try:
         start = time.time()
@@ -471,6 +508,8 @@ def serial_pin(b, bssid, wait):
         sys.exit(f"{b['name']}: not on {bssid} after {wait} s")
     finally:
         line.close()
+        if cap:
+            cap.resume()  # the log goes on: the gap is marked, the reason codes after it kept
 
 
 def join_node(boards, bssid, wait=120, quiet=False):

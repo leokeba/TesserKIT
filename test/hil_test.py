@@ -1247,5 +1247,70 @@ class ConsoleLogsInMain(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(self.tmp.name, f'serial-{name}.log')), out)
 
 
+class PinYieldsThePort(unittest.TestCase):
+    """serial_pin owns a board's port alone while the pin's envelopes are on
+    it: a console capture running on that port pauses and goes on after, the
+    log marking the gap. Two readers on one tty split its bytes, which would
+    break the pin's protocol — or the capture's — mid-pin."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = hil.open_console, hil.open_line
+        self.poll = hil.JOIN_POLL_S
+        hil.JOIN_POLL_S = 0.05
+
+    def tearDown(self):
+        hil.open_console, hil.open_line = self.saved
+        hil.JOIN_POLL_S = self.poll
+        hil.stop_serial_logs()
+        self.tmp.cleanup()
+
+    def test_pin_pauses_the_console_log_and_it_goes_on(self):
+        # Scenario: board B is elsewhere and hil pins it over its serial port
+        # while its console log runs. The log must mark the pause and the
+        # resume, keep what the console says after (a join failure's reason
+        # code, say), and no envelope of the pin may meet the capture's
+        # reader on the port.
+        node = '44:d1:fa:9d:d7:f3'
+        port = FakePort()
+        hil.open_console = lambda p, mode='keep': port
+        hil.start_serial_logs([{'name': 'B', 'port': '/dev/fake-b'}], self.tmp.name)
+        cap = hil.SERIAL_LOGS['/dev/fake-b']
+        state = {'ssid': 'LE SAMPLE', 'bssid': '11:22:33:44:55:66'}
+        seen = []  # the port's state when each of the pin's envelopes arrives
+
+        class PinLine:
+            """The pin's envelopes over the serial port, like FakeLine's."""
+
+            def call(self, fields, timeout=5):
+                seen.append(port.closed)  # the capture must be off the port meanwhile
+                path = fields.get('path')
+                if path == '/sys/status/mac':
+                    return 'ok', 'aa:bb:cc:dd:ee:ff'
+                if fields.get('op') == 'set' and path.endswith('/bssid'):
+                    state['bssid'] = node
+                    return 'ok', node
+                if path == '/sys/network/wifi/status':
+                    return 'ok', dict(state)
+                return 'not_found', None
+
+            def close(self):
+                pass
+
+        hil.open_line = lambda p, mode='keep': PinLine()
+        b = {'name': 'B', 'port': '/dev/fake-b', 'mac': 'aa:bb:cc:dd:ee:ff'}
+        moved = hil.serial_pin(b, node, wait=5)
+        self.assertTrue(moved)
+        self.assertTrue(seen)
+        self.assertTrue(all(seen), "the capture's reader was on the port during the pin: " + str(seen))
+        port.feed("tesserkit: couldn't join \"LE SAMPLE\": wrong password? (reason 202)\r\n")
+        cap.stop()
+        with open(cap.path) as f:
+            text = f.read()
+        self.assertIn('--- paused', text)
+        self.assertIn('--- resumed', text)
+        self.assertIn('(reason 202)', text)  # the log went on after the pin
+
+
 if __name__ == '__main__':
     unittest.main()
