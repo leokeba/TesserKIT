@@ -341,6 +341,46 @@ class WaitOnline(unittest.TestCase):
         self.assertIn(('GET', '/sys/status'), asked)
         self.assertIn(('GET', '/sys/firmware/version'), asked)
 
+    def test_board_with_port_and_url_probes_its_network(self):
+        # Scenario: a board with a port AND a URL. wait_console waits on the
+        # console first, then the board's URL is probed once -- not waited on:
+        # "on the network ... : yes" if it answers, ": not yet" if it refuses.
+        # The probe comes with the console wait, so against the old HTTP-first
+        # wait_online (no probe) this fails.
+        board = FakeBoard('netboard', port='/dev/fake-console', url='http://1.2.3.4')
+        tk.open_serial = lambda b, *a, **kw: FakeSerial(
+            {'/sys/firmware/version': '0.3.4', '/sys/status': {'heap': 42000}},
+            silence=0)
+        probes = []
+
+        def answer_http(b, method, path, **kw):
+            probes.append((method, path, kw.get('quiet')))
+            return {'heap': 42000}
+
+        def refuse_http(b, method, path, **kw):
+            probes.append((method, path, kw.get('quiet')))
+            raise SystemExit(1)
+
+        # The probe answers: the board is on the network.
+        tk.http = answer_http
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tk.wait_online(board, seconds=5)
+        text = out.getvalue()
+        self.assertIn('online: firmware 0.3.4, heap 42000', text)  # console first
+        self.assertIn('on the network at http://1.2.3.4: yes', text)
+        self.assertIn(('GET', '/sys/status', True), probes)  # probed quietly, once
+
+        # The probe refuses: not on the network yet, but the flash is not failed.
+        probes.clear()
+        tk.http = refuse_http
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tk.wait_online(board, seconds=5)
+        text = out.getvalue()
+        self.assertIn('on the network at http://1.2.3.4: not yet', text)
+        self.assertNotIn('on the network at http://1.2.3.4: yes', text)
+
 
 if __name__ == '__main__':
     unittest.main()
