@@ -102,18 +102,29 @@ def test_artnet(dev):
     check('artnet_stream_last_value', field(led, 'brightness') == 80 and field(led, 'on'), led)
     print(f'     ({80 / (time.time() - t0):.0f} frames/s sent)')
 
-    sock.sendto(art_poll(), target)
+    # A console polls again when a reply goes missing: one lost datagram is
+    # the link, not the device (the bench Wi-Fi loses some in bursts: the
+    # 2026-12-15 soak missed 14 of 2256 polls, each within a ping loss).
+    # Poll every second inside the window; the checks below stay on the
+    # reply itself.
     reply = None
     end = time.time() + 3
+    next_poll = 0.0
     while time.time() < end:
+        now = time.time()
+        if now >= next_poll:
+            sock.sendto(art_poll(), target)
+            next_poll = now + 1.0
+        sock.settimeout(max(0.05, min(0.5, end - now)))
         try:
             data, addr = sock.recvfrom(1024)
         except socket.timeout:
-            break
+            continue
         if addr[0] == dev.host and data[8:10] == struct.pack('<H', 0x2100):
             reply = data
             break
-    if check('artnet_poll_reply', reply is not None and len(reply) == 239, reply and len(reply)):
+    if check('artnet_poll_reply', reply is not None and len(reply) == 239,
+             'no PollReply within 3 s' if reply is None else len(reply)):
         ip = '.'.join(str(b) for b in reply[10:14])
         short = reply[26:44].split(b'\0')[0].decode()
         long_ = reply[44:108].split(b'\0')[0].decode()
