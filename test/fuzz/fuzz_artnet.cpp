@@ -18,6 +18,7 @@ struct Rig {
     fake::Platform fake;
     tesser::MemoryStorage storage;
     tesserkit::Device dev{"Fuzz"};
+    fuzz::NoopSink sink;
     tesserkit::ArtNet artnet{dev};
     int brightness = 0;
 
@@ -31,6 +32,7 @@ struct Rig {
         m.path = "/led/brightness";
         m.coarse = 1;
         artnet.map(m);
+        artnet.sink(&sink);
         if (!dev.begin()) fuzz::fail("the device didn't begin", "");
         for (int i = 0; i < 100 && !fake.udp.open_[tesserkit::ArtNet::kPort]; ++i) step(20);
         if (!fake.udp.open_[tesserkit::ArtNet::kPort]) fuzz::fail("the socket didn't open", "");
