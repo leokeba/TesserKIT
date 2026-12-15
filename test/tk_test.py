@@ -311,6 +311,36 @@ class WaitOnline(unittest.TestCase):
         self.assertTrue(serial.closed)      # wait_console closed the port
         self.assertEqual(asked_http, [])    # the old HTTP-first wait would call http
 
+    def test_url_only_board_waits_on_http(self):
+        # Scenario: a board with only a URL (no port). `tk flash --wait` keeps
+        # the HTTP wait: poll /sys/status and /sys/firmware/version over HTTP
+        # until the board answers, then print the "online:" line. Regression
+        # coverage for the branch the console wait did not replace.
+        board = FakeBoard('netboard', url='http://1.2.3.4')  # no port
+        asked = []
+
+        def fake_http(b, method, path, **kw):
+            asked.append((method, path))
+            if path == '/sys/status':
+                return {'heap': 42000}
+            if path == '/sys/firmware/version':
+                return '0.3.4'
+            raise SystemExit(1)
+
+        def no_serial(b, *a, **kw):
+            self.fail('a URL-only board must not open the console serial')
+
+        tk.http = fake_http
+        tk.open_serial = no_serial
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tk.wait_online(board, seconds=5)
+        text = out.getvalue()
+        self.assertIn('waiting for http://1.2.3.4', text)   # the HTTP branch ran
+        self.assertIn('online: firmware 0.3.4, heap 42000', text)
+        self.assertIn(('GET', '/sys/status'), asked)
+        self.assertIn(('GET', '/sys/firmware/version'), asked)
+
 
 if __name__ == '__main__':
     unittest.main()
