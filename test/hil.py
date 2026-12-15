@@ -72,6 +72,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -292,6 +293,97 @@ class Line:
 
 
 open_line = Line  # the host tests put a fake board here
+
+
+def open_console(port, mode):
+    """A board's console port to read: e2e_http.open_serial, opened as
+    Line's is (the board's "serialOpen" says keep or release, and keep does
+    not reset these CH340 boards). The host tests put a fake port here."""
+    from e2e_http import open_serial
+    return open_serial(port, mode)
+
+
+class SerialCapture:
+    """One board's console log: every line the board says, timestamped, into
+    <work>/serial-<board>.log (the report dir), read-only, kept on passes as
+    well as failures.
+
+    HIL kept no console capture, so the 2026-12-02 restart_back failure
+    could not name its reason code afterwards; the board names it itself on
+    its console when a join fails (`tesserkit: couldn't join "<ssid>":
+    wrong password? (reason 202)` — network.cpp's failed() and joinFailure(),
+    the code wifi_esp.cpp's "reason N") and nothing was listening. The
+    pattern is `board monitor`'s and task 2026-12-06-2047's
+    repro/serial_log.py: a line is held until its newline arrives (the
+    board's log arrives in small chunks), \\r is stripped, every line gets an
+    HH:MM:SS.
+
+    One reader owns a port alone: two readers on one tty split its bytes,
+    which would break the envelope protocol of whoever else opens it
+    (serial_pin, e2e_transfers' upload). So the capture owns the port while
+    it runs, and whoever needs it next pauses the capture and resumes it
+    after; the log marks the gap, so a quiet stretch is never mistaken for
+    a board that said nothing. A read error ends the capture with a marker —
+    the log is evidence, not a gate, and never fails the run."""
+
+    def __init__(self, b, work):
+        self.name = b['name']
+        self.port = b['port']
+        self.mode = b.get('serialOpen', 'keep')
+        self.path = os.path.join(work, f'serial-{self.name}.log')
+        self.stop_evt = threading.Event()
+        self.thread = None
+        self.s = None
+        self.f = None
+
+    def start(self):
+        """Open the port and start the log. Whatever the open raises goes to
+        the caller: a board without a console costs the run nothing (the
+        capture is evidence, and main() says so with a line)."""
+        self.stop_evt.clear()
+        self.s = open_console(self.port, self.mode)
+        self.f = open(self.path, 'w', encoding='utf-8', buffering=1)  # line-buffered: a hard exit keeps the lines
+        self._mark(f'--- {self.port} started {time.strftime("%Y-%m-%d %H:%M:%S")} ---')
+        self.thread = threading.Thread(target=self._pump, daemon=True, name=f'serial-{self.name}')
+        self.thread.start()
+
+    def stop(self):
+        """Let the pump drain what is left (the last lines before a suite
+        ends are the ones a failure names), then close the port and the log."""
+        self.stop_evt.set()
+        if self.thread:
+            self.thread.join(timeout=5)
+            self.thread = None
+        if self.s:
+            self.s.close()
+            self.s = None
+        if self.f:
+            self._mark(f'--- ended {time.strftime("%Y-%m-%d %H:%M:%S")} ---')
+            self.f.close()
+            self.f = None
+
+    def _mark(self, text):
+        self.f.write(f'{time.strftime("%H:%M:%S")} {text}\n')
+
+    def _pump(self):
+        buf = b''
+        try:
+            while not self.stop_evt.is_set() or self.s.in_waiting:
+                data = self.s.read(max(1, self.s.in_waiting))
+                if not data:
+                    continue  # a read timeout: recheck the stop event
+                buf += data
+                while b'\n' in buf:
+                    line, buf = buf.split(b'\n', 1)
+                    self._line(line)
+            if buf:
+                self._line(buf)  # a partial line at the end, like serial_log.py
+        except OSError as e:
+            self._mark(f'--- console read failed: {e} ---')
+
+    def _line(self, data):
+        text = data.decode('utf-8', 'replace').rstrip('\r')
+        self.f.write(f'{time.strftime("%H:%M:%S")} {text}\n')
 
 
 def serial_pin(b, bssid, wait):

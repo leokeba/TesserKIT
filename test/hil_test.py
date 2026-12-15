@@ -1079,5 +1079,79 @@ class CoredumpSweep(unittest.TestCase):
         self.assertEqual([f for f in os.listdir(self.tmp.name) if f.startswith('B-coredump-')], [])
 
 
+class FakePort:
+    """A serial port that says what it is fed: read() hands out the queued
+    bytes and, when empty, waits a moment and returns b'' — like a real port
+    with a timeout, which is what open_serial gives (0.1 s)."""
+
+    def __init__(self):
+        self.q = b''
+        self.closed = False
+
+    def feed(self, text):
+        self.q += text.encode() if isinstance(text, str) else text
+
+    @property
+    def in_waiting(self):
+        return len(self.q)
+
+    def read(self, n=1):
+        if self.q:
+            data, self.q = self.q[:n], self.q[n:]
+            return data
+        time.sleep(0.02)
+        return b''
+
+    def close(self):
+        self.closed = True
+
+
+class SerialCapture(unittest.TestCase):
+    """One timestamped console log per board during a HIL run, in the work
+    (report) dir: serial-<board>.log. HIL keeps no console capture, so the
+    2026-12-02 restart_back failure could not name its reason code
+    afterwards; the board says it on its console when a join fails
+    (`tesserkit: couldn't join "<ssid>": wrong password? (reason N)`,
+    network.cpp's failed() and joinFailure()). The capture is read-only —
+    opening these CH340 ports does not reset the board — and keeps the log
+    on passes as well as failures, like task 2026-12-06-2047's
+    repro/serial_log.py. Shaped like JoinNode's cases: hil's open_console
+    hook (like open_line, hil.py:294) is replaced with a fake port, saved
+    and restored in setUp/tearDown."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = hil.open_console
+
+    def tearDown(self):
+        hil.open_console = self.saved
+        self.tmp.cleanup()
+
+    def test_join_failure_reason_is_kept(self):
+        # Scenario: a board whose console says what the firmware prints when
+        # a join fails — `W (291380 wifi) tesserkit: couldn't join "LE
+        # SAMPLE": wrong password? (reason 202)`, network.cpp's failed()
+        # with joinFailure()'s code (wifi_esp.cpp's "reason N") — while hil
+        # captures its port read-only into <work>/serial-<board>.log. The
+        # log must hold the line, timestamped (HH:MM:SS per line, lines held
+        # until their newline, \r stripped: repro/serial_log.py's pattern),
+        # so the reason code can be named after the run — the 2026-12-02
+        # restart_back failure could not, HIL keeping no console capture.
+        port = FakePort()
+        port.feed("tesserkit: couldn't join \"LE SAMPLE\": wrong password? (reason 202)\r\n")
+        hil.open_console = lambda p, mode='keep': port
+        cap = hil.SerialCapture({'name': 'B', 'port': '/dev/fake-b'}, self.tmp.name)
+        cap.start()
+        port.feed("tesserkit: a later line\r\n")  # what the pump reads after the start
+        cap.stop()
+        with open(os.path.join(self.tmp.name, 'serial-B.log')) as f:
+            text = f.read()
+        self.assertIn("tesserkit: couldn't join \"LE SAMPLE\": wrong password? (reason 202)", text)
+        self.assertIn("tesserkit: a later line", text)
+        self.assertRegex(text, r"(?m)^\d\d:\d\d:\d\d tesserkit: couldn't join")  # timestamped
+        self.assertNotIn('\r', text)  # \r stripped, as serial_log.py does
+        self.assertTrue(port.closed)  # the port is closed with the capture
+
+
 if __name__ == '__main__':
     unittest.main()
