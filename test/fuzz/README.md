@@ -16,7 +16,7 @@ clang with libFuzzer is needed (any clang ≥ 14; the tesserapi-clang docker ima
 The network here can't fetch, so point ArduinoJson at its local tarball:
 
 ```sh
-cmake -S . -B build-fuzz -DTESSERKIT_FUZZ=ON -DTESSERKIT_BUILD_TESTS=OFF \
+cmake -S . -B build-fuzz -G Ninja -DTESSERKIT_FUZZ=ON -DTESSERKIT_BUILD_TESTS=OFF \
       -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS=-O1 \
       -DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON=<ArduinoJson v7.4.3 tarball>
 cmake --build build-fuzz -j
