@@ -8,9 +8,17 @@ then an ELF core file whose PT_NOTE segment holds the note: a version and the
 app ELF's sha256 as hex, NUL-padded) and esp-coredump's corefile/loader.py,
 which reads the same layout. No board, no ESP-IDF.
 
+The file also hosts tk flash --wait's online wait (wait_online, wait_console)
+the same way, against fake boards, a fake console serial and a fake HTTP: a
+board with a port waits on its console, a URL-only board keeps the HTTP wait.
+No board, no serial port, no network.
+
   python3 test/tk_test.py [-v]
 """
+import contextlib
 import hashlib
+import io
+import json
 import os
 import struct
 import subprocess
@@ -209,6 +217,99 @@ class GccCmakeArgs(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             mounts = [lines[i + 1] for i, ln in enumerate(lines) if ln == '-v']
             self.assertIn(f'{local}:{local}', mounts)
+
+
+class FakeSerial:
+    """tk.ask()'s view of a just-booted board's console. write() takes the
+    envelope ask() sends; read()/in_waiting deliver the reply. A board whose
+    serial transport is still coming up ignores the first `silence` requests,
+    so the fake stays quiet for them and answers from the next one on -- ask()
+    resends each second until a reply, which is how it waits out the boot."""
+
+    def __init__(self, answers, silence=1):
+        self.answers = answers      # path -> the body to answer that path with
+        self.silence = silence      # requests to ignore before answering
+        self.seen = 0               # envelopes received so far
+        self.pending = b''          # reply bytes ready to read
+        self.requests = []          # every envelope received, for the checks
+        self.closed = False
+
+    @property
+    def in_waiting(self):
+        return len(self.pending)
+
+    def write(self, data):
+        text = data.decode('utf-8', 'replace')
+        at = text.find('{"')
+        if at < 0:
+            return
+        env = json.loads(text[at:].split('\n', 1)[0])
+        self.requests.append(env)
+        self.seen += 1
+        if self.seen > self.silence:
+            path = env.get('path')
+            if path in self.answers:
+                body = self.answers[path]
+                self.pending += (json.dumps({'id': env.get('id'), 'body': body}) + '\n').encode()
+
+    def read(self, n):
+        data, self.pending = self.pending[:n], self.pending[n:]
+        return data
+
+    def close(self):
+        self.closed = True
+
+
+class FakeBoard:
+    """The parts of tk.Board that wait_online and wait_console touch."""
+
+    def __init__(self, name, port=None, url=None):
+        self.name, self.port, self.url = name, port, url
+        self.cfg = {}
+
+
+class WaitOnline(unittest.TestCase):
+    """tk flash --wait's online wait, against fake boards and fakes: no board,
+    no serial port, no network. wait_online branches on the board's port -- a
+    board with a port waits on its console (wait_console), then probes its URL
+    without waiting on it; a URL-only board keeps the HTTP wait."""
+
+    def setUp(self):
+        # The cases install their own fakes for tk.open_serial and tk.http, and
+        # put the real ones back, as hil_test.py's JoinNode does.
+        self.saved = tk.open_serial, tk.http
+
+    def tearDown(self):
+        tk.open_serial, tk.http = self.saved
+
+    def test_board_with_port_waits_on_its_console(self):
+        # Scenario: a board with a port. `tk flash --wait` must wait on the
+        # board's console, not on Wi-Fi: wait_console reads
+        # /sys/firmware/version and /sys/status over a fake serial -- a board
+        # that just booted answers only after a few resends, as ask() expects
+        # of it -- and prints the "online:" line. Against the old HTTP-first
+        # wait_online this case fails: it would answer over the fake HTTP.
+        board = FakeBoard('consoleboard', port='/dev/fake-console')  # no url
+        serial = FakeSerial({'/sys/firmware/version': '0.3.4',
+                             '/sys/status': {'heap': 42000}})
+        asked_http = []
+
+        def refuse_http(b, method, path, **kw):
+            asked_http.append((method, path))
+            raise SystemExit(1)  # a URL-only wait would get nowhere with this
+
+        tk.open_serial = lambda b, *a, **kw: serial
+        tk.http = refuse_http
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tk.wait_online(board, seconds=5)
+        text = out.getvalue()
+        self.assertIn('online: firmware 0.3.4, heap 42000', text)  # the console's line
+        paths = [r.get('path') for r in serial.requests]
+        self.assertIn('/sys/firmware/version', paths)
+        self.assertIn('/sys/status', paths)
+        self.assertTrue(serial.closed)      # wait_console closed the port
+        self.assertEqual(asked_http, [])    # the old HTTP-first wait would call http
 
 
 if __name__ == '__main__':
