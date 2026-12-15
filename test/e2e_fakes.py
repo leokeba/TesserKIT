@@ -870,13 +870,17 @@ class PtyLine:
     """A serial line for host runs of test/e2e_transfers.py's serial checks:
     a pty pair whose master half-answers every JSON envelope (its id only, no
     status or body), so the script's checks fail at once against a device
-    past the port open. The test opens `path` with pyserial."""
+    past the port open. The test opens `path` with pyserial. In silent mode
+    the master reads and discards every envelope without answering, so each
+    of the script's envelopes waits out its full timeout, as WsHandler's
+    ws='drop' does for the relay's line."""
 
-    def __init__(self):
+    def __init__(self, silent=False):
         master, slave = pty.openpty()
         self.path = os.ttyname(slave)
         os.close(slave)  # keep only the master; the test opens the tty by name
         self.master = master
+        self.silent = silent
         self.done = threading.Event()
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
@@ -896,6 +900,8 @@ class PtyLine:
                 continue  # EIO while the slave is unopened: keep waiting for it
             if not chunk:
                 return
+            if self.silent:
+                continue  # the line stays open and never answers: discard it
             buf += chunk
             while b'\n' in buf:
                 line, buf = buf.split(b'\n', 1)

@@ -133,6 +133,48 @@ class Scripts(unittest.TestCase):
         self.assertIn('FAIL serial: restartAfter put back', out)
         self.assertIn('FAIL serial: no core dump, refused', out)
 
+    def test_transfers_serial_pty_silent(self):
+        # A serial line that stays open but never answers -- the serial twin
+        # of WsServer's ws='drop': the pty reads and discards every envelope
+        # without answering, so each of the script's serial envelopes waits
+        # out --envelope-timeout (0.2 s here) and ends in no_reply, where the
+        # partial line's id-only answer ends in (None, None).  Every check
+        # must fail with a FAIL line through to the summary, and the run must
+        # finish in seconds.  The card's command is --serial --http
+        # --envelope-timeout with no --image: the file round trip, the
+        # settings backup and the core dump still put seven silent envelopes
+        # through Serial.envelope, and the 2 s the script spends after opening
+        # the port sets the floor -- the firmware leg stays with the answering
+        # partial case, which covers it at every envelope.
+        if importlib.util.find_spec('serial') is None:
+            self.skipTest('pyserial is not installed')
+        line = PtyLine(silent=True)
+        # The run reads only /sys/status/state (the online wait); the settings
+        # backup and core-dump routes it also reads answer the Server's null.
+        s = Server({'/sys/status/state': ONLINE})
+        try:
+            t0 = time.time()
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
+                                      '--envelope-timeout', '0.2')
+            took = time.time() - t0
+        finally:
+            s.stop()
+            line.stop()
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)  # it went on to the end
+        self.assertIn('FAIL serial: upload 20000 bytes to Files', out)
+        self.assertIn('FAIL serial: restartAfter put back', out)
+        self.assertIn('FAIL serial: no core dump, refused', out)
+        # The silent line's proof: the line stayed open and never answered, so
+        # the timeout ended each envelope -- no_reply, not partial's (None, None).
+        self.assertIn("FAIL serial: delete it: ('no_reply', None)", out)
+        # The knob's point: seconds, not the 15 s per envelope the default
+        # costs -- the drop answers nothing at any timeout, so a small one is
+        # deterministic and keeps the suite fast.  The floor is the 2 s the
+        # script spends after opening the port plus seven 0.2 s envelopes.
+        self.assertLess(took, 10, out)
+
     def test_transfers_relay_reason_settles(self):
         # The relay's reset-reason read right after the peer boots: the first
         # read comes back busy (the gateway's route to the peer is still
