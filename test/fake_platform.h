@@ -128,6 +128,9 @@ struct Core : tesserkit::Core {
     bool hasSensor = false;
     float celsius = 41.5f;
     int restarts = 0;
+    int deauths = 0;
+    bool deauthPending = false;
+    bool deauthBeforeRestart = false;  // a deauth came before the last restart
     bool spawnFails = false;
     std::vector<std::function<void()>> tasks;  // spawned, run by runTasks()
 
@@ -143,7 +146,15 @@ struct Core : tesserkit::Core {
         c = celsius;
         return hasSensor;
     }
-    void restart() override { restarts++; }
+    void deauth() override {
+        deauths++;
+        deauthPending = true;
+    }
+    void restart() override {
+        restarts++;
+        if (deauthPending) deauthBeforeRestart = true;
+        deauthPending = false;
+    }
     uint8_t seed = 1;
     void random(uint8_t* out, size_t len) override {
         for (size_t i = 0; i < len; i++) out[i] = static_cast<uint8_t>(seed++ * 37 + 11);

@@ -298,6 +298,22 @@ TEST(device_restart_after_the_reply) {
     CHECK_EQ(r.fake.core.restarts, 1);
 }
 
+// A board that restarts with its station joined leaves the access point a
+// session for its MAC, and the rejoin 15-25 s later can fail the 4-way
+// handshake against the stale one (HIL 2026-12-02; 2 of 23 restarts on
+// 2026-12-15 on origin/main recovered on retry). The restart path deauths
+// the station first, bounded, before core().restart().
+TEST(device_restart_deauths_before_restarting) {
+    SysRig r;
+    CHECK(r.dev.begin());
+    rig::Reply rep = r.set("/sys/restart");
+    CHECK_EQ(rep.status, Status::Ok);
+    r.run(600);
+    CHECK_EQ(r.fake.core.restarts, 1);
+    CHECK_EQ(r.fake.core.deauths, 1);
+    CHECK(r.fake.core.deauthBeforeRestart);
+}
+
 TEST(device_is_open_without_auth) {
     SysRig r;
     CHECK(r.dev.begin());

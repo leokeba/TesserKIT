@@ -482,6 +482,10 @@ void Device::restartWhenSaved(uint32_t now) {
         tesser::logWarning("tesserkit: restarting with %s", !saved ? "settings not saved" : "work in flight");
     }
     restartArmed_ = false;
+    // Leave the access point no stale session for this MAC before the chip
+    // goes: the rejoin can fail the 4-way handshake against one (bounded,
+    // and nothing to do when the station is not joined).
+    core().deauth();
     core().restart();
 }
 

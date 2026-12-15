@@ -114,6 +114,12 @@ public:
     virtual uint32_t minFreePsram() = 0;
     // False on chips without a sensor.
     virtual bool temperature(float& celsius) = 0;
+    // Leaves the station's session with its access point, before a restart:
+    // the AP would hold a session for this MAC, and the rejoin can fail the
+    // 4-way handshake against the stale one. Bounded (a short wait for the
+    // driver's disconnect event), and does nothing when the station is not
+    // joined.
+    virtual void deauth() = 0;
     virtual void restart() = 0;
     // Cryptographically random bytes (salts, keys).
     virtual void random(uint8_t* out, size_t len) = 0;

@@ -11,6 +11,7 @@
 
 #include "esp_app_desc.h"
 #include "esp_chip_info.h"
+#include "esp_event.h"
 #include "esp_flash.h"
 #include "esp_heap_caps.h"
 #include "esp_idf_version.h"
@@ -21,7 +22,9 @@
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
@@ -103,6 +106,16 @@ void taskMain(void* arg) {
     vTaskDelete(nullptr);
 }
 
+// The restart path's bounded wait for the station's disconnect event. A
+// restart ends the program, so the semaphore and its handler stay for good:
+// unregistering and freeing them could race a handler already running.
+SemaphoreHandle_t deauthDone = nullptr;
+void deauthEventHandler(void*, esp_event_base_t, int32_t, void*) {
+    if (deauthDone) xSemaphoreGive(deauthDone);
+}
+// The driver posts the event in tens of ms; the bound is for a hung one.
+constexpr uint32_t kDeauthWaitMs = 1000;
+
 class EspCore : public Core {
 public:
     void info(BootInfo& o) override {
@@ -160,6 +173,22 @@ public:
         (void)celsius;
         return false;
 #endif
+    }
+    void deauth() override {
+        wifi_ap_record_t info;
+        if (esp_wifi_sta_get_ap_info(&info) != ESP_OK) return;  // not joined: no session to leave
+        if (!deauthDone) {
+            deauthDone = xSemaphoreCreateBinary();
+            if (!deauthDone) {
+                esp_wifi_disconnect();  // no memory to wait on: leave, unwaited
+                return;
+            }
+            esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, deauthEventHandler, nullptr, nullptr);
+        }
+        // The deauth must be out before the chip goes: esp_restart() sooner
+        // leaves the AP a stale session for this MAC, and the rejoin can fail
+        // its 4-way handshake against it. Wait for the driver's event, bounded.
+        if (esp_wifi_disconnect() == ESP_OK) xSemaphoreTake(deauthDone, pdMS_TO_TICKS(kDeauthWaitMs));
     }
     void restart() override { esp_restart(); }
     void random(uint8_t* out, size_t len) override { esp_fill_random(out, len); }
