@@ -50,7 +50,7 @@ while IFS=@ read -r repo old; do
     if [ -n "$(git -C "$dir" status --porcelain --untracked-files=no)" ] && [ "$ref" = HEAD ]; then
         echo "note: $dir has uncommitted changes; pinning its HEAD, $sha" >&2
     fi
-    if ! git ls-remote "https://github.com/$repo.git" | grep -q "^$sha"; then
+    if ! grep -q "^$sha" <<< "$(git ls-remote "https://github.com/$repo.git")"; then
         # Not a branch or tag head: is it in main's history?
         git -C "$dir" fetch -q origin main
         if ! git -C "$dir" merge-base --is-ancestor "$sha" origin/main; then
