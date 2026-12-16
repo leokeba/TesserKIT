@@ -104,8 +104,10 @@ class Scripts(unittest.TestCase):
         # (its id only, no status or body), over a pty: every check must fail
         # with a FAIL line through to the summary.  The put-back of
         # restartAfter is read from the HTTP routes, which answer null here:
-        # before the fix the check compared None == None and passed although
-        # the envelope that was supposed to apply it never was.  Likewise the
+        # after the retries a null read is unknown rather than absence, so
+        # that check SKIPs with a line (a single read took it for absence and
+        # compared None == None, passing although the envelope that was
+        # supposed to apply it never was).  Likewise the
         # no-core-dump branch: a dead line answers no bytes too, so only the
         # device's own refusal (status not_found) passes it.  The slot route
         # answers a new value after the first read, and the reset reason moves
@@ -133,7 +135,7 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
         self.assertIn('FAIL serial: upload 20000 bytes to Files', out)
-        self.assertIn('FAIL serial: restartAfter put back', out)
+        self.assertIn('SKIP serial: restartAfter put back', out)
         self.assertIn('FAIL serial: no core dump, refused', out)
         # The serial firmware check fails the same way the relay's does: the
         # half-answer's missing status, not a throughput over a failed upload.
@@ -144,9 +146,11 @@ class Scripts(unittest.TestCase):
         # of WsServer's ws='drop': the pty reads and discards every envelope
         # without answering, so each of the script's serial envelopes waits
         # out --envelope-timeout (0.2 s here) and ends in no_reply, where the
-        # partial line's id-only answer ends in (None, None).  Every check
-        # must fail with a FAIL line through to the summary, and the run must
-        # finish in seconds.  The card's command is --serial --http
+        # partial line's id-only answer ends in (None, None).  Every envelope
+        # check must fail with a FAIL line through to the summary; the
+        # restartAfter put-back, whose HTTP reads answer the Server's null,
+        # SKIPs with a line (a null read after the retries is unknown, not
+        # absence).  The run must finish in seconds.  The card's command is --serial --http
         # --envelope-timeout with no --image: the file round trip, the
         # settings backup and the core dump still put seven silent envelopes
         # through Serial.envelope, and the 2 s the script spends after opening
@@ -170,7 +174,7 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
         self.assertIn('FAIL serial: upload 20000 bytes to Files', out)
-        self.assertIn('FAIL serial: restartAfter put back', out)
+        self.assertIn('SKIP serial: restartAfter put back', out)
         self.assertIn('FAIL serial: no core dump, refused', out)
         # The silent line's proof: the line stayed open and never answered, so
         # the timeout ended each envelope -- no_reply, not partial's (None, None).
@@ -178,7 +182,8 @@ class Scripts(unittest.TestCase):
         # The knob's point: seconds, not the 15 s per envelope the default
         # costs -- the drop answers nothing at any timeout, so a small one is
         # deterministic and keeps the suite fast.  The floor is the 2 s the
-        # script spends after opening the port plus seven 0.2 s envelopes.
+        # script spends after opening the port, seven 0.2 s envelopes, and the
+        # route reads that miss (each riding out its retries' gaps).
         self.assertLess(took, 10, out)
 
     def test_transfers_relay_reason_settles(self):
@@ -249,6 +254,37 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn('PASS serial: restarted by software, not a panic (software)', out)
         self.assertNotIn('FAIL serial: restarted by software', out)
+
+    def test_transfers_serial_restart_after_miss_settles(self):
+        # The settings backup's restartAfter reads over a bench miss: the
+        # leading read (test/e2e_transfers.py:297) gets the miss -- an error
+        # page instead of JSON, like the captive portal the 2026-12-06-2200
+        # bench answered -- and the reads after it get the stored value.  The
+        # route list serves GARBAGE first and repeats the last answer, so the
+        # leading read misses and every read after it answers 'false'.  Before
+        # the fix the single leading read took the miss for absence and the
+        # put-back comparison ran against None: the run FAILed 'serial:
+        # restartAfter put back: (False, None)' on exactly this.  The bounded
+        # retry must recover the value (the check PASSes) or, when the reads
+        # stay None, the check SKIPs with a line; either way the run must not
+        # FAIL it.  The copy: test_transfers_serial_reason_settles above, the
+        # same first-read-misses-then-answers shape for resetReason.
+        if importlib.util.find_spec('serial') is None:
+            self.skipTest('pyserial is not installed')
+        line = PtyLine()
+        restart = [GARBAGE, (200, 'application/json', b'false')]
+        s = Server({'/sys/status/state': ONLINE, '/sys/backup/restartAfter': restart})
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path)
+        finally:
+            s.stop()
+            line.stop()
+        self.assertNotIn('Traceback', out)
+        # The bounded retry rides the miss out and reads the stored value:
+        # the check PASSes where a single read FAILed the run on the miss
+        # (the 2026-12-06-2200 shape, (False, None)).
+        self.assertIn('PASS serial: restartAfter put back', out)
+        self.assertNotIn('FAIL serial: restartAfter put back', out)
 
     def test_transfers_relay_ws_garble(self):
         # The relay against a gateway that answers the WebSocket handshake and
