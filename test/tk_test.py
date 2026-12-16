@@ -260,6 +260,27 @@ class GccCmakeArgs(unittest.TestCase):
             mounts = [lines[i + 1] for i, ln in enumerate(lines) if ln == '-v']
             self.assertIn(f'{local}:{local}', mounts)
 
+    def test_gcc_without_cmake_args_configures_plainly(self):
+        # Scenario: a machine whose downloads do not stall, so TK_CMAKE_ARGS is
+        # unset: `tk test --gcc` must build the docker command as it was before
+        # the fix -- the in-container configure exactly
+        # `cmake -S . -B /b -Wno-dev`, no extra -D options and no extra -v
+        # mount beyond the repository's parent at /src -- so the job still
+        # configures normally where downloads work (the card's other half).
+        with tempfile.TemporaryDirectory() as d:
+            r, lines = run_gcc(d, '')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            # The configure line is the one from before the fix: cmake_extra()
+            # is empty, so nothing sits between -Wno-dev and the redirection.
+            scripts = [ln for ln in lines if 'cmake -S' in ln]
+            self.assertEqual(len(scripts), 1, f'one script line, got {scripts}')
+            self.assertIn('cmake -S . -B /b -Wno-dev >/dev/null', scripts[0])
+            self.assertNotIn('-D', scripts[0])
+            # And docker gets no mount beyond the repository's parent at /src:
+            # no option names a host path, so cmake_mounts() adds nothing.
+            mounts = [lines[i + 1] for i, ln in enumerate(lines) if ln == '-v']
+            self.assertEqual(mounts, [f'{os.path.dirname(tk.KIT)}:/src'])
+
 
 class FakeSerial:
     """tk.ask()'s view of a just-booted board's console. write() takes the
