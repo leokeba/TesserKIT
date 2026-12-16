@@ -330,6 +330,38 @@ class HilMain(unittest.TestCase):
         self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
         self.assertEqual(self.suites, [])
 
+    def test_missing_url_is_a_boards_file_error(self):
+        # A board without a "url": wait_up's status() and sweep_coredumps
+        # index board['url'], so the boards file is wrong before any build —
+        # otherwise a KeyError traceback arrives after the 10-minute build,
+        # exactly what validate_boards exists to prevent. main() must print
+        # one line naming the board and the missing key and exit 2, before
+        # fetch_siblings or any build.
+        cfg = {
+            'work': self.tmp.name,
+            'builds': {'full': []},
+            'boards': [{'name': 'B', 'role': 'gateway',
+                        'mac': 'aa:bb:cc:dd:ee:ff', 'port': '/dev/null',
+                        'hostname': 'tesserkit-eeff', 'build': 'full'}],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as e:
+                    hil.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(e.exception.code, 2)  # a boards file error, not a suite failure
+        out = out.getvalue()
+        self.assertIn('B: missing "url"', out)
+        self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
+        self.assertEqual(self.suites, [])
+
     def test_wrong_role_is_a_boards_file_error(self):
         # A role spelled wrong is silently ignored by main()'s by_role: the
         # gateway/peer/ethernet/power pick finds nothing and suites are

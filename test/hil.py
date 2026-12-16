@@ -685,6 +685,8 @@ def validate_boards(cfg):
             problems.append(f'{name}: missing "mac"')
         if not b.get('port'):
             problems.append(f'{name}: missing "port"')
+        if not b.get('url'):
+            problems.append(f'{name}: missing "url"')
         if b.get('serialOpen', 'keep') not in ('keep', 'release'):
             problems.append(f'{name}: serialOpen {b["serialOpen"]!r} is not keep or release')
         for r in board_roles(b):
