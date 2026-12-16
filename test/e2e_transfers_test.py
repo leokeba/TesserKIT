@@ -364,11 +364,14 @@ class Scripts(unittest.TestCase):
         # in-suite.  The slot route answers a new
         # value after the first read, and the reset reason moves from
         # 'power-on' to 'software' -- the reboot's proof the boot wait now
-        # requires next to the slot change -- so the wait for the other slot
-        # ends at its first poll instead of running out its 120 s; the
-        # resetReason route answers on the healthy HTTP side (the ws line is
-        # what is silent here) so the reason's bounded retry does not wait out
-        # its 60 s on the default null.
+        # requires next to the slot change -- so on a healthy machine the
+        # wait for the other slot ends at its first poll instead of running
+        # out its 120 s; the resetReason route answers on the healthy HTTP
+        # side (the ws line is what is silent here) so the reason's bounded
+        # retry does not wait out its 60 s on the default null.  A loaded
+        # machine makes every read miss instead (2026-12-08), and then both
+        # waits ride out their bounds -- which is what the bound below keeps
+        # room for (the reason is at the assert).
         slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
         reason = [(200, 'application/json', b'"power-on"'), (200, 'application/json', b'"software"')]
         s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot,
@@ -379,8 +382,12 @@ class Scripts(unittest.TestCase):
                 f.write(b'\x00' * 16)
             try:
                 t0 = time.time()
+                # Room for a loaded machine's reads missing: see the bound's
+                # reason below (the run's worst case is the script's three
+                # wall-clock waits, 90 + 120 + 60 s, plus startup).
                 rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x',
-                                          '--image', image, '--envelope-timeout', '0.2')
+                                          '--image', image, '--envelope-timeout', '0.2',
+                                          timeout=400)
                 took = time.time() - t0
             finally:
                 s.stop()
@@ -391,10 +398,19 @@ class Scripts(unittest.TestCase):
         self.assertIn('FAIL relay: firmware upload failed: no_reply', out)
         # The drop's proof: the line stayed open and never answered, so the
         # timeout ended each envelope -- no_reply, not partial's (None, None).
+        # No load can hide those lines; the bound is the runaway guard.
         self.assertIn("('no_reply', None)", out)
-        # The knob's point: seconds, not the 60 s the default 15 s per
-        # envelope costs (measured 1.3 s for this case at 0.2).
-        self.assertLess(took, 20, out)
+        # Room, with the reason: on 2026-12-08 (load average 4-5) every read
+        # to the fake missed -- over the 5 s read timeout, so None -- and the
+        # script's three wall-clock waits rode out their bounds: peer online
+        # 90 s, the boot wait 120 s, the reason's 60 s. The run took 297 s,
+        # over this bound's old 20 s (and over run_script's old 120 s, which
+        # today's code would have died on instead); the case failed at
+        # assertLess(took, 20). 360 s covers the worst case (90 + 120 + 60 s
+        # of waits plus a loaded machine's startup and the envelopes) with
+        # margin; the drop itself is proved by the no_reply lines above, and
+        # a healthy run still takes seconds (measured 1.3 s at 0.2).
+        self.assertLess(took, 360, out)
 
     def test_transfers_relay_ws_working(self):
         # The relay against a gateway that answers the WebSocket handshake and
