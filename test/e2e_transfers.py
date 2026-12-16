@@ -7,7 +7,8 @@ Usage:
   uv run --with pyserial python test/e2e_transfers.py --http http://<ip> \
       [--serial PORT] [--peer NAME] [--image <build>/tesserkit_full.bin] \
       [--peer-image <build>/tesserkit_full.bin] [--no-serial-firmware] \
-      [--relay-saturation --peer2 NAME] [--envelope-timeout SECONDS]
+      [--relay-saturation --peer2 NAME] [--envelope-timeout SECONDS] \
+      [--serial-settle SECONDS] [--read-gap SECONDS]
 
 The device (and the peer) run examples/idf/full: Files, Backup, Firmware,
 NowTp with the peer mounted under /peers. Opening the serial port may reset
@@ -306,11 +307,11 @@ def file_round_trip(send, base, label, size=20000):
     check(f'{label}: delete it', status == 'ok', (status, body))
 
 
-def test_serial(line, dev, image):
+def test_serial(line, dev, image, read_gap=0.5):
     file_round_trip(line.envelope, '', 'serial')
 
     # The settings backup, restored without a restart.
-    restart_after = get_tries(dev, '/sys/backup/restartAfter')
+    restart_after = get_tries(dev, '/sys/backup/restartAfter', gap=read_gap)
     line.envelope({'op': 'set', 'path': '/sys/backup/restartAfter', 'body': False})
     got, first = download(line.envelope, '/sys/backup/settings')
     ok = got is not None
@@ -331,7 +332,7 @@ def test_serial(line, dev, image):
     # check with a line (hil logs SKIP lines, does not fail the run on them)
     # rather than FAIL on it -- the suite cannot tell the two apart from the
     # reply alone.
-    now = get_tries(dev, '/sys/backup/restartAfter')
+    now = get_tries(dev, '/sys/backup/restartAfter', gap=read_gap)
     if restart_after is None or now is None:
         print(f'SKIP serial: restartAfter put back: the reads missed '
               f'(before {restart_after!r}, after {now!r})')
@@ -345,7 +346,7 @@ def test_serial(line, dev, image):
     # dump, refused' FAILed because the stored dump answered the download.
     # With the read missed the download does not run: there is nothing to
     # compare an answer against.
-    present = get_tries(dev, '/sys/coredumpPresent')
+    present = get_tries(dev, '/sys/coredumpPresent', gap=read_gap)
     if present is None:
         print('SKIP serial: core dump: the coredumpPresent read missed, '
               'unknown whether one is stored')
@@ -551,6 +552,12 @@ def main():
                     help='seconds to wait for an envelope reply; host tests lower it, '
                          'since a line that stays open but never answers would cost this '
                          'much per envelope')
+    ap.add_argument('--serial-settle', type=float, default=2,
+                    help='seconds to wait after opening --serial for a board reset; '
+                         'host tests pass 0, as a pty has no board to reset')
+    ap.add_argument('--read-gap', type=float, default=0.5,
+                    help='seconds between the bounded retries of a missed HTTP read; '
+                         'host tests lower it')
     args = ap.parse_args()
     dev = Http(args.http)
     # The device's WebSocket listens on the same address and port as its HTTP.
@@ -560,11 +567,11 @@ def main():
     if args.serial:
         line = Serial(args.serial, args.serial_open, args.envelope_timeout)
         # Opening the port may have reset the board (with --serial-open release, most do).
-        time.sleep(2)
+        time.sleep(args.serial_settle)
         if not check('device online', dev.wait(lambda: dev.get('/sys/status/state') == 'online', 60, 'the device')):
             return 1
         line.drain()
-        test_serial(line, dev, None if args.no_serial_firmware else args.image)
+        test_serial(line, dev, None if args.no_serial_firmware else args.image, read_gap=args.read_gap)
     if args.relay_saturation and (not args.peer or not args.peer2):
         print('--relay-saturation needs --peer and --peer2')
         return 2

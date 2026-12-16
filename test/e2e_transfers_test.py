@@ -127,7 +127,7 @@ class Scripts(unittest.TestCase):
                 f.write(b'\x00' * 16)
             try:
                 rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
-                                          '--image', image)
+                                          '--serial-settle', '0', '--read-gap', '0.05', '--image', image)
             finally:
                 s.stop()
                 line.stop()
@@ -150,13 +150,14 @@ class Scripts(unittest.TestCase):
         # check must fail with a FAIL line through to the summary; the
         # restartAfter put-back and the core-dump check, whose HTTP reads
         # answer the Server's null, SKIP with lines (a null read after the
-        # retries is unknown, not absence).  The run must finish in seconds.  The card's command is --serial --http
-        # --envelope-timeout with no --image: the file round trip and the
-        # settings backup still put silent envelopes through Serial.envelope
-        # (the core dump's download no longer runs: its read misses, and a
-        # miss is unknown), and the 2 s the script spends after opening the
-        # port sets the floor -- the firmware leg stays with the answering
-        # partial case, which covers it at every envelope.
+        # retries is unknown, not absence).  The run must finish in seconds.
+        # The run is --serial --http --envelope-timeout with no --image: the
+        # file round trip and the settings backup still put silent envelopes
+        # through Serial.envelope (the core dump's download no longer runs:
+        # its read misses, and a miss is unknown); the host run passes
+        # --serial-settle 0, as a pty has no board to reset.  The firmware
+        # leg stays with the answering partial case, which covers it at every
+        # envelope.
         if importlib.util.find_spec('serial') is None:
             self.skipTest('pyserial is not installed')
         line = PtyLine(silent=True)
@@ -166,7 +167,7 @@ class Scripts(unittest.TestCase):
         try:
             t0 = time.time()
             rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
-                                      '--envelope-timeout', '0.2')
+                                      '--serial-settle', '0', '--read-gap', '0.05', '--envelope-timeout', '0.2')
             took = time.time() - t0
         finally:
             s.stop()
@@ -182,10 +183,11 @@ class Scripts(unittest.TestCase):
         self.assertIn("FAIL serial: delete it: ('no_reply', None)", out)
         # The knob's point: seconds, not the 15 s per envelope the default
         # costs -- the drop answers nothing at any timeout, so a small one is
-        # deterministic and keeps the suite fast.  The floor is the 2 s the
-        # script spends after opening the port, the silent envelopes, and the
-        # route reads that miss (each riding out its retries' gaps).
-        self.assertLess(took, 10, out)
+        # deterministic and keeps the suite fast.  The time is the silent
+        # envelopes plus the route reads that miss (each riding out its
+        # retries' gaps); --serial-settle 0 skips the board-reset wait a host
+        # pty does not need.
+        self.assertLess(took, 5, out)
 
     def test_transfers_relay_reason_settles(self):
         # The relay's reset-reason read right after the peer boots: the first
@@ -248,7 +250,7 @@ class Scripts(unittest.TestCase):
                 f.write(b'\x00' * 16)
             try:
                 rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
-                                          '--image', image)
+                                          '--serial-settle', '0', '--read-gap', '0.05', '--image', image)
             finally:
                 s.stop()
                 line.stop()
@@ -276,7 +278,8 @@ class Scripts(unittest.TestCase):
         restart = [GARBAGE, (200, 'application/json', b'false')]
         s = Server({'/sys/status/state': ONLINE, '/sys/backup/restartAfter': restart})
         try:
-            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path)
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
+                                      '--serial-settle', '0', '--read-gap', '0.05')
         finally:
             s.stop()
             line.stop()
@@ -303,7 +306,8 @@ class Scripts(unittest.TestCase):
                     '/sys/backup/restartAfter': (200, 'application/json', b'false'),
                     '/sys/coredumpPresent': [GARBAGE]})
         try:
-            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path)
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
+                                      '--serial-settle', '0', '--read-gap', '0.05')
         finally:
             s.stop()
             line.stop()
