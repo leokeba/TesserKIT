@@ -7,6 +7,10 @@ The fake dumps and ELFs follow ESP-IDF's core_dump_elf.c (core_dump_header_t,
 then an ELF core file whose PT_NOTE segment holds the note: a version and the
 app ELF's sha256 as hex, NUL-padded) and esp-coredump's corefile/loader.py,
 which reads the same layout. No board, no ESP-IDF.
+Two cases read a real board's dump instead of a fake one
+(test/tk_coredump_real.bin, gledopto-d's stored dump kept without its memory
+segments), so the parser is pinned against the device's own bytes: its padding,
+note order and header size.
 
 The file also hosts tk flash --wait's online wait (wait_online, wait_console)
 the same way, against fake boards, a fake console serial and a fake HTTP: a
@@ -35,6 +39,20 @@ TK_PY = os.path.join(HERE, '..', 'scripts', 'tk.py')
 ESP_CORE_DUMP_INFO = b'ESP_CORE_DUMP_INFO'
 ESP_CORE_DUMP_INFO_TYPE = 8266
 PT_NOTE = 4
+
+# A real board's dump, for the cases at the end of CoreDumpElfSha: gledopto-d's
+# (ESP32-D0WD-V3 rev 3.1) stored core dump, saved 2026-12-07, core dump format
+# version 0x0104 (ESP-IDF 6.x's core_dump_elf.c); the crashed build's ELF sha256
+# prefix it stores is 84019eba5. The board wrote 7776 bytes whose
+# ESP_CORE_DUMP_INFO note sits in the LAST PT_NOTE segment, after twelve PT_LOAD
+# memory segments that can hold a saved Wi-Fi password, so the fixture keeps
+# only the core header, the ELF header, all 14 phdrs and both PT_NOTE segments
+# (the six CORE register notes, then the info note) as the board wrote them --
+# 4444 bytes -- and drops the memory and the checksum tail; phdr[13].p_offset
+# (7420 -> 4148) is the one field adjusted, for the note segment's new place
+# after the cut. The board's full dump: sha256
+# d4797934e1e0ce636d09a7c51f49a3ee271db716e04335321aa6f679ab67da09.
+REAL_DUMP = os.path.join(HERE, 'tk_coredump_real.bin')
 
 
 def make_dump(sha_hex, version=0x0104, chip_rev=3):
@@ -107,6 +125,30 @@ class CoreDumpElfSha(unittest.TestCase):
             path, _ = write_file(d, 'raw.bin', raw)
             self.assertIsNone(tk.core_dump_elf_sha(path))
             self.assertIsNone(tk.core_dump_elf_sha(os.path.join(d, 'missing.bin')))
+
+    def test_real_dump(self):
+        # The parser accepts the device's own bytes without changes: the 9 hex
+        # characters CONFIG_APP_RETRIEVE_LEN_ELF_SHA stores, out of the real
+        # note's layout (a 19-byte name with its NUL, one alignment byte, a
+        # 72-byte desc), after walking the six CORE register notes first.
+        # The fixture and what was cut from it: the REAL_DUMP comment above.
+        self.assertEqual(tk.core_dump_elf_sha(REAL_DUMP), '84019eba5')
+
+    def test_real_dump_doctored(self):
+        # The pin is sensitive to the bytes it reads: flip one byte of the
+        # note's name or of its NUL padding and the parser reads nothing.
+        with open(REAL_DUMP, 'rb') as f:
+            data = bytearray(f.read())
+        note = bytes(data).index(tk.ESP_CORE_DUMP_INFO)  # the name, NUL included
+        namesz = struct.unpack_from('<I', data, note - 12)[0]  # the note's own namesz
+        desc = note + namesz + ((-namesz) % 4)  # where the parser puts the desc
+        pad_at = data.index(b'\0', desc + 4)  # the first NUL after the version + hash
+        with tempfile.TemporaryDirectory() as d:
+            for what, at in (('name', note + namesz - 1), ('padding', pad_at)):
+                doctored = bytearray(data)
+                doctored[at] ^= 0xFF
+                path, _ = write_file(d, f'doctored-{what}.bin', bytes(doctored))
+                self.assertIsNone(tk.core_dump_elf_sha(path), what)
 
 
 class FindBuildElf(unittest.TestCase):
