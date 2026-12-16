@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host cases for test/e2e_services.py against a device that isn't there or answers garbage: no board needed. Also of mqtt_begin/mqtt_end against a fake /sys/mqtt."""
 import contextlib
+import gc
 import io
 import json
 import importlib.util
@@ -10,6 +11,7 @@ import socket
 import subprocess
 import sys
 import unittest
+import warnings
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -89,6 +91,40 @@ class Scripts(unittest.TestCase):
         self.assertTrue(any(l.startswith('FAIL ') and '6454' in l
                             for l in out.splitlines()), out)
         self.assertIn('DONE pass=0 fail=1', out)
+
+    def test_fakes_artnet_bind_failure_closes_socket(self):
+        # Scenario: another program holds UDP 6454 (TouchDesigner, QLC+, any
+        # Art-Net tool), so ArtNetServer's bind for the Art-Net port raises
+        # OSError and _udp (test/e2e_fakes.py) sets udp_failed and returns
+        # without closing the socket: Python prints
+        # `ResourceWarning: unclosed <socket...>` when GC collects it.
+        # Copied from test_services_artnet_port_busy and narrowed to the fake
+        # itself, in-process: hold 6454, start the server under
+        # warnings.catch_warnings(record=True), wait for the UDP thread, and
+        # the run must record no ResourceWarning for the unclosed socket.
+        holder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            holder.bind(('', 6454))  # the way an Art-Net tool holds the port
+        except OSError:
+            pass  # something else holds it already: the scenario holds either way
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')  # ResourceWarning is ignored by default
+            s = ArtNetServer()
+            try:
+                s.udp_thread.join(2)  # the thread ends when the bind fails
+                self.assertTrue(s.udp_failed,
+                                'the fake did not report the Art-Net bind failure')
+                gc.collect()
+            finally:
+                s.stop()
+                holder.close()
+        # The warning comes from the fake's UDP thread when the unclosed
+        # socket is collected; the capture above is what makes it visible.
+        leaked = [str(w.message) for w in caught
+                  if issubclass(w.category, ResourceWarning)
+                  and 'unclosed' in str(w.message)]
+        self.assertEqual(leaked, [],
+                         'the fake leaked its socket when the Art-Net bind failed')
 
     # e2e_services.py against a dead device, one that answers HTML on every route,
     # and one that closes every connection: each run must end with FAIL lines,

@@ -273,6 +273,7 @@ class ArtNetServer(http.server.ThreadingHTTPServer):
                 s.bind(('127.0.0.1', 6454))
             except OSError:
                 self.udp_failed = True
+                s.close()  # as the success path below: no ResourceWarning at GC
                 return
             s.settimeout(0.2)
             while not self.stopped:
