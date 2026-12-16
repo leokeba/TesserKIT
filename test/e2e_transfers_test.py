@@ -107,9 +107,9 @@ class Scripts(unittest.TestCase):
         # after the retries a null read is unknown rather than absence, so
         # that check SKIPs with a line (a single read took it for absence and
         # compared None == None, passing although the envelope that was
-        # supposed to apply it never was).  Likewise the
-        # no-core-dump branch: a dead line answers no bytes too, so only the
-        # device's own refusal (status not_found) passes it.  The slot route
+        # supposed to apply it never was).  The core dump reads the same null
+        # route: its check SKIPs with a line too, and the download never runs
+        # (absence is unknown, there is no refusal to prove).  The slot route
         # answers a new value after the first read, and the reset reason moves
         # from 'power-on' to 'software' -- the reboot's proof, which the boot
         # wait now requires next to the slot change -- so the wait for the
@@ -136,7 +136,7 @@ class Scripts(unittest.TestCase):
         self.assertIn('E2E pass=', out)  # it went on to the end
         self.assertIn('FAIL serial: upload 20000 bytes to Files', out)
         self.assertIn('SKIP serial: restartAfter put back', out)
-        self.assertIn('FAIL serial: no core dump, refused', out)
+        self.assertIn('SKIP serial: core dump', out)
         # The serial firmware check fails the same way the relay's does: the
         # half-answer's missing status, not a throughput over a failed upload.
         self.assertIn('FAIL serial: firmware upload failed: None', out)
@@ -148,13 +148,14 @@ class Scripts(unittest.TestCase):
         # out --envelope-timeout (0.2 s here) and ends in no_reply, where the
         # partial line's id-only answer ends in (None, None).  Every envelope
         # check must fail with a FAIL line through to the summary; the
-        # restartAfter put-back, whose HTTP reads answer the Server's null,
-        # SKIPs with a line (a null read after the retries is unknown, not
-        # absence).  The run must finish in seconds.  The card's command is --serial --http
-        # --envelope-timeout with no --image: the file round trip, the
-        # settings backup and the core dump still put seven silent envelopes
-        # through Serial.envelope, and the 2 s the script spends after opening
-        # the port sets the floor -- the firmware leg stays with the answering
+        # restartAfter put-back and the core-dump check, whose HTTP reads
+        # answer the Server's null, SKIP with lines (a null read after the
+        # retries is unknown, not absence).  The run must finish in seconds.  The card's command is --serial --http
+        # --envelope-timeout with no --image: the file round trip and the
+        # settings backup still put silent envelopes through Serial.envelope
+        # (the core dump's download no longer runs: its read misses, and a
+        # miss is unknown), and the 2 s the script spends after opening the
+        # port sets the floor -- the firmware leg stays with the answering
         # partial case, which covers it at every envelope.
         if importlib.util.find_spec('serial') is None:
             self.skipTest('pyserial is not installed')
@@ -175,14 +176,14 @@ class Scripts(unittest.TestCase):
         self.assertIn('E2E pass=', out)  # it went on to the end
         self.assertIn('FAIL serial: upload 20000 bytes to Files', out)
         self.assertIn('SKIP serial: restartAfter put back', out)
-        self.assertIn('FAIL serial: no core dump, refused', out)
+        self.assertIn('SKIP serial: core dump', out)
         # The silent line's proof: the line stayed open and never answered, so
         # the timeout ended each envelope -- no_reply, not partial's (None, None).
         self.assertIn("FAIL serial: delete it: ('no_reply', None)", out)
         # The knob's point: seconds, not the 15 s per envelope the default
         # costs -- the drop answers nothing at any timeout, so a small one is
         # deterministic and keeps the suite fast.  The floor is the 2 s the
-        # script spends after opening the port, seven 0.2 s envelopes, and the
+        # script spends after opening the port, the silent envelopes, and the
         # route reads that miss (each riding out its retries' gaps).
         self.assertLess(took, 10, out)
 
@@ -285,6 +286,34 @@ class Scripts(unittest.TestCase):
         # (the 2026-12-06-2200 shape, (False, None)).
         self.assertIn('PASS serial: restartAfter put back', out)
         self.assertNotIn('FAIL serial: restartAfter put back', out)
+
+    def test_transfers_serial_coredump_miss_skips(self):
+        # The core-dump check when the coredumpPresent read misses: the
+        # 2026-12-06-2200 run had a stored dump whose coredumpPresent read
+        # answered None, and 'no core dump, refused' FAILed because the stored
+        # dump answered the download.  A read still None after the retries is
+        # unknown, not absent: the check must SKIP with a line rather than
+        # FAIL the run.  The route answers GARBAGE every time (a list repeats
+        # its last answer), so every read misses; restartAfter answers 'false'
+        # so its check PASSes and this SKIP is the run's only one.
+        if importlib.util.find_spec('serial') is None:
+            self.skipTest('pyserial is not installed')
+        line = PtyLine()
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/backup/restartAfter': (200, 'application/json', b'false'),
+                    '/sys/coredumpPresent': [GARBAGE]})
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path)
+        finally:
+            s.stop()
+            line.stop()
+        self.assertNotIn('Traceback', out)
+        # A read that misses every retry is unknown: the check SKIPs with a
+        # line (hil logs SKIP lines, does not fail the run on them) instead of
+        # FAILing the dump checks on the miss.
+        self.assertIn('SKIP serial: core dump', out)
+        self.assertNotIn('FAIL serial: no core dump, refused', out)
+        self.assertNotIn('FAIL serial: download the core dump', out)
 
     def test_transfers_relay_ws_garble(self):
         # The relay against a gateway that answers the WebSocket handshake and

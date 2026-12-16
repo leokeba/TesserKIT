@@ -338,16 +338,26 @@ def test_serial(line, dev, image):
     else:
         check('serial: restartAfter put back', now == restart_after, (now, restart_after))
 
-    # The core dump: its content when there is one, else a refusal that says why.
-    present = dev.get('/sys/coredumpPresent')
-    got, first = download(line.envelope, '/sys/coredump')
-    if present:
-        check('serial: download the core dump', got is not None and len(got) > 0, first)
+    # The core dump: its content when there is one, a refusal that says why
+    # when there is none, a SKIP when the read misses.  A read still None
+    # after the retries is a bench miss, not an absence: the 2026-12-06-2200
+    # run had a stored dump whose coredumpPresent read missed, and 'no core
+    # dump, refused' FAILed because the stored dump answered the download.
+    # With the read missed the download does not run: there is nothing to
+    # compare an answer against.
+    present = get_tries(dev, '/sys/coredumpPresent')
+    if present is None:
+        print('SKIP serial: core dump: the coredumpPresent read missed, '
+              'unknown whether one is stored')
     else:
-        # A dead line also answers no bytes: only the device's own refusal
-        # (envelope status not_found, "no core dump") passes the check.
-        check('serial: no core dump, refused', got is None and first[0] == 'not_found', first)
-        print(f'  ({first})')
+        got, first = download(line.envelope, '/sys/coredump')
+        if present:
+            check('serial: download the core dump', got is not None and len(got) > 0, first)
+        else:
+            # A dead line also answers no bytes: only the device's own refusal
+            # (envelope status not_found, "no core dump") passes the check.
+            check('serial: no core dump, refused', got is None and first[0] == 'not_found', first)
+            print(f'  ({first})')
 
     if not image:
         return
