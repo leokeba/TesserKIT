@@ -163,6 +163,7 @@ Each e2e script takes the device's URL and answers `--help`.
 - Captive portal and access-point tests need a phone or a laptop joining the device's network; a script can't do that part.
 - Wi-Fi and ESP-NOW share one radio channel: boards meant to talk over NowTP must be on access points on the same channel.
 - The Arduino build: `scripts/arduino_check.sh <build dir outside the repo>` (about 15 minutes cold, through `uvx platformio`).
+  Warnings from the sibling sources print; a `-Wdeprecated` one fails the check, deprecation only, so unrelated new warnings do not block.
 - Updates and rollback: `test/e2e_device.py http://<ip> --image <build>/<app>.bin --crash-image <crash build>/<app>.bin`.
   The crash image is the same example built with `-DCRASH_AT_BOOT=1` in another build directory: the device must roll back from it.
 - Provisioning: a device built with `-DNO_DEFAULT_NETWORK=1` (factory-reset it with `POST /api/sys/factoryReset`), and `test/captive_probe` on a second board (`idf.py -C test/captive_probe -DAP_SSID=<the device's hostname> ...`), which joins its access point and prints `PROBE DONE`.

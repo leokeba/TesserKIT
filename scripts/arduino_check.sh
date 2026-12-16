@@ -250,6 +250,14 @@ warns=$(grep -h 'warning:' "$BUILD_DIR"/minimal/build-*.verbose.log \
     | sort -u || true)
 if [ -n "$warns" ]; then
     while IFS= read -r w; do echo "  $w"; done <<<"$warns"
+    # A deprecation warning fails the check: the C3/S3 builds compile
+    # TesserAPI's BLE transport with NimBLE, which deprecates BLE2902, and a
+    # use outside the CONFIG_BLUEDROID_ENABLED guard would otherwise sit
+    # unnoticed here. Unrelated warnings still only print, so they do not
+    # block on themselves.
+    if grep -q -e '-Wdeprecated' <<<"$warns"; then
+        FAIL=1
+    fi
 else
     echo "  none"
 fi
@@ -368,7 +376,7 @@ echo "Built with: $(pio --version 2>/dev/null | head -n 1), $("$cc" --version 2>
 echo "Logs and projects: $BUILD_DIR/{minimal,bluetooth}/"
 
 if [ "$FAIL" -ne 0 ]; then
-    echo "arduino_check: FAILED (firmware over its slot or syntax pass failures above)" >&2
+    echo "arduino_check: FAILED (firmware over its slot, a deprecation warning or syntax pass failures above)" >&2
     exit 1
 fi
 echo "arduino_check: OK -- every build fits its slot and every library source passes gnu++2a"

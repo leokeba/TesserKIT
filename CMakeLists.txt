@@ -242,6 +242,9 @@ if(TESSERKIT_BUILD_TESTS)
         add_test(NAME hil COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/hil_test.py)
         # tk coredump's ELF search: fake dumps and ELFs, no board, no ESP-IDF.
         add_test(NAME tk COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/tk_test.py)
+        # arduino_check.sh's verdict on sibling warnings: a fake PlatformIO
+        # in a temporary directory, no download, no ESP32 toolchain, no board.
+        add_test(NAME arduino_check COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/arduino_check_test.py)
         # DESIGN.md's section references (§5.2, DESIGN §11, DESIGN 5.9), so a
         # renumbered section doesn't leave a reference pointing at nothing.
         add_test(NAME spec_refs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/spec_refs.py)
