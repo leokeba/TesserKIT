@@ -165,7 +165,12 @@ def main():
 
     for d in devs:
         d.set('/led/on', False)
-        st = d.value('/sys/udp/status')
+        # The same transient as the start read: a dropped /sys/udp/status read
+        # made _dict(st).get('failed') None and false-FAILed nothing_failed
+        # even when the counter never moved. Every device's name answered by
+        # now, so the wait is unconditional; a device that died mid-run costs
+        # the bounded 5 s.
+        st = wait_for(lambda: d.value('/sys/udp/status'), 5)
         check(f'nothing_failed_{d.name}', _dict(st).get('failed') == d.failed_before, st)
     print(f'DONE pass={e2e.PASS} fail={e2e.FAIL}')
     sys.exit(1 if e2e.FAIL else 0)

@@ -151,6 +151,33 @@ class Scripts(unittest.TestCase):
         self.assertEqual(len(sent), 6, out)
 
     @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
+    def test_udp_transient_dead_end_status(self):
+        # The same transient as test_udp_transient_dead_status (soak
+        # 2026-11-29-2018 run 14) at the end of the run: b closes exactly one
+        # /sys/udp/status GET, the one after its first /sys/udp/send — the
+        # script's mid-run broadcasts come first, the end-of-run reads of
+        # nothing_failed_ (e2e_udp.py:166-169) come last. One dropped read
+        # there makes _dict(st).get('failed') None and false-FAILs
+        # nothing_failed_b even when the counter never moved: the end-of-run
+        # read must wait like the start read does (e2e_udp.py:95-101), so the
+        # run still ends with every check passing.
+        fakes = []
+        for ip, name in (('127.0.0.1', 'a'), ('127.0.0.2', 'b'), ('127.0.0.3', 'c')):
+            fakes.append(UdpFake(ip, name))
+        for f in fakes:
+            f.peers = [o for o in fakes if o is not f]
+        fakes[1].dead_end_status = 1
+        try:
+            rc, out = self.run_script('e2e_udp.py', *(f.url for f in fakes), timeout=300)
+        finally:
+            for f in fakes:
+                f.stop()
+        self.assertEqual(fakes[1].dead_end_status, 0, out)  # the dropped read landed
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('FAIL ', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+
+    @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
     def test_udp_lost_led_preset(self):
         # b's LED is already on (stale from a previous iteration) and its
         # pre-set to off answers 200 but doesn't apply: the broadcast then

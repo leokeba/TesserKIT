@@ -776,7 +776,10 @@ class UdpFake(http.server.ThreadingHTTPServer):
     it was). `empty_host` answers that many /sys/network/host GETs with an
     empty body: the racy reply of soak 2026-11-29-2018 run 17. `dead_status`
     closes that many /sys/udp/status GETs without a reply: run 14's board,
-    dead to one read and answering the next run."""
+    dead to one read and answering the next run. `dead_end_status` closes one
+    /sys/udp/status GET once the fake has taken a /sys/udp/send (the
+    script's mid-run broadcasts come first, the end-of-run status reads
+    last), the same transient at the end of the run."""
 
     daemon_threads = True
 
@@ -793,6 +796,8 @@ class UdpFake(http.server.ThreadingHTTPServer):
         self.lost_led_sets = 0
         self.empty_host = 0
         self.dead_status = 0
+        self.dead_end_status = 0
+        self.sends = 0  # /sys/udp/send POSTs taken, for dead_end_status
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     @property
@@ -821,12 +826,18 @@ class UdpFake(http.server.ThreadingHTTPServer):
                 dead = dev.dead_status > 0 and self.command == 'GET' and path == '/sys/udp/status'
                 if dead:
                     dev.dead_status -= 1
-            if flaky or dead:
+                end_dead = (dev.dead_end_status > 0 and dev.sends > 0
+                            and self.command == 'GET' and path == '/sys/udp/status')
+                if end_dead:
+                    dev.dead_end_status -= 1
+            if flaky or dead or end_dead:
                 self.close_connection = True  # a failed read, not a state
                 return
             status = 200
             if self.command == 'POST' and path == '/sys/udp/send':
                 req = json.loads(body)
+                with dev.lock:
+                    dev.sends += 1
                 to = req.get('to') or ''
                 target = next((p for p in dev.peers if p.ip == to), None)
                 if to and target is None:
