@@ -581,6 +581,7 @@ void Device::sleeping() {
 }
 
 void Device::networkState(State s) { netState_ = s; }
+void Device::networkSettled(bool on) { netSettled_ = on; }
 
 void Device::updating(bool on) { updating_ = on; }
 

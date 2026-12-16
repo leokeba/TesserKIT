@@ -40,6 +40,28 @@ TEST(nowtp_waits_for_the_network_to_settle) {
     CHECK_EQ(r.fake.nowtp.begins, 1);  // the access point is up by now
 }
 
+// Ethernet up with only a link-local address (no DHCP lease) makes the
+// device Online while the station is still scanning or connecting. The radio
+// still waits for the station to join (or the fallback access point, at
+// kSettleMs): docs/DESIGN.md:877, "joined or on its own access point ... while
+// the station scans and joins, ESP-NOW can't hold a channel".
+TEST(nowtp_waits_for_the_station_after_ethernet_link_local) {
+    NowTpRig r;
+    r.net.ethernet(tesserkit::boards::gledopto());
+    r.net.defaultNetwork("Workshop", "pw");  // saved, but never answers
+    r.fake.ethernet.dhcp = false;
+    r.fake.ethernet.autoip = true;
+    CHECK(r.dev.begin());
+    r.fake.ethernet.plug();
+    r.run(5000);
+    CHECK(r.net.ethernetConnected());  // 169.254 link-local: online without a lease
+    CHECK_EQ(r.dev.state(), tesserkit::State::Online);
+    CHECK(!r.net.connected());  // the station is still scanning/connecting
+    CHECK_EQ(r.fake.nowtp.begins, 0);
+    r.run(16000);
+    CHECK_EQ(r.fake.nowtp.begins, 1);  // the fallback access point is up by now
+}
+
 TEST(nowtp_starts_once_joined) {
     NowTpRig r;
     fake::Air a;

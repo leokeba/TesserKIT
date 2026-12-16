@@ -268,6 +268,12 @@ public:
 
     State state() const { return state_; }
 
+    // The Wi-Fi channel is fixed: the station joined, or keeps away (no
+    // networks, Ethernet with a DHCP lease, station never), or the access
+    // point is up. False while the station scans or connects, even when
+    // Ethernet already makes the device Online (a link-local address).
+    bool networkSettled() const { return netSettled_; }
+
     // Callbacks (docs/DESIGN.md section 4.2). Register them before begin():
     // the device's task reads their lists without a lock. Each says where it
     // runs: "the device's task" is TesserKIT's task, or the caller of loop()
@@ -343,6 +349,7 @@ public:
     // The network's part of the state: Provisioning, Connecting or Online.
     // Without a Network service, a started device is Online.
     void networkState(State s);
+    void networkSettled(bool on);
     void updating(bool on);
     void timeSynced();
     void channel(uint8_t ch);
@@ -430,6 +437,7 @@ private:
     uint16_t httpPort_ = 80;
     const char* cors_ = nullptr;
     State netState_ = State::Online;
+    bool netSettled_ = true;
     State state_ = State::Booting;
     tesser::Node* stateNode_ = nullptr;
     uint32_t onlineSinceMs_ = 0;

@@ -1446,6 +1446,10 @@ void Network::updateStatus(uint32_t nowMs) {
 }
 
 void Network::reportState() {
+    // The channel is fixed when the station joined or isn't trying, or the
+    // access point is up; Ethernet alone (a link-local address while the
+    // station still joins) doesn't settle the radio.
+    dev_.networkSettled(connected() || stationKeptAway() || networks_.empty() || apUp_);
     dev_.networkState(online()                          ? State::Online
                       : networks_.empty() && !ethLink_ ? State::Provisioning
                                                        : State::Connecting);

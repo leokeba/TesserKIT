@@ -613,11 +613,14 @@ void NowTp::start() {
 bool NowTp::settled(uint32_t nowMs) const {
     // While the station scans and joins, ESP-NOW can't hold a channel (the
     // driver warns on every frame); joined, or on its own access point, the
-    // channel is fixed and nodes nearby can follow it. A network that never
-    // answers keeps the device connecting: the fallback access point is up
-    // by kSettleMs.
+    // channel is fixed and nodes nearby can follow it. Ethernet alone (a
+    // link-local address without DHCP) makes the device Online while the
+    // station still joins, so Online isn't enough: networkSettled() says the
+    // channel is fixed. A network that never answers keeps the device
+    // connecting: the fallback access point is up by kSettleMs.
     State s = dev_.state();
-    return (s != State::Booting && s != State::Connecting) || nowMs - startMs_ >= kSettleMs;
+    bool online = s != State::Booting && s != State::Connecting && dev_.networkSettled();
+    return online || nowMs - startMs_ >= kSettleMs;
 }
 
 void NowTp::begin() {
