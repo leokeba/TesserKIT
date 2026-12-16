@@ -91,7 +91,11 @@ class WsHandler(Handler):
     device past the handshake; in 'garble' mode it sends one frame that is
     not JSON and then drops the connection; in 'drop' mode the line stays
     open and never answers, so every envelope waits its full timeout
-    (test/e2e_transfers.py's --envelope-timeout keeps a host run short)."""
+    (test/e2e_transfers.py's --envelope-timeout keeps a host run short); in
+    'working' mode it answers the upload envelopes like a device would (the
+    opening with a chunk size, each data chunk with what it has received)
+    and half-answers everything else, so a successful upload can be seen
+    through to its check."""
 
     def answer(self):
         if (self.headers.get('Upgrade') or '').lower() == 'websocket':
@@ -133,10 +137,22 @@ class WsHandler(Handler):
             if opcode in (0x8, 0x9, 0xA):  # close, ping, pong: the line is done
                 return
             try:
-                rid = json.loads(data).get('id')
+                req = json.loads(data)
             except ValueError:
                 continue
-            self.send_frame(json.dumps({'id': rid}).encode())
+            reply = {'id': req.get('id')}
+            if ws_mode == 'working' and req.get('op') == 'upload':
+                # The upload like a device answers it: the opening with a
+                # chunk size, each data chunk with what it has received, so
+                # the last chunk ends the upload (e2e_transfers.py's upload()).
+                if 'offset' in req:
+                    reply['status'] = 'ok'
+                    reply['body'] = {'received': req['offset']
+                                     + len(base64.b64decode(req.get('data') or ''))}
+                else:
+                    reply['status'] = 'ok'
+                    reply['body'] = {'chunk': req.get('size', 0), 'received': 0}
+            self.send_frame(json.dumps(reply).encode())
 
     def _read_exact(self, n):
         data = b''
@@ -179,7 +195,9 @@ class WsServer(http.server.ThreadingHTTPServer):
     answers HTTP from `routes` like Server, and upgrades /ws (the device's
     WebSocket listens on its HTTP address) to a line that then half-answers
     every envelope (`ws='partial'`), garbles it and drops the connection
-    (`ws='garble'`), or stays open and never answers (`ws='drop'`)."""
+    (`ws='garble'`), stays open and never answers (`ws='drop'`), or answers
+    the upload envelopes like a device and half-answers the rest
+    (`ws='working'`)."""
 
     daemon_threads = True
 

@@ -94,7 +94,10 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
         self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
-        self.assertIn('FAIL relay: firmware uploaded', out)
+        # The firmware check names what happened -- here the half-answer's
+        # missing status -- instead of quoting bytes and a throughput over a
+        # failed upload.
+        self.assertIn('FAIL relay: firmware upload failed: None', out)
 
     def test_transfers_serial_pty_partial(self):
         # The serial line against a device that half-answers every envelope
@@ -132,6 +135,9 @@ class Scripts(unittest.TestCase):
         self.assertIn('FAIL serial: upload 20000 bytes to Files', out)
         self.assertIn('FAIL serial: restartAfter put back', out)
         self.assertIn('FAIL serial: no core dump, refused', out)
+        # The serial firmware check fails the same way the relay's does: the
+        # half-answer's missing status, not a throughput over a failed upload.
+        self.assertIn('FAIL serial: firmware upload failed: None', out)
 
     def test_transfers_serial_pty_silent(self):
         # A serial line that stays open but never answers -- the serial twin
@@ -273,7 +279,7 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
         self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
-        self.assertIn('FAIL relay: firmware uploaded', out)
+        self.assertIn('FAIL relay: firmware upload failed: no_reply', out)
 
     def test_transfers_relay_ws_drop(self):
         # The relay against a gateway that answers the WebSocket handshake and
@@ -313,13 +319,45 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
         self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
-        self.assertIn('FAIL relay: firmware uploaded', out)
+        self.assertIn('FAIL relay: firmware upload failed: no_reply', out)
         # The drop's proof: the line stayed open and never answered, so the
         # timeout ended each envelope -- no_reply, not partial's (None, None).
         self.assertIn("('no_reply', None)", out)
         # The knob's point: seconds, not the 60 s the default 15 s per
         # envelope costs (measured 1.3 s for this case at 0.2).
         self.assertLess(took, 20, out)
+
+    def test_transfers_relay_ws_working(self):
+        # The relay against a gateway that answers the WebSocket handshake and
+        # then answers the upload envelopes like a device would (the 'working'
+        # mode: the opening with a chunk size, each data chunk with what it
+        # received).  Everything else still half-answers, so the file
+        # round trip's download and delete checks fail and the run's end is
+        # not clean; what this covers is the success side of the wording: a
+        # successful upload keeps its bytes, time and throughput in the check
+        # name, which a failed upload no longer quotes (card
+        # upload-fail-message).
+        slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
+        reason = [(200, 'application/json', b'"power-on"'), (200, 'application/json', b'"software"')]
+        s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot,
+                      '/peers/x/sys/status/resetReason': reason}, ws='working')
+        with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
+            image = os.path.join(tmp, 'fw.bin')
+            with open(image, 'wb') as f:
+                f.write(b'\x00' * 16)
+            try:
+                rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x',
+                                          '--image', image)
+            finally:
+                s.stop()
+        self.assertNotIn('Traceback', out)
+        self.assertIn('PASS relay: the peer boots the other slot', out)
+        passed = [l for l in out.splitlines() if l.startswith('PASS relay: firmware uploaded')]
+        self.assertEqual(len(passed), 1, out)
+        self.assertRegex(passed[0], r'^PASS relay: firmware uploaded, 16 bytes in \d+ s '
+                                    r'\(\d+\.\d KB/s\)')
+        self.assertIn('slowest chunk', passed[0])  # the success name's chunk times
+        self.assertNotIn('FAIL relay: firmware', out)
 
 
 class SlotWait(unittest.TestCase):

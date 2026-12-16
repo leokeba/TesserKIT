@@ -333,13 +333,17 @@ def test_serial(line, dev, image):
     status, body, times = upload(line.envelope, '/sys/firmware/image', data, label='serial firmware',
                                  progress=t0)
     took = time.time() - t0
-    # No chunk times when the upload failed on its first send: the check fails
-    # on (status, body), and the message only carries what was measured.
-    name = f'serial: firmware uploaded, {len(data)} bytes in {took:.0f} s ({len(data) / 1024 / took:.1f} KB/s)'
-    if times:
-        worst = max(times, key=lambda t: t[1])
-        name += (f', slowest chunk {worst[1] * 1000:.0f} ms at {worst[0]}, '
-                 f'last {times[-1][1] * 1000:.0f} ms')
+    # The name says what happened: a failed upload moved no bytes, so it names
+    # the envelope's status instead of quoting a throughput over the timeout;
+    # the (status, body) evidence follows on the FAIL line.
+    if status == 'ok':
+        name = f'serial: firmware uploaded, {len(data)} bytes in {took:.0f} s ({len(data) / 1024 / took:.1f} KB/s)'
+        if times:
+            worst = max(times, key=lambda t: t[1])
+            name += (f', slowest chunk {worst[1] * 1000:.0f} ms at {worst[0]}, '
+                     f'last {times[-1][1] * 1000:.0f} ms')
+    else:
+        name = f'serial: firmware upload failed: {status}'
     check(name, status == 'ok', (status, body))
     came_back = wait_boot(dev, '', slot, 90, 'the device on its new slot')
     check(f'serial: the device boots the other slot ({dev.get("/sys/firmware/slot")})', came_back)
@@ -365,12 +369,18 @@ def test_relay(dev, host, port, peer, image, timeout=15):
     status, body, times = upload(ws.envelope, base + '/sys/firmware/image', data, label='relayed firmware',
                                  progress=t0)
     took = time.time() - t0
-    name = f'relay: firmware uploaded, {len(data)} bytes in {took:.0f} s ({len(data) / 1024 / took:.1f} KB/s)'
-    if times:
-        worst = max(times, key=lambda t: t[1])
-        over = sum(1 for _, t in times if t > 3)
-        name += (f', slowest chunk {worst[1] * 1000:.0f} ms at {worst[0]}, '
-                 f'last {times[-1][1] * 1000:.0f} ms, {over} over 3 s')
+    # The name says what happened: a failed upload moved no bytes, so it names
+    # the envelope's status instead of quoting a throughput over the timeout;
+    # the (status, body) evidence follows on the FAIL line.
+    if status == 'ok':
+        name = f'relay: firmware uploaded, {len(data)} bytes in {took:.0f} s ({len(data) / 1024 / took:.1f} KB/s)'
+        if times:
+            worst = max(times, key=lambda t: t[1])
+            over = sum(1 for _, t in times if t > 3)
+            name += (f', slowest chunk {worst[1] * 1000:.0f} ms at {worst[0]}, '
+                     f'last {times[-1][1] * 1000:.0f} ms, {over} over 3 s')
+    else:
+        name = f'relay: firmware upload failed: {status}'
     check(name, status == 'ok', (status, body))
     came_back = wait_boot(dev, base, slot, 120, 'the peer on its new slot')
     check(f'relay: the peer boots the other slot ({dev.get(base + "/sys/firmware/slot")})', came_back)
