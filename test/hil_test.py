@@ -834,7 +834,17 @@ class JoinNode(unittest.TestCase):
 
     def test_quiet_says_only_what_it_moved(self):
         here, there = self.fake(bssid=self.NODE), self.fake()
-        moved, out = self.join([here.board, there.board], bssid=self.NODE, quiet=True)
+        # Room, with the reason: what the run waits on is an event -- the
+        # fake reconnecting (its back() thread, 0.5 s) -- seen by join_node's
+        # polls, but bounded by a wall clock (wait, 120 s by default). On
+        # 2026-12-08 (load average 4-5) every status read to the fake missed
+        # -- over urlopen's 5 s timeout -- and the bound ran out before one
+        # poll could see the restored bssid: join_node's sys.exit 'not on
+        # <bssid> after 120 s' took this case down. 600 s is 5x the default,
+        # room for a loaded machine to answer one poll again; on a healthy
+        # machine the first poll sees it and the run takes seconds.
+        moved, out = self.join([here.board, there.board], bssid=self.NODE,
+                               quiet=True, wait=600)
         self.assertEqual(moved, 1)
         self.assertNotIn(here.board['name'], out)
         self.assertIn(there.board['name'], out)
