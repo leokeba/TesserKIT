@@ -103,10 +103,14 @@ class Scripts(unittest.TestCase):
         # warnings.catch_warnings(record=True), wait for the UDP thread, and
         # the run must record no ResourceWarning for the unclosed socket.
         holder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # The fake's own address, not the wildcard: on macOS (BSD) the fake's
+        # SO_REUSEADDR bind to 127.0.0.1 succeeds beside a wildcard holder,
+        # so only an exact holder makes its bind fail on every system.
         try:
-            holder.bind(('', 6454))  # the way an Art-Net tool holds the port
+            holder.bind(('127.0.0.1', 6454))
         except OSError:
-            pass  # something else holds it already: the scenario holds either way
+            holder.close()
+            self.skipTest('port 6454 is in use: whether the fake bind fails depends on how it is held')
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')  # ResourceWarning is ignored by default
             s = ArtNetServer()
