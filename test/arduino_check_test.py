@@ -84,6 +84,10 @@ DEPRECATION_WARNING = ("{src}:93:33: warning: 'BLE2902::BLE2902()' is "
                        "deprecated: NimBLE adds the descriptor itself "
                        "[-Wdeprecated-declarations]")
 
+# An unrelated new warning: the check must not fail on warnings that are not
+# deprecations. {src} is the fake TesserAPI source's path.
+PLAIN_WARNING = "{src}:57:9: warning: unused variable 'tx' [-Wunused-variable]"
+
 
 def run_arduino_check(warning):
     """Run scripts/arduino_check.sh in a temporary build directory against a
@@ -145,6 +149,19 @@ class SiblingWarnings(unittest.TestCase):
         # The list still prints, and the summary says why it failed.
         self.assertIn('-Wdeprecated-declarations', result.stdout)
         self.assertIn('deprecation', result.stderr)
+
+    def test_plain_warning_still_passes(self):
+        # Unrelated new warnings must not block: only -Wdeprecated warnings
+        # fail the check, so a [-Wunused-variable] line from a sibling source
+        # still prints and the script exits 0. This guards the change from
+        # failing on any warning: with a too-broad match this case fails
+        # (the script exits 1 on the unused variable).
+        result = run_arduino_check(PLAIN_WARNING)
+        self.assertEqual(result.returncode, 0,
+                         'the check failed on an unrelated warning:\n'
+                         + result.stdout + result.stderr)
+        self.assertIn('-Wunused-variable', result.stdout)
+        self.assertIn('arduino_check: OK', result.stdout)
 
 
 if __name__ == '__main__':
