@@ -207,12 +207,12 @@ class CoredumpCli(unittest.TestCase):
             self.assertNotIn('decoding against', r.stdout)
 
 
-def run_gcc(d, cmake_args):
+def run_gcc(d, cmake_args, **env_over):
     """`tk test <KIT> --gcc` with a fake docker on PATH: it records its argv
     (one argument per line, the bash script included) to d/docker-argv, so a
     case can check the command tk builds without Docker. cmake_args is the
-    TK_CMAKE_ARGS value the case sets; returns the run and the recorded lines
-    (empty if the fake docker never ran)."""
+    TK_CMAKE_ARGS value the case sets, env_over more TK_* variables; returns
+    the run and the recorded lines (empty if the fake docker never ran)."""
     bindir = os.path.join(d, 'bin')
     os.makedirs(bindir)
     fake = os.path.join(bindir, 'docker')
@@ -220,8 +220,10 @@ def run_gcc(d, cmake_args):
     with open(fake, 'w') as f:
         f.write("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$DOCKER_LOG\"\n")
     os.chmod(fake, 0o755)
-    r = run_tk('test', tk.KIT, '--gcc', TK_CMAKE_ARGS=cmake_args, DOCKER_LOG=log,
-               PATH=f'{bindir}{os.pathsep}{os.environ["PATH"]}')
+    env = {'TK_CMAKE_ARGS': cmake_args, 'DOCKER_LOG': log,
+           'PATH': f'{bindir}{os.pathsep}{os.environ["PATH"]}'}
+    env.update(env_over)
+    r = run_tk('test', tk.KIT, '--gcc', **env)
     return r, (open(log).read().splitlines() if os.path.exists(log) else [])
 
 
@@ -280,6 +282,38 @@ class GccCmakeArgs(unittest.TestCase):
             # no option names a host path, so cmake_mounts() adds nothing.
             mounts = [lines[i + 1] for i, ln in enumerate(lines) if ln == '-v']
             self.assertEqual(mounts, [f'{os.path.dirname(tk.KIT)}:/src'])
+
+
+class GccImage(unittest.TestCase):
+    def test_default_installs_cmake_only_when_missing(self):
+        # Scenario: CI's plain gcc:14 image, which has no cmake. The container
+        # script must still install it, so the job builds and tests as before;
+        # but only when `command -v cmake` fails -- an image that already has
+        # cmake (the bench's) must not run apt at all, whose `apt-get update`
+        # stalls on this bench's network with no timeout (2026-12-09: a full
+        # `tk check` made no progress in 30+ min).
+        with tempfile.TemporaryDirectory() as d:
+            r, lines = run_gcc(d, '', TK_GCC14_IMAGE='')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            script = lines[-1]
+            self.assertIn('command -v cmake', script)
+            self.assertIn('apt-get -qq update', script)
+            self.assertIn('apt-get -qq install -y cmake', script)
+            self.assertEqual(lines[lines.index('--tmpfs') + 2], 'gcc:14')  # the image docker runs
+
+    def test_env_picks_the_image(self):
+        # Scenario: the bench points TK_GCC14_IMAGE at a prebuilt image with
+        # gcc, cmake, make and ctest (tesserkit-gcc14), so `tk test --gcc` and
+        # the full `tk check` run there instead of the plain gcc:14 whose
+        # apt-get stalls. docker must get that image, and the cmake guard must
+        # still be in the script (the image has cmake, so apt is skipped).
+        with tempfile.TemporaryDirectory() as d:
+            r, lines = run_gcc(d, '', TK_GCC14_IMAGE='tesserkit-gcc14')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('tesserkit-gcc14', lines)
+            self.assertNotIn('gcc:14', lines)
+            self.assertEqual(lines[lines.index('--tmpfs') + 2], 'tesserkit-gcc14')
+            self.assertIn('command -v cmake', lines[-1])
 
 
 class FakeSerial:

@@ -189,6 +189,7 @@ tk flash devkit-2 ~/.cache/tesserkit/build/build-hardware-esp32
 The boards file and the board commands are the same whichever repository you are in.
 `$TK_CMAKE_ARGS` adds options to every host configure (`tk test`, `tk check`): the bench uses it for FetchContent's local copies.
 `tk test --gcc` passes them to the gcc:14 container's cmake and mounts the host paths they name, so the container configures from the same local copies.
+`$TK_GCC14_IMAGE` picks the image the gcc step runs in (default `gcc:14`, which installs cmake); the container script installs cmake only when the image lacks it, so a prebuilt image with cmake skips apt.
 
 ## On the nightly bench
 
@@ -198,6 +199,7 @@ Each card's session has `tk` on its PATH, from the card's own TesserKIT checkout
   It lists the test boards, with their addresses found at the card's start, only when the card holds the boards lock; it is `onlyListed`, so tk opens no other port and reaches no other device, and the other project's board is in `neverTouch`.
 - `$TK_BUILD_ROOT`: the task directory, so `tk build` puts its builds there.
 - `$TK_CMAKE_ARGS`: FetchContent's local copies, since downloads stall on the bench's network.
+- `$TK_GCC14_IMAGE`: on the bench, `tesserkit-gcc14` (gcc 14, cmake, make, ctest preinstalled), since apt-get stalls here; the default stays CI's plain `gcc:14`.
 
 ## Before pushing
 

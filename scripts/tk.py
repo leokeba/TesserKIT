@@ -758,6 +758,13 @@ def cmake_extra():
     return shlex.split(os.environ.get('TK_CMAKE_ARGS', ''))
 
 
+def gcc14_image():
+    """$TK_GCC14_IMAGE: the image `tk test --gcc` runs in. CI's plain gcc:14,
+    whose script installs cmake, is the default; a machine whose apt-get stalls
+    points it at a prebuilt image with cmake, make and ctest."""
+    return os.environ.get('TK_GCC14_IMAGE') or 'gcc:14'
+
+
 def cmake_mounts():
     """`-v` pairs for $TK_CMAKE_ARGS' host paths: the gcc:14 container sees
     only what docker mounts, and a local FetchContent copy lives outside the
@@ -782,15 +789,21 @@ def test_repo(repo, filt=None, gcc=False):
         if not shutil.which('docker'):
             die('--gcc needs Docker')
         extra = ''.join(' ' + shlex.quote(a) for a in cmake_extra())
-        script = ('set -e; apt-get -qq update >/dev/null; apt-get -qq install -y cmake >/dev/null; '
+        image = gcc14_image()
+        # The plain gcc:14 image has no cmake, so it gets installed; an image
+        # that already has one ($TK_GCC14_IMAGE) skips apt, whose update stalls
+        # on some networks with no timeout.
+        install = ('command -v cmake >/dev/null || { apt-get -qq update >/dev/null; '
+                   'apt-get -qq install -y cmake >/dev/null; }; ')
+        script = (f'set -e; {install}'
                   f'cmake -S . -B /b -Wno-dev{extra} >/dev/null; cmake --build /b -j"$(nproc)"; '
                   f'ctest --test-dir /b --output-on-failure {"-R " + filt if filt else ""}')
         # The repository's parent is mounted, so CMake finds the siblings beside it;
         # cmake_mounts() adds the host paths $TK_CMAKE_ARGS names.
         mounts = [x for m in cmake_mounts() for x in ('-v', m)]
         cmd = ['docker', 'run', '--rm', '-v', f'{os.path.dirname(path)}:/src', *mounts,
-               '-w', f'/src/{os.path.basename(path)}', '--tmpfs', '/b:exec', 'gcc:14', 'bash', '-c', script]
-        return run(cmd, path, f'{name} host tests, gcc:14')
+               '-w', f'/src/{os.path.basename(path)}', '--tmpfs', '/b:exec', image, 'bash', '-c', script]
+        return run(cmd, path, f'{name} host tests, {image}')
     build = os.path.join(path, 'build')
     for cmd, what in ((['cmake', '-S', '.', '-B', build, '-Wno-dev', *cmake_extra()], 'configure'),
                       (['cmake', '--build', build, '-j'], 'build')):
@@ -1689,7 +1702,9 @@ def main():
     p = sub.add_parser('test', help='a repository\'s host tests')
     p.add_argument('repo', nargs='?', help='TesserKIT (default), TesserAPI, NowTP, or a path')
     p.add_argument('filter', nargs='?', help='only the ctest cases matching this')
-    p.add_argument('--gcc', action='store_true', help='with GCC 14 in Docker, as CI\'s Linux jobs (stricter than clang)')
+    p.add_argument('--gcc', action='store_true',
+                   help='with GCC 14 in Docker, as CI\'s Linux jobs (stricter than clang); '
+                        '$TK_GCC14_IMAGE picks the image, default gcc:14')
     p.set_defaults(fn=cmd_test)
 
     p = sub.add_parser('lint', help='pyflakes, shellcheck, actionlint and the docs checks')
