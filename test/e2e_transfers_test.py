@@ -471,12 +471,82 @@ class SlotWait(unittest.TestCase):
         # The reason was 'software' before and after (a serial-open reset it,
         # say), so it never moves; the state going away -- the device down --
         # and coming back 'online' is the reboot's proof.
+        #
+        # The bounds have room for a loaded machine, with the reason: the
+        # wait polls every 1 s and needs three polls for the three-read
+        # state sequence; on 2026-12-08 (load average 4-5) every request to
+        # this fake took seconds and the 8 s ran out before the third poll --
+        # the case failed at assertTrue(got).  30 s leaves the wait room for
+        # that pace (SlotWaitUnderLoad below measures it at ~12 s) while a
+        # device that never boots still fails it.
         routes = {'/sys/firmware/slot': self.SLOT,
                   '/sys/status/state': [ONLINE, (200, 'application/json', b'null'), ONLINE],
                   '/sys/status/resetReason': self.SOFTWARE}
-        got, took = self.boot(routes, 8)
+        got, took = self.boot(routes, 30)
         self.assertTrue(got)
-        self.assertLess(took, 6)
+        self.assertLess(took, 25)
+
+
+class SlotWaitUnderLoad(unittest.TestCase):
+    """wait_boot when the machine is loaded: on 2026-12-08 (load average 4-5,
+    the clang ctest run taking 106 min) every request to a fake took seconds
+    and SlotWait.test_state_gone_and_back failed at assertTrue(got): the wait
+    ran out its wall-clock bound before the reboot's proof -- the state going
+    away and coming back -- could be read."""
+
+    SLOT = [(200, 'application/json', b'"ota_1"')]
+    SOFTWARE = [(200, 'application/json', b'"software"')]
+
+    # The loaded bench's pace: every read took seconds there.  SLOW stands in
+    # for the load without needing it: Http.wait polls every 1 s and the
+    # state sequence is three reads long, so at this pace the three polls
+    # the wait needs take ~3 * (3 * SLOW + 1) s.
+    SLOW = 1.0
+
+    class LoadedDevice:
+        """wait_boot's view of a device at a loaded machine's pace: every
+        read takes `delay` s, as each request did on the loaded bench.  The
+        polling loop is the real one -- only the reads are slow."""
+
+        def __init__(self, base, delay):
+            self.dev = e2e_transfers.Http(base)
+            self.delay = delay
+
+        def get(self, path, timeout=5):
+            time.sleep(self.delay)
+            return self.dev.get(path, timeout)
+
+        def wait(self, pred, timeout, what):
+            return self.dev.wait(pred, timeout, what)
+
+    def boot(self, routes, timeout):
+        s = Server(routes)
+        try:
+            dev = self.LoadedDevice(s.url, self.SLOW)
+            t0 = time.time()
+            got = e2e_transfers.wait_boot(dev, '', 'ota_0', timeout, 'the device')
+            return got, time.time() - t0
+        finally:
+            s.stop()
+
+    def test_state_gone_and_back_slow(self):
+        # Scenario: as SlotWait.test_state_gone_and_back -- the reason was
+        # 'software' before and after (a serial-open reset it, say), so it
+        # never moves; the state going away -- the device down -- and coming
+        # back 'online' is the reboot's proof -- but every read arrives at a
+        # loaded machine's pace (SLOW s each).
+        routes = {'/sys/firmware/slot': self.SLOT,
+                  '/sys/status/state': [ONLINE, (200, 'application/json', b'null'), ONLINE],
+                  '/sys/status/resetReason': self.SOFTWARE}
+        # Room, with the reason: the three polls this wait needs take
+        # ~3 * (3 * SLOW + 1) = 12 s at this pace, and a loaded machine adds
+        # its own delay on every read; the original 8 s (and the 6 s bound
+        # below) left none -- on 2026-12-08 the wait ran out before the third
+        # poll and the case failed at assertTrue(got).  30 s is ~2.5x the
+        # pace above, so a device that never boots still fails it.
+        got, took = self.boot(routes, 30)
+        self.assertTrue(got)
+        self.assertLess(took, 25)
 
 
 if __name__ == '__main__':
