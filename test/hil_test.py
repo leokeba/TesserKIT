@@ -22,7 +22,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import hil  # noqa: E402
-from tk_test import make_dump  # noqa: E402  the fake dump builder (IDF 6.1's layout), shared with tk_test
+from tk_test import make_dump, write_file  # noqa: E402  the fake dump builder (IDF 6.1's layout) and the ELF writer, shared with tk_test
 
 
 class TcpServer:
@@ -1050,6 +1050,41 @@ class CoredumpSweep(unittest.TestCase):
         self.assertTrue(fake.cleared)  # clearCoredump was called …
         self.assertFalse(fake.present)  # … and the dump is gone from the board
         self.assertIn('board B had a stored core dump from an earlier image (sha 6e051628b)', out)
+
+    def test_stored_dump_decoded_against_a_matching_build_elf(self):
+        # Scenario: the stored dump's ELF hash matches an ELF of this run's
+        # builds — the image that crashed is still under work/build-* — so
+        # hil's sweep must decode it into the report: tk coredump --file DUMP
+        # --elf ELF, the backtrace written to work/<name>-coredump-<stamp>.
+        # backtrace.txt, and "decoding against" in the log. Under ctest no
+        # ESP-IDF could decode a fake dump (as in tk_test.run_tk, a bogus
+        # IDF_PATH fails the decode at once), so the case checks the wiring —
+        # the branch ran and the backtrace file opened — not the backtrace.
+        build = os.path.join(self.tmp.name, 'build-full')
+        os.makedirs(build)
+        _elf, sha = write_file(build, 'tesserkit_full.elf', b'the build that crashed')
+        fake = CoredumpFake(make_dump(sha[:9]))  # the dump's stored hash matches this ELF
+        saved_idf = os.environ.get('IDF_PATH')
+        os.environ['IDF_PATH'] = '/nonexistent-esp-idf'  # the decode fails at once, as in tk_test.run_tk
+
+        def stop():
+            fake.shutdown()
+            fake.server_close()
+
+        def restore_idf():
+            if saved_idf is None:
+                os.environ.pop('IDF_PATH', None)
+            else:
+                os.environ['IDF_PATH'] = saved_idf
+
+        self.addCleanup(stop)
+        self.addCleanup(restore_idf)
+        rc, out = self.run_hil(self.cfg(f'http://127.0.0.1:{fake.server_address[1]}'))
+        self.assertEqual(rc, 0, out)  # a dump that fails to decode is not this run's failure
+        self.assertIn('decoding against', out)  # the matching ELF was found and used
+        backs = [f for f in os.listdir(self.tmp.name)
+                 if f.startswith('B-coredump-') and f.endswith('.backtrace.txt')]
+        self.assertEqual(len(backs), 1, out)  # the backtrace was opened into the work dir
 
     def test_a_dump_during_a_suite_still_fails(self):
         # Scenario: the board holds no dump when hil sweeps (the flash left it
