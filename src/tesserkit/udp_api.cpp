@@ -292,6 +292,12 @@ Check UdpApi::send(const std::string& path, const std::string& valueJson, const 
         done = [pending](Status s, JsonVariantConst b) mutable {
             if (s == Status::Ok) return pending.reply(b);
             std::string message = b["message"] | "";
+            std::string at = b["path"] | "";
+            // The refusal is the peer's, at the peer's path (a timeout's
+            // stand-in "/" says nothing): name it, or the client reads the
+            // peer's "expected object" as this action's own argument being
+            // refused (the card udp-send-action-expected-object).
+            if (!at.empty() && at != "/") message = message.empty() ? at : at + ": " + message;
             pending.fail(s, message.empty() ? nullptr : message.c_str());
         };
     } else {

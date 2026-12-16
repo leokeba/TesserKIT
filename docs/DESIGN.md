@@ -1123,7 +1123,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
 - **Nodes:** the TesserAPI nodes advertising on the network are mounted under `/peers` beside NowTP's, each with its page.
   A device both transports reach is mounted once, by the first to announce it (TesserAPI's §14.1: NowTP knows it by its MAC, UDP by the station MAC it advertises).
 - **Send:** `send` with an empty `to` is one broadcast set (`value` is JSON, empty for an action without argument), sent twice by the transport and applied once by every node of every local network at the level it gives this device; unanswered, and not applied here, so a sequence step that should also act here writes here as well.
-  With an address (`192.168.1.97`, `192.168.1.97:8484`) it is a reliable set to that node, and the action replies with its reply.
+  With an address (`192.168.1.97`, `192.168.1.97:8484`) it is a reliable set to that node, and the action replies with its reply: a refusal keeps the node's own path in its message (`/lamp: expected object`), so the client sees the node's refusal of the write, not the action's argument being refused.
   This is spin-seq's broadcast to its nodes (§10.2) without a format of its own: `send {"path": "/sequencer/play", "value": "\"intro\""}` starts every node's sequence at once.
 - **Timing and loss:** on Ethernet the nodes get a broadcast within about a millisecond of each other.
   Through a Wi-Fi access point they get it together, but at its next DTIM beacon (about 240 ms on the test network), and access points send group frames once, without retries: the two copies make a loss rare, not impossible (one of 72 broadcast writes between two devkits through the home access point, §12).
