@@ -160,6 +160,36 @@ class Scripts(unittest.TestCase):
                                  'PASS read_through_peers_127.0.0.1_c'], out)
 
     @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
+    def test_udp_host_reply_stays_empty_middle_board(self):
+        # The same stays-empty board not first in the run: the unicast target
+        # (devs[1]) is the nameless one, so read_through_peers has no hostname
+        # to build its path from (skipped with a note naming the board by the
+        # URL's host, instead of a /peers//... request or a 10 s wait), and
+        # the first and last boards' peers checks demand only the named ones.
+        fakes = []
+        for ip, name in (('127.0.0.1', 'a'), ('127.0.0.2', 'b'), ('127.0.0.3', 'c')):
+            fakes.append(UdpFake(ip, name))
+        for f in fakes:
+            f.peers = [o for o in fakes if o is not f]
+        fakes[1].empty_host_forever = True
+        try:
+            rc, out = self.run_script('e2e_udp.py', *(f.url for f in fakes), timeout=300)
+        finally:
+            for f in fakes:
+                f.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('FAIL ', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+        # b's own peers check runs under the URL's host as its name; a's and
+        # c's demand only the named boards (no peers_ with an empty name).
+        peers = sorted(l for l in out.splitlines() if l.startswith('PASS peers_'))
+        self.assertEqual(peers, ['PASS peers_127.0.0.2', 'PASS peers_a', 'PASS peers_c'], out)
+        # b's name-keyed read is skipped with a note; a's read of c still runs.
+        self.assertIn('read_through_peers_a_127.0.0.2: skipped', out)
+        reads = sorted(l for l in out.splitlines() if l.startswith('PASS read_through_peers_'))
+        self.assertEqual(reads, ['PASS read_through_peers_a_c'], out)
+
+    @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
     def test_udp_transient_dead_status(self):
         # Soak 2026-11-29-2018, run 14: at its start tesserkit-ce48 was dead
         # to /sys/udp/status: the script's one start read got no reply, the
