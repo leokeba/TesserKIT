@@ -13,7 +13,7 @@
   "platforms": ["espressif32"],
   "headers": ["TesserKIT.h"],
   "dependencies": [
-    { "name": "TesserAPI", "version": "https://github.com/leokeba/TesserAPI.git#c07acf0a781bbdea4ee588f6b800794fd358ee06" },
+    { "name": "TesserAPI", "version": "https://github.com/leokeba/TesserAPI.git#1e0d545bb97a474e21aa35ea0b13ab5fa8cf82e0" },
     { "name": "TesserUI", "version": "https://github.com/leokeba/TesserUI.git#ccfe0f24b956b824c38c6270ba5a4f4906db697e" }
   ],
   "build": {
