@@ -340,6 +340,41 @@ class HilMain(unittest.TestCase):
         # gating adds (as the services and dmx suites' SKIP lines do).
         self.assertIn('SKIP ota:', out.getvalue())
 
+    def test_default_run_has_no_ota(self):
+        # Scenario: the boards file holds a gateway and a peer, and hil runs
+        # without --only. The default run is unchanged: no ota suite (and no
+        # crash build), while the device suite runs with its --only list that
+        # leaves test_update and test_crash_rollback out.
+        cfg = {
+            'work': self.tmp.name,
+            'boards': [
+                {'name': 'G', 'role': 'gateway', 'mac': 'aa:bb:cc:dd:ee:01',
+                 'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                 'hostname': 'tesserkit-ee01', 'build': 'classic'},
+                {'name': 'P', 'role': 'peer', 'mac': 'aa:bb:cc:dd:ee:02',
+                 'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                 'hostname': 'tesserkit-ee02', 'build': 'classic'},
+            ],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            with contextlib.redirect_stdout(out):
+                rc = hil.main()
+        finally:
+            sys.argv = argv
+        by_name = {n: c for n, c in self.suites}
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertNotIn('ota', by_name)
+        self.assertNotIn('SKIP ota:', out.getvalue())
+        self.assertIn('device', by_name)
+        self.assertNotIn('test_update', by_name['device'])
+        self.assertNotIn('test_crash_rollback', by_name['device'])
+
     def test_missing_mac_is_a_boards_file_error(self):
         # A board without a "mac": hil can't verify after a port reset that
         # it is still talking to that board, so the boards file is wrong
