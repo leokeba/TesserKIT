@@ -15,11 +15,14 @@ import sys
 IP = bytes([192, 168, 1, 100])
 
 
-def art_dmx(universe, channels, seq=1):
-    # test/artnet_cases.h::dmx()
+def art_dmx(universe, channels, seq=1, proplen=None):
+    # test/artnet_cases.h::dmx(); proplen overrides the length field the
+    # packet claims to carry, which need not match what follows it.
     p = b"Art-Net\0" + b"\x00\x50" + b"\x00\x0e" + bytes([seq, 0])
     p += bytes([universe & 0xFF, (universe >> 8) & 0xFF])
     n = len(channels) + (len(channels) & 1)
+    if proplen is not None:
+        n = proplen
     p += bytes([n >> 8, n & 0xFF]) + channels
     if len(channels) & 1:
         p += b"\x00"
@@ -101,6 +104,11 @@ def main():
     for u in (0, 1, 64, 32767):
         for n in (1, 2, 3, 512):
             sets["artnet"].add(IP + art_dmx(u, bytes(range(256))[:n]))
+    # A proplen past the bytes that arrived: without the clamp in
+    # ArtNet::received(), DmxService::take() reads the frame past the
+    # datagram (docs/DESIGN.md section 5.9). The other seeds always carry
+    # as many bytes as they claim, so none reaches that path.
+    sets["artnet"].add(IP + art_dmx(0, b"\x42", proplen=512))
     sets["artnet"].add(IP + art_poll())
     sets["artnet"].add(IP + art_sync())
     sets["artnet"].add(b"Art-Net")  # too short
