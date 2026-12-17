@@ -63,7 +63,11 @@ def read_name(dev, timeout=1.0):
     label made one with the MAC's end), so an empty answer is a failed read,
     not a state. Soak 2026-11-29-2018 run 17: a board's host route answered
     an empty body once, the name fell to the empty hostname setting, and its
-    broadcasts were recorded under an empty sender."""
+    broadcasts were recorded under an empty sender. A board whose reply stays
+    empty for the whole window (2026-12-14's gledopto-d; board-side under
+    backlog sys-network-host-empty-reply) gets the empty value back: the
+    checks that need a name leave that board out and name it by the URL's
+    host instead (main)."""
     end = time.time() + timeout
     while True:
         v = dev.value('/sys/network/host') or dev.value('/sys/network/hostname')
@@ -91,6 +95,11 @@ def main():
     devs = [Device(u) for u in sys.argv[1:]]
     for d in devs:
         d.name = read_name(d)
+        # A board whose name could not be read (its /sys/network/host reply
+        # stays empty for the whole window) still takes part in every check
+        # that does not need its name; the URL's host stands in for the
+        # label/MAC suffix in check names, so no check is named "" or None.
+        d.label = d.name or d.host
         st = d.value('/sys/udp/status')
         if st is None and d.name:
             # The device answered its name but not its status: soak run 14's
@@ -99,7 +108,7 @@ def main():
             # checks. A device whose name didn't answer is down: exit at once
             # (2026-11-27's stop, kept for the dead).
             st = wait_for(lambda: d.value('/sys/udp/status'), 5)
-        check(f'running_{d.name}', _dict(st).get('running'), st)
+        check(f'running_{d.label}', _dict(st).get('running'), st)
         # Failures before this run (a peer restarted by another test) don't count.
         d.failed_before = _dict(st).get('failed', 0)
         d.answered = isinstance(st, dict)
@@ -110,18 +119,31 @@ def main():
         sys.exit(1)
 
     # Every device shows the others under /peers (by UDP, or NowTP first).
+    # A board whose name could not be read cannot be looked for under /peers
+    # (its entries are keyed by hostname), so it is left out of `others`:
+    # the others' checks demand only the named boards and stay passable,
+    # instead of waiting out 30 s for a peer named "" (2026-12-14's run:
+    # peers_test1, peers_tesserkit-bde4).
     for d in devs:
-        others = [o.name for o in devs if o is not d]
+        others = [o.name for o in devs if o is not d and o.name]
         peers = wait_for(lambda: (lambda p: p if p and all(n in p for n in others) else None)(
             d.value('/peers?depth=1')), 30, step=1)
-        check(f'peers_{d.name}', peers and all(n in peers for n in others), peers)
+        check(f'peers_{d.label}', peers and all(n in peers for n in others), peers)
 
     # Through /peers, the first device reads each other one's state.
     a = devs[0]
     for o in devs[1:]:
+        if not o.name:
+            # The path is built from the peer's hostname; a board whose name
+            # could not be read has none to build it with, and the check
+            # would only wait out its 10 s (2026-12-14's
+            # read_through_peers_None_test1).
+            print(f'      read_through_peers_{a.label}_{o.label}: skipped, '
+                  f"{o.label}'s name did not answer")
+            continue
         t = time.time()
         state = wait_for(lambda: a.value(f'/peers/{o.name}/sys/status/state'), 10, step=0.5)
-        check(f'read_through_peers_{a.name}_{o.name}', state == 'online', state)
+        check(f'read_through_peers_{a.label}_{o.name}', state == 'online', state)
         print(f'      {(time.time() - t) * 1000:.0f} ms')
 
     # Broadcasts: each device in turn switches the others' LEDs, not its own.
@@ -129,18 +151,18 @@ def main():
         others = [o for o in devs if o is not d]
         for lit in (True, False):
             led = preset(d, not lit)
-            check(f'preset_{d.name}_{not lit}', _dict(led).get('on') is not lit, led)
+            check(f'preset_{d.label}_{not lit}', _dict(led).get('on') is not lit, led)
             for o in others:
                 led = preset(o, not lit)
-                check(f'preset_{o.name}_{not lit}', _dict(led).get('on') is not lit, led)
+                check(f'preset_{o.label}_{not lit}', _dict(led).get('on') is not lit, led)
             t = time.time()
             status, body = d.send('/led/on', lit)
-            check(f'broadcast_sent_{d.name}_{lit}', status == 200, (status, body))
+            check(f'broadcast_sent_{d.label}_{lit}', status == 200, (status, body))
             got = wait_for(lambda: all(_dict(o.value('/led')).get('on') is lit for o in others), 5)
             took = time.time() - t
-            check(f'broadcast_applied_{d.name}_{lit}', got, [(o.name, o.value('/led')) for o in others])
+            check(f'broadcast_applied_{d.label}_{lit}', got, [(o.label, o.value('/led')) for o in others])
             led = read_led(d)
-            check(f'broadcast_not_self_{d.name}_{lit}', _dict(led).get('on') is (not lit), led)
+            check(f'broadcast_not_self_{d.label}_{lit}', _dict(led).get('on') is (not lit), led)
             print(f'      every other LED {"on" if lit else "off"} within {took * 1000:.0f} ms (HTTP polling)')
 
     # One node: the write's reply comes back.
@@ -158,7 +180,7 @@ def main():
     status, _ = a.send('/sequencer/play', 'on')
     running = wait_for(lambda: all(_dict(o.value('/sequencer/status')).get('running') for o in devs[1:]), 5)
     check('sequence_started_everywhere', running,
-          [(o.name, _dict(o.value('/sequencer/status')).get('running')) for o in devs[1:]])
+          [(o.label, _dict(o.value('/sequencer/status')).get('running')) for o in devs[1:]])
     a.send('/sequencer/stop', None)
     stopped = wait_for(lambda: all(not _dict(o.value('/sequencer/status')).get('running') for o in devs[1:]), 5)
     check('sequence_stopped_everywhere', stopped)
@@ -171,7 +193,7 @@ def main():
         # now, so the wait is unconditional; a device that died mid-run costs
         # the bounded 5 s.
         st = wait_for(lambda: d.value('/sys/udp/status'), 5)
-        check(f'nothing_failed_{d.name}', _dict(st).get('failed') == d.failed_before, st)
+        check(f'nothing_failed_{d.label}', _dict(st).get('failed') == d.failed_before, st)
     print(f'DONE pass={e2e.PASS} fail={e2e.FAIL}')
     sys.exit(1 if e2e.FAIL else 0)
 

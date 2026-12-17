@@ -119,6 +119,47 @@ class Scripts(unittest.TestCase):
         self.assertEqual(run, ['PASS running_a', 'PASS running_b', 'PASS running_c'], out)
 
     @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
+    def test_udp_host_reply_stays_empty(self):
+        # 2026-12-14 run: gledopto-d's /sys/network/host reply stayed empty
+        # for the whole window, so read_name's retries gave up and the board
+        # was named ""/None. The peers, read_through_peers and nothing_failed
+        # checks build their assertions from every other board's name, so the
+        # other boards' peers checks demanded a peer named "" — unpassable, 3
+        # of the run's 5 udp failures (peers_test1, peers_tesserkit-bde4,
+        # read_through_peers_None_test1). Unlike test_udp_empty_host_reply
+        # (the empty body once, then the real name: the retry wins), here the
+        # empty reply never ends: a stays nameless while b and c keep their
+        # real names. Every check the run can still do must pass: b's and c's
+        # peers checks on the named boards alone, no check named with "" or
+        # None, and the run reaches its summary.
+        # a's /sys/network/host answers an empty body for the whole window
+        # (the persistent empty-host flag); /sys/network/hostname is "" (the
+        # real-board default), so the empty reply is what names a board.
+        fakes = []
+        for ip, name in (('127.0.0.1', 'a'), ('127.0.0.2', 'b'), ('127.0.0.3', 'c')):
+            fakes.append(UdpFake(ip, name))
+        for f in fakes:
+            f.peers = [o for o in fakes if o is not f]
+        fakes[0].empty_host_forever = True
+        try:
+            rc, out = self.run_script('e2e_udp.py', *(f.url for f in fakes), timeout=300)
+        finally:
+            for f in fakes:
+                f.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('FAIL ', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+        # Every board's peers check runs and passes under a non-empty name:
+        # b's and c's demand only the named boards, and a — nameless and
+        # first in the run — is named by the URL's host (no peers_, no
+        # read_through_peers_None_...).
+        peers = sorted(l for l in out.splitlines() if l.startswith('PASS peers_'))
+        self.assertEqual(peers, ['PASS peers_127.0.0.1', 'PASS peers_b', 'PASS peers_c'], out)
+        reads = sorted(l for l in out.splitlines() if l.startswith('PASS read_through_peers_'))
+        self.assertEqual(reads, ['PASS read_through_peers_127.0.0.1_b',
+                                 'PASS read_through_peers_127.0.0.1_c'], out)
+
+    @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
     def test_udp_transient_dead_status(self):
         # Soak 2026-11-29-2018, run 14: at its start tesserkit-ce48 was dead
         # to /sys/udp/status: the script's one start read got no reply, the

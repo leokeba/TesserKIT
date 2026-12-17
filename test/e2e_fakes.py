@@ -774,7 +774,10 @@ class UdpFake(http.server.ThreadingHTTPServer):
     with 200 without applying them: a set undone by a restart before the
     script read it back (/led/on isn't persisted, so the LED comes back as
     it was). `empty_host` answers that many /sys/network/host GETs with an
-    empty body: the racy reply of soak 2026-11-29-2018 run 17. `dead_status`
+    empty body: the racy reply of soak 2026-11-29-2018 run 17.
+    `empty_host_forever` answers every /sys/network/host GET with an empty
+    body: the 2026-12-14 board whose host reply stayed empty for the whole
+    window, so its name could not be read at all. `dead_status`
     closes that many /sys/udp/status GETs without a reply: run 14's board,
     dead to one read and answering the next run. `dead_end_status` closes one
     /sys/udp/status GET once the fake has taken a /sys/udp/send (the
@@ -795,6 +798,7 @@ class UdpFake(http.server.ThreadingHTTPServer):
         self.flaky_led = 0
         self.lost_led_sets = 0
         self.empty_host = 0
+        self.empty_host_forever = False
         self.dead_status = 0
         self.dead_end_status = 0
         self.sends = 0  # /sys/udp/send POSTs taken, for dead_end_status
@@ -867,8 +871,8 @@ class UdpFake(http.server.ThreadingHTTPServer):
                 payload = b'{}'
             elif path == '/sys/network/host':
                 with dev.lock:
-                    empty = dev.empty_host > 0
-                    if empty:
+                    empty = dev.empty_host > 0 or dev.empty_host_forever
+                    if dev.empty_host > 0:
                         dev.empty_host -= 1
                 payload = b'' if empty else json.dumps(dev.name).encode()
             elif path == '/sys/network/hostname':
