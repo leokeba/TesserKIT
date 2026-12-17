@@ -334,6 +334,11 @@ public:
     // The MAC of the interface address() is on (the station's on Wi-Fi):
     // six bytes, the station's until Network sets it.
     const uint8_t* addressMac() const;
+    // The address of one interface, 0 when it has none (Network sets each as
+    // they change, every period). A service bound to an interface — UdpApi on
+    // one — watches its own: another interface's address is none of its
+    // business.
+    uint32_t address(NetIf iface) const;
 
     // Used by services.
     // Queues a platform event for the device's task. Thread-safe. The queue
@@ -354,6 +359,8 @@ public:
     void timeSynced();
     void channel(uint8_t ch);
     void address(uint32_t ip, const uint8_t* mac);
+    // One interface's address (Network, as each changes).
+    void address(NetIf iface, uint32_t ip);
     // Stations joined to the access point (Network).
     void apClients(int32_t n) { apClients_ = n; }
     // The time of the device task's current round: what every tick() is
@@ -431,6 +438,7 @@ private:
     bool timeSynced_ = false;
     uint8_t channel_ = 0;
     uint32_t address_ = 0;
+    uint32_t staAddr_ = 0, ethAddr_ = 0, apAddr_ = 0;  // per interface (Network)
     uint8_t addressMac_[6] = {};
     bool addressMacSet_ = false;
     uint8_t extraHandlers_ = 4;

@@ -1456,6 +1456,9 @@ void Network::reportState() {
 }
 
 void Network::updateAddress() {
+    dev_.address(NetIf::Station, staAddr_);
+    dev_.address(NetIf::Ethernet, ethAddr_);
+    dev_.address(NetIf::AccessPoint, apAddr_);
     if (ethOnline_) {
         dev_.address(ethAddr_, ethMacBytes_);
     } else {

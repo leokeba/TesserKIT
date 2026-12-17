@@ -603,6 +603,32 @@ void Device::address(uint32_t ip, const uint8_t* mac) {
     addressMacSet_ = true;
 }
 
+void Device::address(NetIf iface, uint32_t ip) {
+    switch (iface) {
+        case NetIf::Station:
+            staAddr_ = ip;
+            break;
+        case NetIf::Ethernet:
+            ethAddr_ = ip;
+            break;
+        case NetIf::AccessPoint:
+            apAddr_ = ip;
+            break;
+    }
+}
+
+uint32_t Device::address(NetIf iface) const {
+    switch (iface) {
+        case NetIf::Station:
+            return staAddr_;
+        case NetIf::Ethernet:
+            return ethAddr_;
+        case NetIf::AccessPoint:
+            return apAddr_;
+    }
+    return 0;
+}
+
 const uint8_t* Device::addressMac() const { return addressMacSet_ ? addressMac_ : info().mac; }
 
 uint32_t Device::onlineMs() const { return online_ ? lastNowMs_ - onlineSinceMs_ : 0; }
