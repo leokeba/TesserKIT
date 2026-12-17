@@ -269,6 +269,47 @@ class HilMain(unittest.TestCase):
         self.assertNotIn('--broker', by_name['services'])
         self.assertIn('no "broker" in the boards file', out)
 
+    def test_ota_gated_by_only(self):
+        # Scenario: the boards file holds a gateway and a peer (devkit-2's
+        # role here), and hil runs with --only ota. hil must then build
+        # examples/idf/minimal with -DCRASH_AT_BOOT=1 into its own build dir
+        # beside the per-board images, and run an 'ota' suite against the
+        # peer: e2e_device.py <peer url> --image <the peer build's bin>
+        # --crash-image <work>/build-minimal-crash/tesserkit_minimal.bin.
+        # With --skip-build no image is built or flashed, but the suite's
+        # command is still recorded (the images' paths come from the work
+        # dir, as the transfers suite's do).
+        cfg = {
+            'work': self.tmp.name,
+            'boards': [
+                {'name': 'G', 'role': 'gateway', 'mac': 'aa:bb:cc:dd:ee:01',
+                 'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                 'hostname': 'tesserkit-ee01', 'build': 'classic'},
+                {'name': 'P', 'role': 'peer', 'mac': 'aa:bb:cc:dd:ee:02',
+                 'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                 'hostname': 'tesserkit-ee02', 'build': 'classic'},
+            ],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash', '--only', 'ota']
+            with contextlib.redirect_stdout(out):
+                rc = hil.main()
+        finally:
+            sys.argv = argv
+        by_name = {n: c for n, c in self.suites}
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn('ota', by_name, out.getvalue())
+        self.assertEqual(by_name['ota'], ['test/e2e_device.py', 'http://127.0.0.1:9',
+                                          '--image', os.path.join(self.tmp.name, 'build-classic',
+                                                                  'tesserkit_full.bin'),
+                                          '--crash-image', os.path.join(self.tmp.name, 'build-minimal-crash',
+                                                                        'tesserkit_minimal.bin')])
+
     def test_missing_mac_is_a_boards_file_error(self):
         # A board without a "mac": hil can't verify after a port reset that
         # it is still talking to that board, so the boards file is wrong

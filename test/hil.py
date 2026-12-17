@@ -8,7 +8,10 @@ Builds examples/idf/full in each board's build (a profile, or its Ethernet
 variant: the boards file's "builds") against the sibling commits deps.lock
 pins, flashes each board after reading its MAC, waits for every board on the
 network, then runs the end-to-end suites (device, files, secure, ethernet,
-transfers, udp, services, power, dmx). After each suite it reads every board's lowest free heap
+transfers, udp, services, power, dmx). The ota suite (OTA upload, confirm,
+rollback and crash rollback on the peer board) is opt-in, `--only ota`: the
+default run leaves it out, and builds examples/idf/minimal with
+-DCRASH_AT_BOOT=1 for it only when it is asked for. After each suite it reads every board's lowest free heap
 since boot (/sys/status/minHeap) and fails when one fell below its build's
 floor ("heapFloors", by build; "heapFloor" for the others, 8 KB; internal
 RAM, PSRAM apart): an out-of-memory abort is usually one allocation away
@@ -151,8 +154,9 @@ def fetch_siblings(work):
     return paths
 
 
-def build(work, siblings, variant, args, target='esp32'):
-    """examples/idf/full built into work/build-<variant>; returns the app image."""
+def build(work, siblings, variant, args, target='esp32', example='examples/idf/full',
+          bin_name='tesserkit_full.bin'):
+    """example built into work/build-<variant>; returns the app image."""
     out = os.path.join(work, f'build-{variant}')
     env = dict(os.environ, TESSERAPI_PATH=siblings['TesserAPI'], TESSERUI_PATH=siblings['TesserUI'],
                NOWTP_PATH=siblings['NowTP'])
@@ -163,7 +167,7 @@ def build(work, siblings, variant, args, target='esp32'):
     env['PATH'] = os.pathsep.join(p for p in env['PATH'].split(os.pathsep)
                                   if not (venv and p.startswith(venv)) and os.sep + 'uv' + os.sep not in p)
     idf = os.path.expanduser('~/esp/esp-idf/export.sh')
-    cmd = ['bash', '-c', f'. "{idf}" > /dev/null && idf.py -C examples/idf/full -B "{out}" '
+    cmd = ['bash', '-c', f'. "{idf}" > /dev/null && idf.py -C {example} -B "{out}" '
            f'-DSDKCONFIG="{out}/sdkconfig" {" ".join(args)} set-target {target} build']
     logf = out + '.log'
     os.makedirs(work, exist_ok=True)
@@ -173,7 +177,7 @@ def build(work, siblings, variant, args, target='esp32'):
         size = [l for l in f if 'binary size' in l]
     if size:
         log('  ' + size[-1].strip())
-    return os.path.join(out, 'tesserkit_full.bin')
+    return os.path.join(out, bin_name)
 
 
 def mac_of(port):
@@ -737,6 +741,10 @@ def main():
         if i + 1 >= len(args):
             sys.exit(__doc__)
         only = set(args[i + 1].split(','))
+    # The ota suite is opt-in: it uploads two images to a board and lets it
+    # crash and roll back, which the default run does not do (its device
+    # suite's --only list leaves test_update and test_crash_rollback out).
+    want_ota = only is not None and 'ota' in only
     work = os.path.expanduser(cfg.get('work', '/tmp/tesserkit-hil'))
     # A profile's floor: the classic one, without Bluetooth, keeps far more
     # headroom than the full one on the same board (DESIGN.md 11, Profiles).
@@ -758,6 +766,15 @@ def main():
             if variant not in images:
                 images[variant] = build(work, siblings, variant, cfg.get('builds', {}).get(variant, []),
                                         cfg.get('targets', {}).get(variant, 'esp32'))
+        if want_ota:
+            # The crash image of the ota suite: examples/idf/minimal that
+            # crashes at boot (-DCRASH_AT_BOOT=1), in its own dir beside the
+            # per-board images. e2e_device.py uploads it, the board crashes
+            # and the bootloader rolls back (test_crash_rollback). The peer
+            # boards of a HIL run are ESP32s; a crash image for another chip
+            # would need a "targets" entry of its own.
+            images['minimal-crash'] = build(work, siblings, 'minimal-crash', ['-DCRASH_AT_BOOT=1'],
+                                            example='examples/idf/minimal', bin_name='tesserkit_minimal.bin')
     if '--build-only' in args:
         return 0
     if '--skip-flash' not in args:
@@ -786,6 +803,17 @@ def main():
         suite('device', ['test/e2e_device.py', gw['url'], '--only',
                          'test_status,test_ui,test_websocket,test_time,test_persistence,test_backup,test_auth,test_timers'],
               boards, floors, work)
+    # OTA upload/confirm/rollback and crash rollback on the peer board: the
+    # device suite's --only list leaves them out, and they need two images
+    # (the peer's own build and the minimal one that crashes at boot), so
+    # they are their own suite, run only with --only ota.
+    if want_ota and peer:
+        cmd = ['test/e2e_device.py', peer['url'],
+               '--image', images.get(peer.get('build', 'full'),
+                                     os.path.join(work, f"build-{peer.get('build', 'full')}", 'tesserkit_full.bin')),
+               '--crash-image', images.get('minimal-crash',
+                                           os.path.join(work, 'build-minimal-crash', 'tesserkit_minimal.bin'))]
+        suite('ota', cmd, boards, floors, work)
     if gw and want('files'):
         suite('files', ['test/e2e_files.py', gw['url']], boards, floors, work)
     # Secure mode, on and off again: the board is open when it ends.
