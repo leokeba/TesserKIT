@@ -171,6 +171,7 @@ Each e2e script takes the device's URL and answers `--help`.
   `idf.py flash` rebuilds, so after editing `secrets.h` for one build and restoring it, flash that build's image without rebuilding (`tk flash BOARD BUILD_DIR`), or it loses the override.
 - After a TesserUI change, rebuild its bundle header (`pnpm build` in TesserUI, which writes `src/tesserui/bundle/tesserui_bundle.h`) before building firmware: a stale header serves a stale UI.
 - A board that restarts shows the ROM banner with `rst:0x3 (SW_RESET)`, sometimes several times when a serial tool pulses the lines; `/sys/status/resetReason` tells what restarted it.
+- A reset through the EN pin (an adapter whose RTS and DTR disagree, "Opening a port without a reset" above) reads as `power-on` in `/sys/status/resetReason` on an ESP32: ESP-IDF has no reason for an external pin there (`ESP_RST_EXT` is "not applicable for ESP32", `esp_system.h`), and the ROM prints `rst:0x1 (POWERON_RESET)`, so a hardware restart is not distinguishable from a power-on; the uptime and the ROM banner are how to see it.
 
 ## Working in a sibling
 
