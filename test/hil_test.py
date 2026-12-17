@@ -202,12 +202,15 @@ class HilMain(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.suites = []
         self._saved = {}
-        for name in ('suite', 'wait_up', 'check_heap', 'fetch_siblings'):
+        for name in ('suite', 'wait_up', 'check_heap', 'fetch_siblings', 'post'):
             self._saved[name] = getattr(hil, name)
         hil.suite = lambda name, cmd, boards, floors, work: self.suites.append((name, list(cmd)))
-        hil.wait_up = lambda boards, settle: None
+        self.waited = []
+        hil.wait_up = lambda boards, settle: self.waited.append([dict(b) for b in boards])
         hil.check_heap = lambda boards, floors, after: None
         hil.fetch_siblings = lambda work: {}
+        self.posts = []
+        hil.post = lambda url, value, timeout=10: self.posts.append((url, value)) or 200
 
     def tearDown(self):
         for name, fn in self._saved.items():
@@ -309,6 +312,40 @@ class HilMain(unittest.TestCase):
                                                                   'tesserkit_full.bin'),
                                           '--crash-image', os.path.join(self.tmp.name, 'build-minimal-crash',
                                                                         'tesserkit_minimal.bin')])
+
+    def test_ota_restarts_the_peer_after_the_suite(self):
+        # Scenario: the ota suite ends with test_crash_rollback, whose crash
+        # is the board's last reset: /sys/status/resetReason stays "panic"
+        # until the next restart, and hil's check_heap after the suite reads
+        # that as a failure (2026-12-17: hil --only ota exited 1 on
+        # devkit-2's 59/59 ota checks). After the suite hil restarts the peer
+        # once (POST /api/sys/restart) and waits for it, so the run ends on a
+        # clean reset reason and on the state of the image it was flashed.
+        cfg = {
+            'work': self.tmp.name,
+            'boards': [
+                {'name': 'G', 'role': 'gateway', 'mac': 'aa:bb:cc:dd:ee:01',
+                 'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                 'hostname': 'tesserkit-ee01', 'build': 'classic'},
+                {'name': 'P', 'role': 'peer', 'mac': 'aa:bb:cc:dd:ee:02',
+                 'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                 'hostname': 'tesserkit-ee02', 'build': 'classic'},
+            ],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash', '--only', 'ota']
+            with contextlib.redirect_stdout(out):
+                rc = hil.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn(('http://127.0.0.1:9/api/sys/restart', {}), self.posts)
+        self.assertEqual(self.waited[-1], [cfg['boards'][1]])  # the peer, waited for
 
     def test_ota_without_a_peer_skips(self):
         # Scenario: the boards file holds a gateway but no peer (the ota

@@ -814,6 +814,16 @@ def main():
                '--crash-image', images.get('minimal-crash',
                                            os.path.join(work, 'build-minimal-crash', 'tesserkit_minimal.bin'))]
         suite('ota', cmd, boards, floors, work)
+        # The suite ends with test_crash_rollback, whose crash is the board's
+        # last reset: /sys/status/resetReason stays "panic" until the next
+        # restart, and the heap check after the suite reads that as a failure
+        # (2026-12-17: hil --only ota exited 1 on devkit-2's 59/59). Restart
+        # the peer once, so the run ends on a clean reset reason and on the
+        # state of the image it was flashed with.
+        if post(peer['url'] + '/api/sys/restart', {}) == 200:
+            wait_up([peer], 0)
+        else:
+            log("  ota: the peer did not answer a restart: its reset reason stays the crash's")
     elif want_ota:
         log('SKIP ota: no "peer" board in the boards file')
     if gw and want('files'):
