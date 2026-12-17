@@ -668,6 +668,15 @@ def suite(name, cmd, boards, floors, work, restart_after=None):
         # that board once, so the check sees a clean boot and the state of
         # the image it was flashed with; one that does not answer is logged.
         if post(restart_after['url'] + '/api/sys/restart', {}) == 200:
+            # The restart takes a second or two to take: wait for the board to
+            # go down first, so wait_up and the heap check below read the new
+            # boot and not the old one's reset reason (2026-12-17: the check
+            # read the crash's rollback boot, "panic", after the restart was
+            # already asked for). A board that never goes down is waited for
+            # as it is: the check then reads what it reads.
+            deadline = time.time() + 30
+            while time.time() < deadline and status(restart_after):
+                time.sleep(1)
             wait_up([restart_after], 0)
         else:
             log(f"  {name}: {restart_after['name']} did not answer a restart: "

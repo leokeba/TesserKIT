@@ -358,7 +358,7 @@ class HilMain(unittest.TestCase):
         # clean boot; a board that does not answer the restart is logged, not
         # failed (the check then reads the crash's reason, as it should).
         self.order = []
-        saved = {name: getattr(hil, name) for name in ('run', 'check_heap', 'post', 'wait_up')}
+        saved = {name: getattr(hil, name) for name in ('run', 'check_heap', 'post', 'wait_up', 'status')}
 
         def fake_run(cmd, out=None, **kw):
             with open(out, 'w') as f:
@@ -369,6 +369,7 @@ class HilMain(unittest.TestCase):
         hil.check_heap = lambda boards, floors, after: self.order.append(('check_heap', after))
         hil.post = lambda url, value, timeout=10: self.order.append(('post', url)) or 200
         hil.wait_up = lambda boards, settle: self.order.append(('wait_up', [b['name'] for b in boards]))
+        hil.status = lambda board, timeout=3: self.order.append(('status', board['name'])) or None
         try:
             hil.suite = self._saved['suite']  # the real one, not setUp's stub
             board = {'name': 'P', 'url': 'http://127.0.0.1:9', 'build': 'classic'}
@@ -376,9 +377,14 @@ class HilMain(unittest.TestCase):
         finally:
             for name, fn in saved.items():
                 setattr(hil, name, fn)
-        self.assertEqual(self.order, [('post', 'http://127.0.0.1:9/api/sys/restart'),
-                                      ('wait_up', ['P']),
-                                      ('check_heap', 'ota')])
+        # The restart takes a second or two to take: the board is waited for
+        # to go down before wait_up, so the heap check after it reads the new
+        # boot and not the old one's reset reason (2026-12-17: check_heap read
+        # the crash's rollback boot, "panic", after the restart was asked for).
+        self.assertEqual(self.order[:1], [('post', 'http://127.0.0.1:9/api/sys/restart')])
+        self.assertIn(('status', 'P'), self.order)
+        self.assertLess(self.order.index(('status', 'P')), self.order.index(('wait_up', ['P'])))
+        self.assertEqual(self.order[-1], ('check_heap', 'ota'))
 
     def test_ota_without_a_peer_skips(self):
         # Scenario: the boards file holds a gateway but no peer (the ota
