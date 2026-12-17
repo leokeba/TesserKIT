@@ -87,7 +87,7 @@ private:
     bool mountPeers_ = true;
     size_t maxCalls_ = 8;
     uint8_t interfaces_ = kAllInterfaces;
-    uint32_t address_ = 0;  // the device's when the transport began
+    uint32_t address_ = 0;  // the watched interface's when the transport began: the bound one when kept to it
     bool ownTask_ = false;
 
     UdpApiTransport* transport_ = nullptr;

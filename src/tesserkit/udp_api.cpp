@@ -22,6 +22,14 @@ bool jsonOk(const std::string& v) {
     return !tesser::parseJson(doc, v);
 }
 
+// The interface a single-bit mask names: the one the transport binds at
+// begin() (UdpApi::kEthernet, kWifi, kAp).
+NetIf boundIf(uint8_t mask) {
+    if (mask == UdpApi::kWifi) return NetIf::Station;
+    if (mask == UdpApi::kAp) return NetIf::AccessPoint;
+    return NetIf::Ethernet;
+}
+
 }  // namespace
 
 void describe(tesser::Object& o, UdpSend& s) {
@@ -166,7 +174,10 @@ void UdpApi::begin() {
     if (!transport_ || running_) return;
     bool had = transport_->link() != nullptr;
     Device& dev = dev_;
-    address_ = dev_.address();
+    // What the rebind trigger watches: the bound interface's address when
+    // kept to one, the device's otherwise (never compared then).
+    bool single = interfaces_ == kEthernet || interfaces_ == kWifi || interfaces_ == kAp;
+    address_ = single ? dev_.address(boundIf(interfaces_)) : dev_.address();
     if (side_) transport_->onSide(side_);
     running_ = transport_->begin(dev_.api(), port_, dev_.hostname(), maxCalls_, ownTask_, [&dev] { dev.wake(); },
                                  interfaces_);
@@ -237,10 +248,12 @@ void UdpApi::tick(uint32_t nowMs) {
         }
     }
     // Kept to one interface, the socket is bound to it at begin(), if it is
-    // up then: an address that changes (it came up, or another) binds again.
+    // up then: an address of that interface that changes (it came up, or got
+    // another) binds again; another interface's address is none of its
+    // business.
     bool single = interfaces_ == 1 || interfaces_ == 2 || interfaces_ == 4;
     gen = interfacesNode_->generation();
-    if (gen != interfacesGen_ || (single && running_ && dev_.address() != address_)) {
+    if (gen != interfacesGen_ || (single && running_ && dev_.address(boundIf(interfaces_)) != address_)) {
         interfacesGen_ = gen;
         if (running_) {
             end();

@@ -1134,7 +1134,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
   `send` itself is Admin.
 - **Interfaces:** `interfaces` keeps UDP to some of the device's networks (TesserAPI 1cf73f9, TesserAPI §10.7): nothing is served, advertised, broadcast or reached on the others.
   Ethernet alone keeps a show network's traffic off Wi-Fi entirely.
-  With one interface the socket is bound to it, which needs the interface up: the transport starts again when the device's address changes (the interface came up, or got another address).
+  With one interface the socket is bound to it, which needs the interface up: the transport starts again when the bound interface's address changes (it came up, or got another address), not when another interface's does.
 - **Runtime:** `enabled`, `port` and `interfaces` apply at once (the transport says goodbye, closes its socket and opens the new one), `peerAccess` too; `mountPeers` at the next restart.
 - **Platform:** `UdpApiTransport` (§3.3), which owns TesserAPI's transport: its receive task (2912 bytes of stack) reads the socket, and the requests run in the device's task (§4.2; TesserAPI's `Tasks::Receive`, 6336093), or in a worker of their own (6 KB) with `udp.ownTask(true)`.
   The protocol is TesserAPI's platform-independent `UdpLink`, which the host tests run over an in-memory network.

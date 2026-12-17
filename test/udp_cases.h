@@ -66,6 +66,7 @@ struct UdpRig : rig::Rig {
     void online() {
         CHECK(dev.begin());
         const uint8_t mac[6] = {0xc8, 0xf0, 0x9e, 0xf4, 0xa6, 0x7c};
+        dev.address(tesserkit::NetIf::Station, 0xC0A8013B);
         dev.address(0xC0A8013B, mac);
         pump();
     }
@@ -401,8 +402,10 @@ TEST(udp_interfaces) {
     CHECK_EQ(int(r.fake.udpApi.interfaces), 1);
     CHECK_EQ(r.set("/sys/udp/interfaces", "0").status, Status::InvalidValue);
     CHECK_EQ(r.set("/sys/udp/interfaces", "8").status, Status::InvalidValue);
-    // Kept to one interface, a new address binds it again.
+    // Kept to one interface, a new address on it binds it again: Ethernet,
+    // the one the socket is bound to.
     const uint8_t mac[6] = {0xc8, 0xf0, 0x9e, 0xf4, 0xa6, 0x7c};
+    r.dev.address(tesserkit::NetIf::Ethernet, 0xC0A8013C);
     r.dev.address(0xC0A8013C, mac);
     r.pump();
     CHECK_EQ(r.fake.udpApi.begins, begins + 2);
@@ -413,6 +416,40 @@ TEST(udp_interfaces) {
     f.udp.interfaces(tesserkit::UdpApi::kEthernet | tesserkit::UdpApi::kAp);  // factory default
     f.online();
     CHECK_EQ(int(f.fake.udpApi.interfaces), 5);
+}
+
+// A single-interface UDP rebinds when the address of the interface it is
+// bound to changes, and not on another interface's: with the interfaces kept
+// to Wi-Fi and Ethernet's link-local renumbering (AutoIP, a DHCP lease,
+// unplug/replug), the Wi-Fi socket is untouched, so the transport must not
+// restart (goodbye + re-advertise; peers offline/online for up to ~15 s).
+TEST(udp_single_interface_rebinds_on_its_own_address) {
+    UdpRig r;
+    r.online();
+    // Kept to Wi-Fi: the transport binds that interface at begin().
+    CHECK_EQ(r.set("/sys/udp/interfaces", "2").status, Status::Ok);
+    r.pump();
+    const int begins = r.fake.udpApi.begins;
+    // Ethernet's cable comes up at its link-local address, which becomes the
+    // preferred one (Ethernet's while its cable is up, as Network sets it):
+    // the Wi-Fi socket is bound and its address is unchanged, so UDP carries
+    // on.
+    const uint8_t mac[6] = {0x04, 0xb2, 0x47, 0x84, 0x92, 0x68};
+    r.dev.address(tesserkit::NetIf::Ethernet, 0xA9FE0102);
+    r.dev.address(0xA9FE0102, mac);
+    r.pump();
+    CHECK_EQ(r.fake.udpApi.begins, begins);
+    // Ethernet renumbers (AutoIP, a lease, unplug/replug): still no restart.
+    r.dev.address(tesserkit::NetIf::Ethernet, 0xA9FE0103);
+    r.dev.address(0xA9FE0103, mac);
+    r.pump();
+    CHECK_EQ(r.fake.udpApi.begins, begins);
+    // The bound interface's own address changes: it binds again.
+    r.dev.address(tesserkit::NetIf::Station, 0xC0A80164);
+    r.pump();
+    CHECK_EQ(r.fake.udpApi.begins, begins + 1);
+    r.pump(500);
+    CHECK_EQ(r.fake.udpApi.begins, begins + 1);  // once
 }
 
 // The fluent setters port(), peerAccess() and mountPeers() configure UdpApi
