@@ -250,7 +250,7 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
 /sys/status
   state        enum: booting, provisioning, connecting, online, updating, error
   uptime       integer, s, watched
-  heap         integer, B, watched, ui.chart        minHeap  integer, B: internal RAM, PSRAM apart (it is what runs out)
+  heap         integer, B, watched, ui.chart        minHeap  integer, B: internal RAM, PSRAM apart (it is what runs out); the lowest free heap since boot, so it never rises within one: two samples with the second higher are from two boots, the board restarted between them
   maxBlock     integer, B, advanced: the largest block one allocation can get (fragmentation)
   settings     string, warning callout while not empty: the settings kept in NVS although the application has Files, and why (§6.1); a settings record too large for NVS (§11)
   psram        integer, B (only with PSRAM)        minPsram  integer, B, advanced
