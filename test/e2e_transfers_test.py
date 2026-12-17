@@ -444,6 +444,51 @@ class Scripts(unittest.TestCase):
         self.assertIn('slowest chunk', passed[0])  # the success name's chunk times
         self.assertNotIn('FAIL relay: firmware', out)
 
+    def test_transfers_relay_leg_probe_reported(self):
+        # Card relay-e2e-leg-attribution: the relay checks report one wall-clock
+        # budget per envelope, so a no_reply cannot say which leg stalled.  The
+        # per-run leg probe samples the host<->gateway leg before and after the
+        # relay checks and prints the samples with the chunk timings: here the
+        # gateway answers every probe, so the line names both probes with no
+        # loss, next to the successful upload's chunk times.
+        slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
+        reason = [(200, 'application/json', b'"power-on"'), (200, 'application/json', b'"software"')]
+        s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot,
+                      '/peers/x/sys/status/resetReason': reason}, ws='working')
+        with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
+            image = os.path.join(tmp, 'fw.bin')
+            with open(image, 'wb') as f:
+                f.write(b'\x00' * 16)
+            try:
+                rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x',
+                                          '--image', image)
+            finally:
+                s.stop()
+        self.assertNotIn('Traceback', out)
+        passed = [l for l in out.splitlines() if l.startswith('PASS relay: firmware uploaded')]
+        self.assertEqual(len(passed), 1, out)
+        self.assertIn('slowest chunk', passed[0])  # the chunk timings the leg line sits with
+        self.assertRegex(out, r'relay: leg host<->gateway before: avg \d+\.\d ms, '
+                              r'max \d+\.\d ms, 0 of 4 lost; '
+                              r'after: avg \d+\.\d ms, max \d+\.\d ms, 0 of 4 lost')
+
+    def test_transfers_relay_leg_probe_loss(self):
+        # The gateway's own HTTP stops answering while the peer route (under
+        # /peers) still does: the relay checks run (the peer is online) and
+        # every probe sample loses, so the printed line says so for both
+        # probes -- the attribution the relay checks lacked: with this leg
+        # lost, a relay envelope's no_reply is the host<->gateway leg, not
+        # the gateway<->peer one.
+        s = WsServer({'/peers/x/sys/status/state': JSON, '/sys/status/state': 'close'})
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x')
+        finally:
+            s.stop()
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
+        self.assertIn('relay: leg host<->gateway before: 4 of 4 lost; after: 4 of 4 lost', out)
+
 
 class SlotWait(unittest.TestCase):
     """wait_boot behind 'the device boots the other slot': a reboot has to

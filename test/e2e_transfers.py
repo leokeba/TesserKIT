@@ -23,7 +23,10 @@ slot, not from a panic.
 Relay (--peer): through the gateway's WebSocket, a file on the peer uploaded
 and read back, and with --image the peer's firmware updated, each chunk's
 reply time measured (the relay waits 3 s per chunk), the peer coming back on
-the other slot.
+the other slot.  The host<->gateway leg is sampled before and after the
+checks (four small GETs each, RTT and loss): a relay envelope's single
+wall-clock budget cannot say which leg stalled, the samples printed with the
+chunk timings say which one the evidence points at.
 
 Saturation (--relay-saturation --peer2): the gateway's HTTP relay fallback
 (relayAsync, taken when both tesser_remote workers are busy) is exercised by
@@ -386,6 +389,38 @@ def test_serial(line, dev, image, read_gap=0.5):
     check(f'serial: restarted by software, not a panic ({reason})', reason == 'software', reason)
 
 
+def leg_probe(base, samples=4, timeout=2.0):
+    """Samples the host<->gateway leg for the relay checks: `samples` GETs of
+    /sys/status/state, each bounded by `timeout` seconds.  Returns (samples,
+    rtts_ms, lost): the RTT of every reply that came -- any status counts, the
+    leg answered -- and how many samples could not reach the gateway at all.
+    The gateway<->peer leg gets no sample of its own: when this one is clean
+    and a relay envelope still ends in no_reply, the stall is below the
+    gateway (card relay-e2e-leg-attribution)."""
+    dev = e2e.Device(base, timeout=timeout)
+    rtts, lost = [], 0
+    for _ in range(samples):
+        t0 = time.time()
+        try:
+            dev.exchange('GET', '/sys/status/state', timeout=timeout)
+        except e2e.Unreachable:
+            lost += 1
+            continue
+        rtts.append((time.time() - t0) * 1000)
+    return samples, rtts, lost
+
+
+def leg_line(before, after):
+    """The two leg probes as one line, printed with the chunk timings: each
+    probe's avg/max RTT of the replies that came and its loss; a probe with no
+    reply at all says 'N of M lost'."""
+    def one(n, rtts, lost):
+        if not rtts:
+            return f'{lost} of {n} lost'
+        return f'avg {sum(rtts) / len(rtts):.1f} ms, max {max(rtts):.1f} ms, {lost} of {n} lost'
+    return f'host<->gateway before: {one(*before)}; after: {one(*after)}'
+
+
 def test_relay(dev, host, port, peer, image, timeout=15):
     base = '/peers/' + peer
     try:
@@ -395,8 +430,13 @@ def test_relay(dev, host, port, peer, image, timeout=15):
         # relay's checks all need this connection.
         check('relay: websocket', False, e2e.describe(e))
         return
+    # The host<->gateway leg before the checks: a relay envelope's one
+    # wall-clock budget cannot say which leg stalled (card
+    # relay-e2e-leg-attribution), this and the probe after the transfer can.
+    before = leg_probe(dev.base)
     file_round_trip(ws.envelope, base, 'relay')
     if not image:
+        print(f'  relay: leg {leg_line(before, leg_probe(dev.base))}')
         return
     slot = dev.get(base + '/sys/firmware/slot')
     data = open(image, 'rb').read()
@@ -404,6 +444,10 @@ def test_relay(dev, host, port, peer, image, timeout=15):
     status, body, times = upload(ws.envelope, base + '/sys/firmware/image', data, label='relayed firmware',
                                  progress=t0)
     took = time.time() - t0
+    # The leg after the transfer, printed with the chunk timings in the check
+    # below: a slow chunk against a clean leg is the gateway<->peer leg; loss
+    # or a high RTT here names the host<->gateway one.
+    print(f'  relay: leg {leg_line(before, leg_probe(dev.base))}')
     # The name says what happened: a failed upload moved no bytes, so it names
     # the envelope's status instead of quoting a throughput over the timeout;
     # the (status, body) evidence follows on the FAIL line.
