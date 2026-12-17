@@ -202,15 +202,13 @@ class HilMain(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.suites = []
         self._saved = {}
-        for name in ('suite', 'wait_up', 'check_heap', 'fetch_siblings', 'post'):
+        for name in ('suite', 'wait_up', 'check_heap', 'fetch_siblings'):
             self._saved[name] = getattr(hil, name)
-        hil.suite = lambda name, cmd, boards, floors, work: self.suites.append((name, list(cmd)))
-        self.waited = []
-        hil.wait_up = lambda boards, settle: self.waited.append([dict(b) for b in boards])
+        hil.suite = lambda name, cmd, boards, floors, work, restart_after=None: \
+            self.suites.append((name, list(cmd), restart_after))
+        hil.wait_up = lambda boards, settle: None
         hil.check_heap = lambda boards, floors, after: None
         hil.fetch_siblings = lambda work: {}
-        self.posts = []
-        hil.post = lambda url, value, timeout=10: self.posts.append((url, value)) or 200
 
     def tearDown(self):
         for name, fn in self._saved.items():
@@ -242,7 +240,7 @@ class HilMain(unittest.TestCase):
     def test_broker_down_skips_mqtt_parts(self):
         broker = f'127.0.0.1:{dead_port()}'
         rc, out = self.run_hil(broker)
-        by_name = {n: c for n, c in self.suites}
+        by_name = {t[0]: t[1] for t in self.suites}
         self.assertEqual(rc, 0, out)  # a dead broker is not a firmware failure
         self.assertNotIn('--broker', by_name['services'])
         self.assertNotIn('--broker', by_name['power'])
@@ -257,7 +255,7 @@ class HilMain(unittest.TestCase):
             rc, out = self.run_hil(b.addr)
         finally:
             b.stop()
-        by_name = {n: c for n, c in self.suites}
+        by_name = {t[0]: t[1] for t in self.suites}
         self.assertEqual(rc, 0, out)
         self.assertIn('--broker', by_name['services'])
         self.assertIn(b.addr, by_name['services'])
@@ -267,7 +265,7 @@ class HilMain(unittest.TestCase):
 
     def test_no_broker_still_skips(self):
         rc, out = self.run_hil(None)
-        by_name = {n: c for n, c in self.suites}
+        by_name = {t[0]: t[1] for t in self.suites}
         self.assertEqual(rc, 0, out)
         self.assertNotIn('--broker', by_name['services'])
         self.assertIn('no "broker" in the boards file', out)
@@ -304,7 +302,7 @@ class HilMain(unittest.TestCase):
                 rc = hil.main()
         finally:
             sys.argv = argv
-        by_name = {n: c for n, c in self.suites}
+        by_name = {t[0]: t[1] for t in self.suites}
         self.assertEqual(rc, 0, out.getvalue())
         self.assertIn('ota', by_name, out.getvalue())
         self.assertEqual(by_name['ota'], ['test/e2e_device.py', 'http://127.0.0.1:9',
@@ -344,8 +342,43 @@ class HilMain(unittest.TestCase):
         finally:
             sys.argv = argv
         self.assertEqual(rc, 0, out.getvalue())
-        self.assertIn(('http://127.0.0.1:9/api/sys/restart', {}), self.posts)
-        self.assertEqual(self.waited[-1], [cfg['boards'][1]])  # the peer, waited for
+        ota = next(t for t in self.suites if t[0] == 'ota')
+        # The suite's restart_after is the peer board: suite() restarts it
+        # after the script and before its heap check, so the crash's reset
+        # reason is not what the heap check reads (test below).
+        self.assertEqual(ota[2], cfg['boards'][1])
+
+    def test_suite_restart_after_precedes_the_heap_check(self):
+        # Scenario: the ota suite's crash rollback leaves the board's last
+        # reset reason "panic" (the crash the test wants and the bootloader's
+        # rollback after it), and the heap check hil runs after every suite
+        # reads that as a failure (2026-12-17: hil --only ota exited 1 on
+        # devkit-2's 59/59). suite()'s restart_after hook restarts that board
+        # after the script and before the heap check, so the check sees a
+        # clean boot; a board that does not answer the restart is logged, not
+        # failed (the check then reads the crash's reason, as it should).
+        self.order = []
+        saved = {name: getattr(hil, name) for name in ('run', 'check_heap', 'post', 'wait_up')}
+
+        def fake_run(cmd, out=None, **kw):
+            with open(out, 'w') as f:
+                f.write('PASS x\n')
+            return 0
+
+        hil.run = fake_run
+        hil.check_heap = lambda boards, floors, after: self.order.append(('check_heap', after))
+        hil.post = lambda url, value, timeout=10: self.order.append(('post', url)) or 200
+        hil.wait_up = lambda boards, settle: self.order.append(('wait_up', [b['name'] for b in boards]))
+        try:
+            hil.suite = self._saved['suite']  # the real one, not setUp's stub
+            board = {'name': 'P', 'url': 'http://127.0.0.1:9', 'build': 'classic'}
+            hil.suite('ota', ['true'], [board], lambda b: 8192, self.tmp.name, restart_after=board)
+        finally:
+            for name, fn in saved.items():
+                setattr(hil, name, fn)
+        self.assertEqual(self.order, [('post', 'http://127.0.0.1:9/api/sys/restart'),
+                                      ('wait_up', ['P']),
+                                      ('check_heap', 'ota')])
 
     def test_ota_without_a_peer_skips(self):
         # Scenario: the boards file holds a gateway but no peer (the ota
@@ -369,12 +402,9 @@ class HilMain(unittest.TestCase):
                 rc = hil.main()
         finally:
             sys.argv = argv
-        by_name = {n: c for n, c in self.suites}
+        by_name = {t[0]: t[1] for t in self.suites}
         self.assertEqual(rc, 0, out.getvalue())
         self.assertNotIn('ota', by_name)
-        # TODO: this fails on purpose: hil.py records no suite without a peer
-        # but says nothing about it. It stands for the SKIP line the card's
-        # gating adds (as the services and dmx suites' SKIP lines do).
         self.assertIn('SKIP ota:', out.getvalue())
 
     def test_default_run_has_no_ota(self):
@@ -404,7 +434,7 @@ class HilMain(unittest.TestCase):
                 rc = hil.main()
         finally:
             sys.argv = argv
-        by_name = {n: c for n, c in self.suites}
+        by_name = {t[0]: t[1] for t in self.suites}
         self.assertEqual(rc, 0, out.getvalue())
         self.assertNotIn('ota', by_name)
         self.assertNotIn('SKIP ota:', out.getvalue())
@@ -570,7 +600,7 @@ class HilMain(unittest.TestCase):
         finally:
             sys.argv = argv
         self.assertEqual(rc, 0, out.getvalue())  # no KeyError, no suite failure
-        by_name = {n: c for n, c in self.suites}
+        by_name = {t[0]: t[1] for t in self.suites}
         # The role-less board is in e2e_udp's URL list and the ethernet
         # suite's --peer, and picks no role-targeted suite of its own.
         self.assertIn('http://127.0.0.1:11', by_name['udp'])
@@ -807,7 +837,7 @@ class HilMain(unittest.TestCase):
         finally:
             sys.argv = argv
         self.assertEqual(rc, 0, out)
-        by_name = {n: c for n, c in self.suites}
+        by_name = {t[0]: t[1] for t in self.suites}
         self.assertEqual(set(by_name), {'device', 'udp'})  # the named suites only
         self.assertIn('http://127.0.0.1:9', by_name['device'])  # the gateway's URL
         for url in ('http://127.0.0.1:9', 'http://127.0.0.1:10'):

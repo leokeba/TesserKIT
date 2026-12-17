@@ -645,7 +645,7 @@ def sweep_coredumps(boards, work):
                      + (f' (sha {sha})' if sha else ' (no ELF hash in it)'))
 
 
-def suite(name, cmd, boards, floors, work):
+def suite(name, cmd, boards, floors, work, restart_after=None):
     logf = os.path.join(work, f'suite-{name}.log')
     rc = run(['uv', 'run', '-q', '--with', 'requests', '--with', 'websocket-client', '--with', 'pyserial',
               '--with', 'paho-mqtt', 'python', '-u'] + cmd, out=logf, timeout=1800)
@@ -660,6 +660,18 @@ def suite(name, cmd, boards, floors, work):
             log('  ' + line[:200])
     if rc:
         FAILURES.append(f'{name}: exit {rc}')
+    if restart_after:
+        # A suite may leave a board with a reset reason the heap check below
+        # reads as a failure although the suite wanted it: the ota suite's
+        # crash rollback ends with the board's last reset being the crash
+        # (2026-12-17: hil --only ota exited 1 on devkit-2's 59/59). Restart
+        # that board once, so the check sees a clean boot and the state of
+        # the image it was flashed with; one that does not answer is logged.
+        if post(restart_after['url'] + '/api/sys/restart', {}) == 200:
+            wait_up([restart_after], 0)
+        else:
+            log(f"  {name}: {restart_after['name']} did not answer a restart: "
+                "its reset reason stays the suite's last reset")
     check_heap(boards, floors, name)
     if NODE and join_node(boards, NODE, quiet=True):
         time.sleep(15)  # the moved boards' routes and peers settle
@@ -813,17 +825,14 @@ def main():
                                      os.path.join(work, f"build-{peer.get('build', 'full')}", 'tesserkit_full.bin')),
                '--crash-image', images.get('minimal-crash',
                                            os.path.join(work, 'build-minimal-crash', 'tesserkit_minimal.bin'))]
-        suite('ota', cmd, boards, floors, work)
         # The suite ends with test_crash_rollback, whose crash is the board's
         # last reset: /sys/status/resetReason stays "panic" until the next
-        # restart, and the heap check after the suite reads that as a failure
-        # (2026-12-17: hil --only ota exited 1 on devkit-2's 59/59). Restart
-        # the peer once, so the run ends on a clean reset reason and on the
-        # state of the image it was flashed with.
-        if post(peer['url'] + '/api/sys/restart', {}) == 200:
-            wait_up([peer], 0)
-        else:
-            log("  ota: the peer did not answer a restart: its reset reason stays the crash's")
+        # restart, which the heap check after the suite reads as a failure
+        # (2026-12-17: hil --only ota exited 1 on devkit-2's 59/59). The
+        # restart_after hook restarts the peer inside suite(), before that
+        # check, so the run ends on a clean reset reason and on the state of
+        # the image it was flashed with.
+        suite('ota', cmd, boards, floors, work, restart_after=peer)
     elif want_ota:
         log('SKIP ota: no "peer" board in the boards file')
     if gw and want('files'):
