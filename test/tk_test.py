@@ -496,6 +496,26 @@ class WaitOnline(unittest.TestCase):
         self.assertNotIn('online: firmware', text)     # no success line
         self.assertTrue(serial.closed)                 # wait_console closed the port
 
+    def test_board_without_port_or_url_says_nothing(self):
+        # Scenario: a board with neither port nor URL (a mis-set board).
+        # wait_online must return without printing anything (the
+        # `if not b.url: return` guard, scripts/tk.py:330-331): without it
+        # the mis-set board falls into the HTTP wait with url None.
+        board = FakeBoard('misconfigured', port=None, url=None)
+
+        def no_http(b, *a, **kw):
+            self.fail('a board without url must not be waited on over HTTP')
+
+        def no_serial(b, *a, **kw):
+            self.fail('a board without port must not open the console')
+
+        tk.http = no_http
+        tk.open_serial = no_serial
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tk.wait_online(board, seconds=1)
+        self.assertEqual(out.getvalue(), '')  # the guard: nothing said, nothing waited
+
 
 if __name__ == '__main__':
     unittest.main()
