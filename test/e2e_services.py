@@ -98,9 +98,24 @@ def test_artnet(dev):
     for i in range(80):
         sock.sendto(art_dmx(0, [i + 1, 255], sequence=i % 255 + 1), target)
         time.sleep(0.025)
-    led = wait_for(lambda: (lambda v: v if field(v, 'brightness') == 80 else None)(dev.value('/led')))
+    rate = 80 / (time.time() - t0)
+    # A console keeps streaming while the value is waited for, so a datagram
+    # lost on the way is re-sent by the next frame: a console never stops.
+    # Waiting once for the last frame read one loss as a wrong brightness
+    # (the 2026-12-15 gledopto-c run and the 11-28 and 12-08 nightlies
+    # failed this check that way). Keep the last frame going inside the
+    # window, its sequence counting on as a console's does: the device
+    # counts a repeated one as a sequence error.
+    led = None
+    end = time.time() + 5.0
+    k = 0
+    while time.time() < end and led is None:
+        sock.sendto(art_dmx(0, [80, 255], sequence=(80 + k) % 255 + 1), target)
+        time.sleep(0.025)
+        k += 1
+        led = (lambda v: v if field(v, 'brightness') == 80 else None)(dev.value('/led'))
     check('artnet_stream_last_value', field(led, 'brightness') == 80 and field(led, 'on'), led)
-    print(f'     ({80 / (time.time() - t0):.0f} frames/s sent)')
+    print(f'     ({rate:.0f} frames/s sent)')
 
     # A console polls again when a reply goes missing: one lost datagram is
     # the link, not the device (the bench Wi-Fi loses some in bursts: the

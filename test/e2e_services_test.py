@@ -62,6 +62,32 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn('DONE pass=8 fail=0', out)
 
+    def test_services_artnet_stream_lost_last_frame(self):
+        # Scenario: the stream's last datagram is lost on the way (the bench
+        # Wi-Fi loses some in bursts: the 2026-12-15 gledopto-c run and the
+        # 11-28 and 12-08 nightlies failed artnet_stream_last_value that
+        # way). The check sends 80 frames, then waits once for /led to show
+        # the last frame's brightness, so a lost last datagram leaves the
+        # earlier value (79) and fails the check. A console streams
+        # continuously: the check re-sends the last frame while it waits
+        # (as a7d8891 did for the poll), and the fake loses that datagram
+        # to show it.
+        # Copied from test_services_artnet_url_with_port; the drop is the
+        # fake's, the re-send the script's.
+        self.skip_if_artnet_port_busy()
+        # The stream's last datagram is lost on the way: the fake drops the
+        # first DMX frame with the last frame's brightness (80).
+        s = ArtNetServer(drop_dmx_brightness=80, drop_dmx_left=1)
+        try:
+            rc, out = self.run_script('e2e_services.py', s.url, '--only', 'artnet')
+        finally:
+            s.stop()
+        # The re-send gets the lost frame to the device again: the run ends
+        # with every check passing, as against a device that lost nothing.
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('DONE pass=8 fail=0', out)
+
     def test_services_artnet_port_busy(self):
         # Another program holds UDP 6454 (TouchDesigner, QLC+, any Art-Net
         # tool): test_artnet's bind for the replies raises OSError 48/98 and

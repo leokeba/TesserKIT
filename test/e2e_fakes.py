@@ -225,7 +225,9 @@ class ArtNetServer(http.server.ThreadingHTTPServer):
     """A Tesser device for host runs of test/e2e_services.py's Art-Net checks:
     the HTTP surface the script reads, and an Art-Net node on port 6454 that
     maps universe 0 as examples/idf/full does (channel 1 dims /led/brightness,
-    channel 2 at 128 or above switches /led/on) and answers Art-Poll.
+    channel 2 at 128 or above switches /led/on) and answers Art-Poll. It can
+    lose DMX datagrams (`drop_dmx_brightness` with `drop_dmx_left` of them),
+    as the bench Wi-Fi loses some in bursts.
 
     The script binds its own socket to every address on the Art-Net port;
     while this server holds the exact 127.0.0.1 binding, a reply addressed
@@ -237,7 +239,7 @@ class ArtNetServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     NAME = 'fake-tesser'
 
-    def __init__(self):
+    def __init__(self, drop_dmx_brightness=None, drop_dmx_left=0):
         super().__init__(('127.0.0.1', 0), self.Handler)
         self.lock = threading.Lock()
         self.brightness = 128
@@ -247,6 +249,8 @@ class ArtNetServer(http.server.ThreadingHTTPServer):
         self.last_frame = None
         self.stopped = False
         self.udp_failed = False
+        self.drop_dmx_brightness = drop_dmx_brightness
+        self.drop_dmx_left = drop_dmx_left
         self.http_thread = threading.Thread(target=self.serve_forever, daemon=True)
         self.http_thread.start()
         self.udp_thread = threading.Thread(target=self._udp, daemon=True)
@@ -298,6 +302,13 @@ class ArtNetServer(http.server.ThreadingHTTPServer):
             universe = data[14] | (data[15] & 0x7F) << 8
             n = min(data[16] << 8 | data[17], len(data) - 18, 512)
             with self.lock:
+                if (self.drop_dmx_brightness is not None and self.drop_dmx_left
+                        and universe == 0 and n >= 2
+                        and data[18] == self.drop_dmx_brightness):
+                    # Lost on the way: neither applied nor counted, as a
+                    # datagram the Wi-Fi dropped never reaches the device.
+                    self.drop_dmx_left -= 1
+                    return True
                 self.packets += 1
                 self.universe = universe
                 self.last_frame = time.time()
