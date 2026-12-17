@@ -478,6 +478,24 @@ class WaitOnline(unittest.TestCase):
         self.assertIn('on the network at http://1.2.3.4: not yet', text)
         self.assertNotIn('on the network at http://1.2.3.4: yes', text)
 
+    def test_console_that_never_answers_says_not_online_yet(self):
+        # Scenario: a console board whose /sys/firmware/version never answers
+        # -- a FakeSerial with empty answers, so ask() times out with ver
+        # None. wait_online must take wait_console's `ver is None` branch
+        # (scripts/tk.py:353-355), print "not online yet" and still close the
+        # port (the finally at :360-361). ask() busy-waits its timeout, so the
+        # case passes seconds=1 to stay fast.
+        board = FakeBoard('consoleboard', port='/dev/fake-console')  # no url
+        serial = FakeSerial({})  # empty answers: the version never comes
+        tk.open_serial = lambda b, *a, **kw: serial
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tk.wait_online(board, seconds=1)
+        text = out.getvalue()
+        self.assertIn('not online yet', text)          # the ver-is-None line
+        self.assertNotIn('online: firmware', text)     # no success line
+        self.assertTrue(serial.closed)                 # wait_console closed the port
+
 
 if __name__ == '__main__':
     unittest.main()
