@@ -310,6 +310,36 @@ class HilMain(unittest.TestCase):
                                           '--crash-image', os.path.join(self.tmp.name, 'build-minimal-crash',
                                                                         'tesserkit_minimal.bin')])
 
+    def test_ota_without_a_peer_skips(self):
+        # Scenario: the boards file holds a gateway but no peer (the ota
+        # suite runs against the peer board), and hil runs with --only ota.
+        # There is no board to upload to: hil prints a SKIP line saying the
+        # boards file has no "peer", and records no suite.
+        cfg = {
+            'work': self.tmp.name,
+            'boards': [{'name': 'G', 'role': 'gateway', 'mac': 'aa:bb:cc:dd:ee:01',
+                        'port': '/dev/null', 'url': 'http://127.0.0.1:9',
+                        'hostname': 'tesserkit-ee01', 'build': 'classic'}],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash', '--only', 'ota']
+            with contextlib.redirect_stdout(out):
+                rc = hil.main()
+        finally:
+            sys.argv = argv
+        by_name = {n: c for n, c in self.suites}
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertNotIn('ota', by_name)
+        # TODO: this fails on purpose: hil.py records no suite without a peer
+        # but says nothing about it. It stands for the SKIP line the card's
+        # gating adds (as the services and dmx suites' SKIP lines do).
+        self.assertIn('SKIP ota:', out.getvalue())
+
     def test_missing_mac_is_a_boards_file_error(self):
         # A board without a "mac": hil can't verify after a port reset that
         # it is still talking to that board, so the boards file is wrong

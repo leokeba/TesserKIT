@@ -814,6 +814,8 @@ def main():
                '--crash-image', images.get('minimal-crash',
                                            os.path.join(work, 'build-minimal-crash', 'tesserkit_minimal.bin'))]
         suite('ota', cmd, boards, floors, work)
+    elif want_ota:
+        log('SKIP ota: no "peer" board in the boards file')
     if gw and want('files'):
         suite('files', ['test/e2e_files.py', gw['url']], boards, floors, work)
     # Secure mode, on and off again: the board is open when it ends.
