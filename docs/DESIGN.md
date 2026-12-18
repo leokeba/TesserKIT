@@ -313,10 +313,10 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
     ssid *(p)          string ≤ 32 (default: the hostname), Admin
     password *(p)      secret, empty or ≥ 8 characters, Admin: empty, open, or in secure mode securePassword
     securePassword *(p) read-only, Admin-readable, advanced: the access point's password in secure mode (§7) while password is empty: 12 random characters made once per device, printed on the console when the access point comes up
-    channel *(p)       integer 1–13, Admin
+    channel *(p)       integer 1–13, Admin: where the access point runs when no saved network has been heard (below, "The access point's channel")
     hidden *(p)        boolean, Admin
     maxConnections *(p) integer 1–10 (default 4), Admin: stations the access point accepts
-    status/            active, ip, clients, override (none, open, closed: by the board's button, §5.24)
+    status/            active, ip, clients, channel (the one it runs on), override (none, open, closed: by the board's button, §5.24)
   mdns *(p)            boolean (default true), Admin
 ```
 
@@ -326,6 +326,9 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
   Measured on a Freebox that answers the third request (2026-10-13, a Gledopto GL-C-611WL in ballet-photophonique): associated 2.9 s after the attempt's start, the address 7.3 to 9.8 s later, which the former single 10 s limit cut off every time.
   An attempt that runs out of either is abandoned ("no answer", "no address (DHCP)").
   A round that fails is retried with backoff (1, 2, 5, 10, 30 s); a scan finds networks that came back.
+  A round that found an access point full (ESP-IDF's reason 5, `ASSOC_TOOMANY`) is retried after 2 min instead (`kFullRetryMs`), and says so: `"Phone": access point full (reason 5); retrying every 2 min`.
+  A phone's hotspot takes about 5 stations, and each round scans every channel, which the access point's clients and ESP-NOW lose frames to, while a place frees up rarely (Leo's fleet on an iPhone, 2026-12-18).
+  Not yet seen on hardware: that an iPhone's hotspot refuses with reason 5 (another code reads `failed (reason N)` and keeps the usual backoff).
 - A write to `networks` reconnects if the current network changed or was removed.
 - **Access points:** several access points can share a network's name (a router and its repeater, a mesh), and the station joins the strongest.
   A network's `bssid` makes it join that one only, when the scan before the attempt heard it, or when the scan heard nothing (a hidden network); otherwise any of them, so a device whose access point is gone stays online.
@@ -337,10 +340,10 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
   Checked on DEVKIT-V3 and DEVKIT-R1: the scan lists the Freebox and its repeater under one name, a pin moved R1 to the repeater within 12 s and back, and both devkits are pinned to the Freebox since.
   The loss itself didn't come back that time, with the devkits on different access points: it doesn't happen every time.
 - `static.enabled` replaces DHCP for that network (below, "Static addresses").
-- **Says why:** `status/state` tells what the station does or why it doesn't: "off", "no network saved", "waiting for Ethernet", "not needed: Ethernet has a DHCP address", "looking for networks", "joining "Home"", "getting an address from "Home"", "connected on channel 6" ("connected on channel 1, not 6" when a channel lock that only prefers 6 joined elsewhere), or the last failure, `"Home": not found (reason 201); retrying` (from ESP-IDF's reasons: not found, wrong password?, refused the connection, no answer).
+- **Says why:** `status/state` tells what the station does or why it doesn't: "off", "no network saved", "waiting for Ethernet", "not needed: Ethernet has a DHCP address", "looking for networks", "joining "Home"", "getting an address from "Home"", "connected on channel 6" ("connected on channel 1, not 6" when a channel lock that only prefers 6 joined elsewhere), or the last failure, `"Home": not found (reason 201); retrying` (from ESP-IDF's reasons: not found, wrong password?, refused the connection, access point full, no answer).
   A round of attempts that fails for a reason not told yet emits `failed`; joining, or a write to `networks`, makes the next failure news again.
   Passwords can't be read back, so this is how a wrong one shows.
-  The platform translates its disconnection codes into a `StaReason` (left, not found, wrong password, refused, other), so Network knows none of ESP-IDF's.
+  The platform translates its disconnection codes into a `StaReason` (left, not found, wrong password, refused, full, other), so Network knows none of ESP-IDF's.
   The platform's own code rides along with the translated reason (`wrong password? (reason 15)`), because one reason covers several codes — a handshake that fails for a wrong key, for memory, or for the access point's stale session of the station's MAC all read "wrong password?" — and the code tells them apart (hil-wifi-auth-on-boot).
   A reason without words of its own shows with the code alone (`failed (reason 3)`).
 - `scan` is deferred (TesserAPI §4.2): the reply comes when the scan completes, within TesserAPI's `deferTimeoutMs`.
@@ -412,6 +415,12 @@ Where neither applies the subtree is absent and Network runs as without it; a mo
   `always`: always up (AP+STA).
   `never`: never, except in recovery (below).
 - **Recovery:** with no saved network, the AP comes up whatever the mode, so a fresh device is always reachable.
+- **The access point's channel:** the channel lock's (below) if one is set, else the channel the strongest saved network was last heard on since the start, else `channel`.
+  The nodes that joined that network are on its channel, so a node that couldn't join (a phone's hotspot full, a wrong password) comes up beside them, and they reach it over ESP-NOW; on its own channel it was an anchor of another field, out of their reach (Leo's fleet, 2026-12-18: the nodes on the hotspot on 6, the others' access points on 1).
+  It also spares phones on the access point: an attempt to join drags the access point to the network's channel meanwhile.
+  The heard channel is kept while a saved network is still heard there (two networks on different channels don't move it at each scan), and when a scan hears none (a hotspot gone for a while: the access points of a field don't move back one by one); a restart forgets it.
+  An access point already up moves to a newly heard channel between the station's rounds, and only while no station is on it, so no phone is cut off; NowTP's followers are told first (`announceChannelChange()`), as before the station joins.
+  `status/channel` tells which it runs on (the station's while joined, where ESP-IDF moves it).
 - **Override** (`net.overrideAp(ApOverride::Open or Closed, ms)`, the board's button, §5.24): the access point up, or down, for that long, whatever the mode, recovery and the connection say; `status/override` tells.
   Not a setting: a restart ends it, and so does the time, after which the rules above apply again (an opened one goes down at once while the device is online, a closed one comes back up at once while it isn't), except that an opened one stays while stations are joined to it.
   It is for a device online somewhere nobody can reach it (a static address on the wrong subnet, a lease on another network), which the fallback never opens for.
@@ -431,7 +440,7 @@ A query heard from a port other than 5353 is a legacy unicast one (RFC 6762 sect
 **Channels and NowTP:** a station follows its router's channel, and ESP-NOW must share it (TesserAPI §14).
 NowTP follows by itself: a node whose station or access point fixes its channel is an anchor, and the nodes nearby follow it when it moves (§5.11).
 Network reports channel changes to `dev.onChannel(fn)` as well, and before it connects a network on another channel it tells NowTP (`announceChannelChange()`, the strongest access point of the network's BSSID list), so the nodes nearby move at once rather than after a missed frame (§5.11).
-Without a router, the AP's `channel` is the field's ESP-NOW channel.
+Without a router, the AP's `channel` is the field's ESP-NOW channel; with a saved network heard but not joined, that network's channel is (above, "The access point's channel").
 
 **Channel lock** (NowTp's `channelLock`, §5.11; `Service::channelLock()` → `Device::channelLock()`, read by Network): a network whose access points share one name on several channels (a venue's, a mesh) splits a group, since each node joins its strongest access point, the ESP32 never roams, and NowTP follows the station's channel (asked by ballet-photophonique, 2026-12-03).
 A per-device `bssid` can't fix it (every node needs its own, and a pin falls back to any access point), nor a channel per saved network (the device may join another network).

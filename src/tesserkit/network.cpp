@@ -130,6 +130,9 @@ std::string joinFailure(StaReason reason, const std::string& code) {
         case StaReason::Refused:
             why = "refused the connection";
             break;
+        case StaReason::Full:
+            why = "access point full";
+            break;
         default:
             return code.empty() ? std::string("failed") : "failed (" + code + ")";
     }
@@ -506,6 +509,10 @@ void Network::describe(tesser::Object& o) {
     as.value("active", static_cast<const bool&>(apUp_));
     as.value("ip", static_cast<const std::string&>(apIp_)).label("Address").ui("visibleWhen", "active=true");
     as.value("clients", static_cast<const int32_t&>(apClients_)).ui("visibleWhen", "active=true");
+    as.value("channel", [this]() -> uint32_t { return !apUp_ ? 0 : linkUp_ && linkChannel_ ? linkChannel_ : apStartedOn_; })
+        .doc("The channel it runs on: the station's while joined, else the channel lock's, else where a saved "
+             "network was heard, else the channel set above")
+        .ui("visibleWhen", "active=true");
     static const char* const kOverride[] = {"none", "open", "closed"};
     as.value("override", [this] { return apOverride_; }, kOverride)
         .doc("Opened or closed for a while by the board's button, whatever the mode")
@@ -715,6 +722,7 @@ void Network::join(uint32_t nowMs) {
     }
     sta_ = Sta::Scanning;
     pinRescans_ = 0;
+    full_ = false;  // a new round
     if (!startScan(true, nowMs)) wait(nowMs);
 }
 
@@ -734,6 +742,20 @@ void Network::scanDone(const std::vector<ScanResult>& results, uint32_t nowMs) {
     scanning_ = false;
     lastScan_ = results;
     apsNode_->changed();
+    // Where the strongest saved network is: the nodes that joined it are on
+    // its channel, and an access point that comes up instead goes there too.
+    // Kept while a saved network is still heard there, so two of them on
+    // different channels don't move it at each scan, and when a scan hears
+    // none (a phone's hotspot gone for a while), so the access points of a
+    // field don't move back one by one.
+    const ScanResult* saved = nullptr;
+    bool stays = false;
+    for (const ScanResult& r : lastScan_) {
+        if (!find(r.ssid)) continue;
+        if (r.channel == heardChannel_) stays = true;
+        if (!saved || r.rssi > saved->rssi) saved = &r;
+    }
+    if (saved && saved->channel && !stays) heardChannel_ = saved->channel;
     // One entry per network, strongest first, with its access points.
     std::vector<std::vector<const ScanResult*>> groups;
     for (const ScanResult& r : results) {
@@ -884,13 +906,14 @@ void Network::failed(const std::string& why) {
 
 void Network::wait(uint32_t nowMs) {
     sta_ = Sta::Waiting;
-    retryAtMs_ = nowMs + kBackoffMs[backoff_];
+    retryAtMs_ = nowMs + (full_ ? kFullRetryMs : kBackoffMs[backoff_]);
     if (backoff_ + 1u < kBackoffSteps) backoff_++;
 }
 
 void Network::connected(uint32_t nowMs) {
     sta_ = Sta::Connected;
     backoff_ = 0;
+    full_ = false;
     connectedAtMs_ = nowMs;
     failure_.clear();
     failureShown_.clear();
@@ -909,6 +932,7 @@ void Network::connected(uint32_t nowMs) {
     tesser::logWarning("tesserkit: joined \"%s\" as %s", linkSsid_.c_str(), linkIp_.c_str());
     joined_->emit(linkIp_.empty() ? linkSsid_ : linkIp_ + " on " + linkSsid_);
     if (linkChannel_) dev_.channel(linkChannel_);
+    if (apUp_) apStatus_->changed();  // its channel is the station's now
 }
 
 void Network::lost(uint32_t nowMs) {
@@ -1008,6 +1032,7 @@ void Network::event(const Event& e) {
         case Event::Type::StaDisconnected:
             if (static_cast<StaReason>(e.value) == StaReason::Left) break;
             if (sta_ == Sta::Connecting) {
+                if (static_cast<StaReason>(e.value) == StaReason::Full) full_ = true;
                 failed(joinFailure(static_cast<StaReason>(e.value), e.text));
                 connectNext(now);
             } else if (sta_ == Sta::Connected) {
@@ -1301,27 +1326,18 @@ void Network::updateAp(uint32_t nowMs) {
     } else {
         want = apUp_ || nowMs - lostAtMs_ >= kApFallbackMs;
     }
+    uint8_t channel = apChannelWanted();
     if (want && !apUp_) {
-        ApConfig c;
-        c.ssid = apSsid();
-        c.password = apPasswordInUse();
-        c.channel = lock_.channel ? lock_.channel : apChannel_;
-        c.hidden = apHidden_;
-        c.maxConnections = apMaxConnections_;
-        if (wifi_->startAp(c)) {
-            apUp_ = true;
-            apAddr_ = wifi_->apIp();
-            apIp_ = formatIpv4(apAddr_);
-            apClients_ = 0;
-            dev_.apClients(0);
-            apStatus_->changed();
-            if (apPassword_.empty() && !c.password.empty()) {
-                tesser::logWarning("tesserkit: access point \"%s\" at %s, password %s (secure mode)", c.ssid.c_str(),
-                                   apIp_.c_str(), c.password.c_str());
-            } else {
-                tesser::logWarning("tesserkit: access point \"%s\" at %s", c.ssid.c_str(), apIp_.c_str());
-            }
-        }
+        startAp(channel);
+    } else if (want && channel != apStartedOn_ && !online() && apClients_ == 0 && sta_ == Sta::Waiting) {
+        // A saved network heard on another channel since it came up: it
+        // moves there, between the station's rounds and only while nobody
+        // is on it, so no phone is cut off and no attempt is disturbed.
+        tesser::logWarning("tesserkit: access point moving to channel %u, where a saved network is",
+                           static_cast<unsigned>(channel));
+        wifi_->stopAp();
+        apUp_ = false;
+        startAp(channel);
     } else if (!want && apUp_) {
         wifi_->stopAp();
         apUp_ = false;
@@ -1336,6 +1352,40 @@ void Network::updateAp(uint32_t nowMs) {
         captive_ = captive;
         wifi_->captivePortal(captive);
     }
+}
+
+uint8_t Network::apChannelWanted() const {
+    if (lock_.channel) return lock_.channel;
+    return heardChannel_ ? heardChannel_ : apChannel_;
+}
+
+bool Network::startAp(uint8_t channel) {
+    ApConfig c;
+    c.ssid = apSsid();
+    c.password = apPasswordInUse();
+    c.channel = channel;
+    c.hidden = apHidden_;
+    c.maxConnections = apMaxConnections_;
+    // NowTP's nodes nearby that follow this one move with it at once,
+    // rather than after a missed frame (as before the station joins).
+    Platform& p = dev_.platform();
+    if (p.nowtp && p.nowtp->status().channel != channel) p.nowtp->announceChannelChange(channel);
+    if (!wifi_->startAp(c)) return false;
+    apUp_ = true;
+    apStartedOn_ = channel;
+    apAddr_ = wifi_->apIp();
+    apIp_ = formatIpv4(apAddr_);
+    apClients_ = 0;
+    dev_.apClients(0);
+    apStatus_->changed();
+    if (apPassword_.empty() && !c.password.empty()) {
+        tesser::logWarning("tesserkit: access point \"%s\" at %s on channel %u, password %s (secure mode)",
+                           c.ssid.c_str(), apIp_.c_str(), static_cast<unsigned>(channel), c.password.c_str());
+    } else {
+        tesser::logWarning("tesserkit: access point \"%s\" at %s on channel %u", c.ssid.c_str(), apIp_.c_str(),
+                           static_cast<unsigned>(channel));
+    }
+    return true;
 }
 
 void Network::tick(uint32_t nowMs) {
@@ -1420,7 +1470,7 @@ void Network::updateStatus(uint32_t nowMs) {
                     pre = "waiting to retry";
                 } else {
                     mid = failure_;
-                    post = "; retrying";
+                    post = full_ ? "; retrying every 2 min" : "; retrying";
                 }
                 break;
             case Sta::Idle: pre = stationKeptAway() ? "not needed: Ethernet has a DHCP address" : "idle"; break;

@@ -215,6 +215,11 @@ private:
                 return StaReason::WrongPassword;
             case WIFI_REASON_CONNECTION_FAIL:
                 return StaReason::Refused;
+            // An association refused because the access point is full: ESP-IDF
+            // reports it as this, and its own ASSOC_FAIL (203) as any other
+            // refused association (its Wi-Fi guide, station scenarios).
+            case WIFI_REASON_ASSOC_TOOMANY:
+                return StaReason::Full;
             default:
                 return StaReason::Other;
         }

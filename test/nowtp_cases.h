@@ -105,6 +105,33 @@ TEST(nowtp_announces_the_channel_a_network_joins) {
     CHECK_EQ(r.fake.nowtp.announced[0], 11);
 }
 
+// An access point that moves to where its saved network is heard tells
+// the nodes that follow this one, as the station does before it joins.
+TEST(nowtp_access_point_move_is_announced) {
+    NowTpRig r;
+    r.net.defaultNetwork("Phone", "pw");  // not in range yet
+    CHECK(r.dev.begin());
+    r.run(25000);
+    CHECK(r.fake.wifi.apUp);
+    CHECK_EQ(int(r.fake.wifi.ap.channel), 1);
+    CHECK_EQ(r.value("/sys/nowtp/status/started"), "true");
+    r.fake.wifi.apStations(1);  // held where it is meanwhile
+    fake::Air phone;
+    phone.ssid = "Phone";
+    phone.password = "pw";
+    phone.channel = 6;
+    phone.full = true;
+    r.fake.wifi.air.push_back(phone);
+    r.run(40000);  // a round heard it, full
+    CHECK_EQ(int(r.fake.wifi.ap.channel), 1);
+    size_t told = r.fake.nowtp.announced.size();
+    r.fake.wifi.apStations(0);
+    r.run(100);
+    CHECK_EQ(int(r.fake.wifi.ap.channel), 6);
+    CHECK_EQ(r.fake.nowtp.announced.size(), told + 1);
+    if (r.fake.nowtp.announced.size() == told + 1) CHECK_EQ(r.fake.nowtp.announced.back(), 6);
+}
+
 // One network, its access points on two channels (the venue of
 // ballet-photophonique, 2026-12-03): the stronger on 1, the other on 6.
 struct SplitRig : NowTpRig {

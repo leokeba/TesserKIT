@@ -117,6 +117,11 @@ public:
     static constexpr uint32_t kScanTimeoutMs = 15000;
     static constexpr uint32_t kApFallbackMs = 15000;  // not joined: the AP comes up
     static constexpr uint32_t kApLingerMs = 30000;    // joined: the AP goes down
+    // A round that found its network's access point full (a phone's hotspot
+    // takes about 5 stations) is tried again after this: each round scans
+    // every channel, which the access point's clients and ESP-NOW lose
+    // frames to, and a place frees up rarely.
+    static constexpr uint32_t kFullRetryMs = 120000;
     // The station waits this long for Ethernet at start and after its link
     // comes up (time for DHCP), before joining a network.
     static constexpr uint32_t kEthWaitMs = 5000;
@@ -156,6 +161,11 @@ private:
     void lost(uint32_t nowMs);
     void checkSettings(uint32_t nowMs);
     void updateAp(uint32_t nowMs);
+    bool startAp(uint8_t channel);
+    // The channel the access point starts on: the channel lock's, else the
+    // channel a saved network was last heard on, else its `channel` setting
+    // (docs/DESIGN.md section 5.2, "The access point's channel").
+    uint8_t apChannelWanted() const;
     void reportState();
     void ethLink(bool up, uint32_t nowMs);
     void ethGotIp(uint32_t nowMs);
@@ -203,6 +213,11 @@ private:
     tesser::Node* apSecretNode_ = nullptr;
     std::string apPasswordInUse();
     uint8_t apChannel_ = 1;
+    // The channel the strongest saved network was last heard on since the
+    // start (0: none yet): where the nodes that joined it are, so where an
+    // access point that came up instead keeps the field together.
+    uint8_t heardChannel_ = 0;
+    uint8_t apStartedOn_ = 0;  // the channel the access point was started on
     bool apHidden_ = false;
     uint8_t apMaxConnections_ = 4;
     bool mdns_ = true;
@@ -254,6 +269,7 @@ private:
     bool scanning_ = false;
     bool scanForJoin_ = false;
     uint8_t pinRescans_ = 0;  // scans this join made again for a pinned access point not heard
+    bool full_ = false;       // this round found a network's access point full
     bool scanWanted_ = false;
     uint32_t scanStartMs_ = 0;
     std::vector<tesser::Pending> scanWaiters_;

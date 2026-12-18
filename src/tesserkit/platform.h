@@ -74,6 +74,7 @@ enum class StaReason : int32_t {
     NotFound,       // no access point of that name (or none that matches)
     WrongPassword,  // the handshake failed
     Refused,        // the access point refused the connection
+    Full,           // the access point has as many stations as it takes (a phone's hotspot: about 5)
     Other,          // lost (beacons gone), or anything else: the event's text says which
 };
 using EventSink = std::function<void(Event)>;

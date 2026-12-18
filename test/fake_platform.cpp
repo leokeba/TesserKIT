@@ -145,6 +145,10 @@ bool Wifi::connect(const tesserkit::StaConfig& c) {
     }
     if (best) {
         const Air& a = *best;
+        if (a.full) {
+            disconnected(tesserkit::StaReason::Full, 5);  // ESP-IDF's ASSOC_TOOMANY
+            return true;
+        }
         if (a.password != c.password) {
             disconnected(tesserkit::StaReason::WrongPassword, 15);  // 4-way handshake timeout
             return true;

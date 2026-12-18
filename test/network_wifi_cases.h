@@ -19,7 +19,7 @@ TEST(network_fresh_device_provisions) {
     CHECK(r.fake.wifi.captive);
     CHECK_EQ(r.dev.state(), State::Provisioning);
     CHECK_EQ(r.fake.wifi.scans, 0);
-    CHECK_EQ(r.value("/sys/network/ap/status"), "{\"active\":true,\"ip\":\"192.168.4.1\",\"clients\":0,\"override\":\"none\"}");
+    CHECK_EQ(r.value("/sys/network/ap/status"), "{\"active\":true,\"ip\":\"192.168.4.1\",\"clients\":0,\"channel\":1,\"override\":\"none\"}");
     CHECK(r.fake.mdns.on);
     CHECK_EQ(r.fake.mdns.host, "test-device-a67c");
     CHECK_EQ(r.fake.mdns.version, "1.0.0");
@@ -826,6 +826,92 @@ TEST(network_access_point_max_connections) {
     CHECK_EQ(r.set("/sys/network/ap/maxConnections", "0").status, Status::InvalidValue);
     CHECK_EQ(r.set("/sys/network/ap/maxConnections", "11").status, Status::InvalidValue);
     CHECK_EQ(r.value("/sys/network/ap/maxConnections"), "8");
+}
+
+// --- A full access point, and the fallback's channel --------------------------
+
+// A phone's hotspot takes about 5 stations: the others find it full, say so,
+// and try again every 2 min rather than scanning every channel each 30 s;
+// their access points come up where the hotspot is, so the nodes that joined
+// it reach them over ESP-NOW (Leo's fleet on an iPhone, 2026-12-18).
+TEST(network_full_access_point) {
+    NetRig r;
+    r.air("Phone", "pw", -55, 6);
+    r.fake.wifi.air.back().full = true;
+    r.net.defaultNetwork("Phone", "pw");
+    CHECK(r.dev.begin());
+    r.run(16000);
+    CHECK_EQ(r.fake.wifi.connects, 1);
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"),
+             "\"\\\"Phone\\\": access point full (reason 5); retrying every 2 min\"");
+    CHECK(r.fake.wifi.apUp);
+    CHECK_EQ(int(r.fake.wifi.ap.channel), 6);  // not its own channel, 1
+    CHECK_EQ(r.value("/sys/network/ap/status/channel"), "6");
+    r.run(100000);
+    CHECK_EQ(r.fake.wifi.connects, 1);  // still waiting
+    r.run(6000);
+    CHECK_EQ(r.fake.wifi.connects, 2);  // 2 min after the first round
+    // A place frees up: joined at the next round.
+    r.fake.wifi.air.back().full = false;
+    r.run(121000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"connected on channel 6\"");
+}
+
+// An access point already up moves to where a saved network is heard, but
+// only while nobody is on it; and it stays there when the network goes.
+TEST(network_access_point_moves_to_the_heard_channel) {
+    NetRig r;
+    r.net.defaultNetwork("Phone", "pw");  // not in range yet
+    CHECK(r.dev.begin());
+    r.run(16000);
+    CHECK(r.fake.wifi.apUp);
+    CHECK_EQ(int(r.fake.wifi.ap.channel), 1);  // its own: nothing heard
+    r.fake.wifi.apStations(1);  // a phone on it
+    r.air("Phone", "pw", -55, 6);
+    r.fake.wifi.air.back().full = true;
+    r.run(40000);  // a round heard the hotspot, full
+    CHECK(!r.net.connected());
+    CHECK_EQ(r.fake.wifi.apStarts, 1);  // the phone isn't cut off
+    CHECK_EQ(int(r.fake.wifi.ap.channel), 1);
+    r.fake.wifi.apStations(0);
+    r.run(100);
+    CHECK_EQ(r.fake.wifi.apStarts, 2);
+    CHECK_EQ(int(r.fake.wifi.ap.channel), 6);
+    CHECK_EQ(r.value("/sys/network/ap/status/channel"), "6");
+    // The hotspot goes: the access point stays where the field is.
+    r.fake.wifi.air.clear();
+    r.run(200000);
+    CHECK_EQ(r.fake.wifi.apStarts, 2);
+    CHECK_EQ(int(r.fake.wifi.ap.channel), 6);
+}
+
+// Two saved networks on different channels, of about the same strength,
+// don't move the access point at each scan.
+TEST(network_access_point_channel_doesnt_flap) {
+    NetRig r;
+    r.air("A", "pw", -60, 6);
+    r.fake.wifi.air.back().full = true;
+    r.air("B", "pw", -61, 11);
+    r.fake.wifi.air.back().full = true;
+    r.net.defaultNetwork("A", "pw").defaultNetwork("B", "pw");
+    CHECK(r.dev.begin());
+    r.run(16000);
+    CHECK_EQ(int(r.fake.wifi.ap.channel), 6);
+    // B now a little stronger: A is still heard on 6, so it stays.
+    r.fake.wifi.air[1].rssi = -58;
+    r.run(250000);
+    CHECK_EQ(r.fake.wifi.apStarts, 1);
+    CHECK_EQ(int(r.fake.wifi.ap.channel), 6);
+}
+
+// With no saved network heard, the access point's own channel.
+TEST(network_access_point_channel_setting_without_a_heard_network) {
+    NetRig r;
+    r.net.defaultNetwork("Home", "pw").apChannel(11);  // not in range
+    CHECK(r.dev.begin());
+    r.run(16000);
+    CHECK_EQ(int(r.fake.wifi.ap.channel), 11);
 }
 
 // --- The Wi-Fi status: the driver's transmit power ----------------------------
