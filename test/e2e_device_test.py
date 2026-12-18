@@ -60,6 +60,35 @@ class Scripts(unittest.TestCase):
             s.stop()
         self.assert_no_traceback_done(rc, out)
 
+    def test_device_coredump_miss_skips(self):
+        # The core-dump check when the coredumpPresent read misses: a bench
+        # miss -- a dropped reply, a captive portal's error page -- answers
+        # None, and e2e_device.py read it once and took the None for absence,
+        # so 'coredump_present_known' FAILed the run exactly like the
+        # transfers suite's line 7 did (2026-12-06-2200).  The route list
+        # serves GARBAGE (a 200 with a JSON content type and an HTML body)
+        # and repeats its last answer, so every read misses: the value is
+        # unknown, not absent.  The bounded retry (get_tries, in the shared
+        # test/e2e_http.py) rides the miss out, and a read still None SKIPs
+        # the check with a line (hil logs SKIP lines, does not fail the run on
+        # them) rather than FAILing it.  The copy:
+        # test_transfers_serial_coredump_miss_skips in
+        # test/e2e_transfers_test.py, the same miss shape for the same read.
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/coredumpPresent': [GARBAGE]})
+        try:
+            rc, out = self.run_script('e2e_device.py', s.url, '--only', 'test_coredump')
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # A read that misses every retry is unknown, not absent: the check
+        # SKIPs with a line (hil logs SKIP lines, does not fail the run on
+        # them) instead of FAILing 'coredump_present_known' on the miss.
+        self.assertIn('SKIP coredump: the coredumpPresent read missed', out)
+        self.assertNotIn('FAIL coredump_present_known', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+        self.assertEqual(rc, 0, out)  # a SKIP does not fail the run
+
     def test_device_no_args(self):
         # No URL: the usage block and a non-zero exit, as bench, hil,
         # e2e_secure and e2e_udp do -- not an IndexError from Device(args[0]).

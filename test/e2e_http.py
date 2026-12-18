@@ -22,6 +22,7 @@ import json
 import os
 import socket
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -169,6 +170,24 @@ class Device:
     def set(self, path, body=None, timeout=None):
         """The status of POST `path` (None when it failed)."""
         return self.request('POST', path, body, timeout)[0]
+
+
+def get_tries(dev, path, tries=3, gap=0.5):
+    """`dev.value(path)` until it answers, bounded: a bench miss -- a dropped
+    reply, a captive portal's error page -- answers None, and a single read
+    read that for absence (2026-12-06-2200: 'restartAfter put back:
+    (False, None)', one miss between two reads that both had an answer).
+    `tries` rides the miss out; None after them is unknown, not absent, and
+    the caller SKIPs the dependent check rather than FAILing the run on it.
+    Shared by test/e2e_transfers.py and test/e2e_device.py: a helper several
+    scripts need belongs in one shared module."""
+    value = dev.value(path)
+    for _ in range(tries - 1):
+        if value is not None:
+            break
+        time.sleep(gap)
+        value = dev.value(path)
+    return value
 
 
 def _recv_exact(s, n):

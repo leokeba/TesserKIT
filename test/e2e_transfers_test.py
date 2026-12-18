@@ -655,9 +655,9 @@ class SlotWaitUnderLoad(unittest.TestCase):
             self.dev = e2e_transfers.Http(base)
             self.delay = delay
 
-        def get(self, path, timeout=5):
+        def value(self, path, timeout=5):
             time.sleep(self.delay)
-            return self.dev.get(path, timeout)
+            return self.dev.value(path, timeout)
 
         def wait(self, pred, timeout, what):
             return self.dev.wait(pred, timeout, what)

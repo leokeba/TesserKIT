@@ -46,7 +46,7 @@ import threading
 import time
 
 import e2e_http as e2e
-from e2e_http import check
+from e2e_http import check, get_tries
 
 
 def b64(data):
@@ -57,7 +57,7 @@ class Http:
     def __init__(self, base):
         self.base = base.rstrip('/')
 
-    def get(self, path, timeout=5):
+    def value(self, path, timeout=5):
         return e2e.Device(self.base).value(path, timeout)
 
     def wait(self, pred, timeout, what):
@@ -75,32 +75,16 @@ class Http:
 
 
 def wait_reason(dev, path, timeout=60):
-    """`dev.get(path)` until it answers, bounded: a single read right after a
+    """`dev.value(path)` until it answers, bounded: a single read right after a
     restart can come back None while the route to the device is still settling
     (2026-12-05-2200: the relay's reset-reason read got None although the peer
     was up and answered 'software' seconds later)."""
-    reason = dev.get(path)
+    reason = dev.value(path)
     end = time.time() + timeout
     while reason is None and time.time() < end:
         time.sleep(1)
-        reason = dev.get(path)
+        reason = dev.value(path)
     return reason
-
-
-def get_tries(dev, path, tries=3, gap=0.5):
-    """`dev.get(path)` until it answers, bounded: a bench miss -- a dropped
-    reply, a captive portal's error page -- answers None, and a single read
-    read that for absence (2026-12-06-2200: 'restartAfter put back:
-    (False, None)', one miss between two reads that both had an answer).
-    `tries` rides the miss out; None after them is unknown, not absent, and
-    the caller SKIPs the dependent check rather than FAILing the run on it."""
-    value = dev.get(path)
-    for _ in range(tries - 1):
-        if value is not None:
-            break
-        time.sleep(gap)
-        value = dev.get(path)
-    return value
 
 
 def wait_boot(dev, base, slot, timeout, what):
@@ -109,17 +93,17 @@ def wait_boot(dev, base, slot, timeout, what):
     /sys/status/state goes away (None, the device is down) and comes back
     'online'.  A slot change alone is not a boot: a spurious flip, or a fake
     answering a different value twice, passes that."""
-    reason0 = dev.get(base + '/sys/status/resetReason')
+    reason0 = dev.value(base + '/sys/status/resetReason')
     away = False
 
     def booted():
         nonlocal away
-        state = dev.get(base + '/sys/status/state')
+        state = dev.value(base + '/sys/status/state')
         if state is None:
             away = True
-        reason = dev.get(base + '/sys/status/resetReason')
+        reason = dev.value(base + '/sys/status/resetReason')
         moved = reason is not None and reason != reason0
-        return (dev.get(base + '/sys/firmware/slot') not in (None, slot)
+        return (dev.value(base + '/sys/firmware/slot') not in (None, slot)
                 and (moved or (away and state == 'online')))
 
     return dev.wait(booted, timeout, what)
@@ -377,7 +361,7 @@ def test_serial(line, dev, image, read_gap=0.5):
 
     if not image:
         return
-    slot = dev.get('/sys/firmware/slot')
+    slot = dev.value('/sys/firmware/slot')
     data = open(image, 'rb').read()
     t0 = time.time()
     status, body, times = upload(line.envelope, '/sys/firmware/image', data, label='serial firmware',
@@ -396,7 +380,7 @@ def test_serial(line, dev, image, read_gap=0.5):
         name = f'serial: firmware upload failed: {status}'
     check(name, status == 'ok', (status, body))
     came_back = wait_boot(dev, '', slot, 90, 'the device on its new slot')
-    check(f'serial: the device boots the other slot ({dev.get("/sys/firmware/slot")})', came_back)
+    check(f'serial: the device boots the other slot ({dev.value("/sys/firmware/slot")})', came_back)
     reason = wait_reason(dev, '/sys/status/resetReason')
     check(f'serial: restarted by software, not a panic ({reason})', reason == 'software', reason)
 
@@ -450,7 +434,7 @@ def test_relay(dev, host, port, peer, image, timeout=15):
     if not image:
         print(f'  relay: leg {leg_line(before, leg_probe(dev.base))}')
         return
-    slot = dev.get(base + '/sys/firmware/slot')
+    slot = dev.value(base + '/sys/firmware/slot')
     data = open(image, 'rb').read()
     t0 = time.time()
     status, body, times = upload(ws.envelope, base + '/sys/firmware/image', data, label='relayed firmware',
@@ -474,10 +458,10 @@ def test_relay(dev, host, port, peer, image, timeout=15):
         name = f'relay: firmware upload failed: {status}'
     check(name, status == 'ok', (status, body))
     came_back = wait_boot(dev, base, slot, 120, 'the peer on its new slot')
-    check(f'relay: the peer boots the other slot ({dev.get(base + "/sys/firmware/slot")})', came_back)
+    check(f'relay: the peer boots the other slot ({dev.value(base + "/sys/firmware/slot")})', came_back)
     reason = wait_reason(dev, base + '/sys/status/resetReason')
     check(f'relay: the peer restarted by software ({reason})', reason == 'software', reason)
-    heap = dev.get('/sys/status/minHeap')
+    heap = dev.value('/sys/status/minHeap')
     print(f'  gateway minHeap after: {heap}')
 
 
@@ -624,7 +608,7 @@ def main():
         line = Serial(args.serial, args.serial_open, args.envelope_timeout)
         # Opening the port may have reset the board (with --serial-open release, most do).
         time.sleep(args.serial_settle)
-        if not check('device online', dev.wait(lambda: dev.get('/sys/status/state') == 'online', 60, 'the device')):
+        if not check('device online', dev.wait(lambda: dev.value('/sys/status/state') == 'online', 60, 'the device')):
             return 1
         line.drain()
         test_serial(line, dev, None if args.no_serial_firmware else args.image, read_gap=args.read_gap)
@@ -632,12 +616,12 @@ def main():
         print('--relay-saturation needs --peer and --peer2')
         return 2
     if args.peer:
-        if not check('peer online', dev.wait(lambda: dev.get(f'/peers/{args.peer}/sys/status/state') is not None, 90,
+        if not check('peer online', dev.wait(lambda: dev.value(f'/peers/{args.peer}/sys/status/state') is not None, 90,
                                              'the peer under /peers')):
             return 1
         if args.relay_saturation and not check(
                 'second peer online',
-                dev.wait(lambda: dev.get(f'/peers/{args.peer2}/sys/status/state') is not None, 90,
+                dev.wait(lambda: dev.value(f'/peers/{args.peer2}/sys/status/state') is not None, 90,
                          'the second peer under /peers')):
             return 1
         test_relay(dev, host, port, args.peer, args.peer_image or args.image, args.envelope_timeout)
