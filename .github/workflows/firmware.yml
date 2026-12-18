@@ -380,3 +380,44 @@ jobs:
           fi
           gh release create "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "$TAG" --notes "$NOTES" --generate-notes
+      # Each image's growth since the previous release, in the summary: the
+      # room line shows growth only when the min-free gate trips, weeks later,
+      # and by then the commits that grew it are lost in the noise. A warning
+      # over 4 KB of growth. Informational only, so nothing here fails the
+      # release: whether growth should gate one is the repository owner's call.
+      - name: Image size delta vs the previous release
+        if: needs.version.outputs.firmware != '[]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIST: ${{ runner.temp }}/dist
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          # The script lives in this workflow's repository (leokeba/TesserKIT);
+          # an application's checkout, which calls firmware.yml, doesn't have
+          # it, so take that repository's copy when it isn't local.
+          script=scripts/size_delta.py
+          if [ ! -f "$script" ]; then
+            script="$RUNNER_TEMP/size_delta.py"
+            if ! curl -fsSL -o "$script" \
+                 https://raw.githubusercontent.com/leokeba/TesserKIT/main/scripts/size_delta.py; then
+              echo "::warning::no size_delta.py to run (not local, not fetched): no size delta"
+              exit 0
+            fi
+          fi
+          # The previous release: the highest semver tag below this one, so a
+          # rerun of a released commit compares against the release before it.
+          prev=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '.[].tag_name' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "$TAG" | sort -V | tail -1 || true)
+          if [ -z "$prev" ]; then
+            echo "::notice::no previous release: no size delta"
+            exit 0
+          fi
+          if ! gh release view "$prev" --repo "$GITHUB_REPOSITORY" --json assets \
+               > "$RUNNER_TEMP/previous-assets.json"; then
+            echo "::warning::can't read $prev's assets: no size delta"
+            exit 0
+          fi
+          if ! python3 "$script" --previous "$RUNNER_TEMP/previous-assets.json" \
+               --current "$DIST" --label "$prev" --summary "$GITHUB_STEP_SUMMARY"; then
+            echo "::warning::the size delta didn't run: see above"
+          fi
