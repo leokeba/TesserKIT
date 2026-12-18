@@ -468,11 +468,14 @@ class SerialCapture:
         for attr in ('_fwd_r', '_fwd_w'):
             fd = getattr(self, attr)
             if fd is not None:
+                # None before the close: unshare() waits for these, and a
+                # close-then-null window could let it close the same number
+                # again — or one another open has taken since.
+                setattr(self, attr, None)
                 try:
                     os.close(fd)
                 except OSError:
                     pass
-                setattr(self, attr, None)
 
     def _relay(self):
         """Service the shared console one round: the suite's requests to the
@@ -553,11 +556,12 @@ class SerialCapture:
             except BrokenPipeError:
                 # The suite is gone: let the write side go, so a later
                 # reader can open it; the queue holds what is left, bounded.
+                # None before the close, as _close_relay's comment says.
+                self._fwd_r, fd = None, self._fwd_r
                 try:
-                    os.close(self._fwd_r)
+                    os.close(fd)
                 except OSError:
                     pass
-                self._fwd_r = None
                 return
             except OSError as e:
                 self._mark(f"--- the shared console's reader broke ({e}): the relay ends ---")
