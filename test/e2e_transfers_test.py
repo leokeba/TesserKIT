@@ -233,8 +233,11 @@ class Scripts(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
-        self.assertIn('FAIL serial: upload failed: write_timeout', out)
-        self.assertIn("FAIL serial: delete it: ('write_timeout', None)", out)
+        # macOS's pty refuses the write (write_timeout); Linux's sometimes
+        # takes it and the device never answers (no_reply): either way the
+        # line fails at once.
+        self.assertRegex(out, r'FAIL serial: upload failed: (write_timeout|no_reply)')
+        self.assertRegex(out, r"FAIL serial: delete it: \('(write_timeout|no_reply)', None\)")
         self.assertLess(took, 8, out)
 
     def test_transfers_serial_pty_working(self):
