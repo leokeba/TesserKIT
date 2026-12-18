@@ -460,7 +460,13 @@ Firmware& Firmware::autoCheck(bool on) {
 
 Firmware& Firmware::github(const char* repo, const char* asset) {
     feed_.reset(new GithubFeed(*this, repo ? repo : "", asset ? asset : ""));
+    asset_ = asset ? asset : "";
     return downloads();
+}
+
+Firmware& Firmware::variant(const char* name) {
+    variant_ = name ? name : "";
+    return *this;
 }
 
 ReleaseState Firmware::release() const { return feed_ ? feed_->state() : ReleaseState::Unchecked; }
@@ -475,6 +481,18 @@ void Firmware::describe(tesser::Object& o) {
     o.label("Firmware").ui("icon", "download").ui("group", "Maintenance").ui("summary", "version");
     o.value("version", dev.version());
     o.value("project", info.project).ui("advanced");
+    if (variant_.empty()) {
+        if (!asset_.empty()) {
+            variant_ = asset_;
+            replaceAll(variant_, "{target}", info.target);
+        } else {
+            variant_ = info.project + "-" + info.target;
+        }
+    }
+    o.value("variant", static_cast<const std::string&>(variant_))
+        .doc("What tells this firmware from others of the same project: only peers with the same one are updated "
+             "from this node")
+        .ui("advanced");
     o.value("built", info.built).ui("advanced");
     o.value("slot", info.slot).label("Running slot").ui("advanced");
     o.value("slotSize", info.slotSize).label("Slot size").unit("B").ui("advanced");
@@ -514,6 +532,7 @@ void Firmware::describe(tesser::Object& o) {
         updateFailed_ = &o.event("updateFailed").label("Update failed").ui("toast", "error").ui("hidden");
     }
     if (ota_ && p.http && feed_) feed_->describe(o);
+    if (ota_ && sharing_) sharing_->describe(o);
     pendingNode_ = &o.value("pending", static_cast<const bool&>(pending_)).ui("hidden");
     o.value("pendingNote", "This firmware rolls back at the next restart unless it is kept. It is kept automatically "
                            "after a minute online, or with someone on its access point.")
@@ -570,6 +589,7 @@ void Firmware::tick(uint32_t nowMs) {
         }
     }
     if (feed_) feed_->tick(nowMs);
+    if (sharing_) sharing_->tick(nowMs);
 }
 
 void Firmware::setState(FirmwareState s) {

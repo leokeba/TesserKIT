@@ -12,6 +12,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <vector>
@@ -471,6 +472,14 @@ struct Ota : tesserkit::Ota {
         return true;
     }
     tesser::Check rollback() override;
+    std::string running;  // the running image, for peer updates
+    uint32_t runningSize() override { return static_cast<uint32_t>(running.size()); }
+    int readRunning(uint32_t offset, uint8_t* buf, size_t len) override {
+        if (offset >= running.size()) return -1;
+        size_t n = std::min(len, running.size() - offset);
+        memcpy(buf, running.data() + offset, n);
+        return static_cast<int>(n);
+    }
 };
 
 // Serves `files` with status 200, or the status in `statuses`; anything
@@ -945,7 +954,20 @@ struct UdpApi : tesserkit::UdpApiTransport {
     };
     const uint64_t* clock = nullptr;  // the fake core's
     std::unique_ptr<tesser::UdpLink> l;
+    // Sent from any task (a device's own upload sends from TesserAPI's
+    // background thread): take() and sent() under the lock.
     std::vector<Datagram> out;
+    mutable std::mutex outLock;
+    std::vector<Datagram> take() {
+        std::lock_guard<std::mutex> g(outLock);
+        std::vector<Datagram> d = std::move(out);
+        out.clear();
+        return d;
+    }
+    bool sent() const {
+        std::lock_guard<std::mutex> g(outLock);
+        return !out.empty();
+    }
     bool opens = true;
     int begins = 0, ends = 0;
     uint16_t port = 0;

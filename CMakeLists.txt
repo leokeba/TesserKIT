@@ -8,6 +8,7 @@ set(TESSERKIT_CORE_SRCS
     src/tesserkit/mdns_light.cpp
     src/tesserkit/time_service.cpp
     src/tesserkit/firmware.cpp
+    src/tesserkit/firmware_peers.cpp
     src/tesserkit/backup.cpp
     src/tesserkit/files.cpp
     src/tesserkit/stored_backups.cpp

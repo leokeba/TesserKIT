@@ -445,6 +445,7 @@ bool UdpApi::begin(tesser::Api& api, uint16_t p, const std::string& n, size_t ca
         l.reset(new tesser::UdpLink(
             &api,
             [this](const tesser::PeerAddress& to, const uint8_t* d, size_t len) {
+                std::lock_guard<std::mutex> g(outLock);
                 out.push_back(Datagram{to, std::vector<uint8_t>(d, d + len)});
                 return true;
             },

@@ -39,6 +39,17 @@ public:
     // (github/autoCheck, default true); false: only when asked, for devices
     // that run shows. After github(), before Device::begin().
     Firmware& autoCheck(bool on);
+    // What tells this firmware from others built from the same project
+    // (/sys/firmware/variant): by default the GitHub asset's name with its
+    // chip ("tesserkit-classic-gledopto-esp32.bin", {version} left as is),
+    // or "<project>-<chip>" without github(). Peer updates go only to nodes
+    // whose variant is this one. Before Device::begin().
+    Firmware& variant(const char* name);
+    // Offers /sys/firmware/peers: sends the running image to the nodes
+    // under /peers that run the same firmware (project and variant) at an
+    // older version, one after the other, over whatever route reaches them
+    // (docs/DESIGN.md section 5.4, "Fleets"). Before Device::begin().
+    Firmware& peerUpdates();
 
     void describe(tesser::Object& o) override;
 
@@ -46,6 +57,7 @@ public:
     bool pending() const { return pending_; }
 
     ReleaseState release() const;
+    const std::string& variant() const { return variant_; }
 
     // A new image is confirmed once the device has been within clients'
     // reach this long (Device::reachableMs()), and retried this often if the
@@ -101,6 +113,18 @@ private:
     };
     class GithubFeed;
     std::unique_ptr<Feed> feed_;
+    std::string asset_;    // github()'s asset pattern
+    std::string variant_;  // set by variant(), else made in describe()
+
+    // /sys/firmware/peers. Only peerUpdates() creates one.
+    class Sharing {
+    public:
+        virtual ~Sharing() = default;
+        virtual void describe(tesser::Object& o) = 0;
+        virtual void tick(uint32_t nowMs) = 0;
+    };
+    class PeerUpdates;
+    std::unique_ptr<Sharing> sharing_;
 };
 
 }  // namespace tesserkit

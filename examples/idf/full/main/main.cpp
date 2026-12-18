@@ -224,6 +224,9 @@ extern "C" void app_main() {
     timekeeper.defaultTz("CET-1CEST,M3.5.0,M10.5.0/3").defaultServer("pool.ntp.org");
     // Updates from this repository's releases, and from any URL.
     firmware.github("leokeba/TesserKIT", "tesserkit-" CONFIG_FULL_PROFILE RELEASE_BOARD "-{target}.bin");
+#if CONFIG_FULL_NOWTP || CONFIG_FULL_UDP
+    firmware.peerUpdates();  // this image to the nodes nearby that run the same build
+#endif
 #if CONFIG_FULL_AUTH && defined(ADMIN_PASSWORD)
     auth.defaultAdmin("admin", ADMIN_PASSWORD);
 #endif

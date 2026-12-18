@@ -94,6 +94,36 @@ public:
         return Check::ok();
     }
 
+    // The running image's length, read from its headers as esptool wrote
+    // them: the image header (24 bytes: the magic 0xE9, the number of
+    // segments at 1, whether a SHA-256 is appended at 23), each segment's
+    // 8-byte header and its data, then padding and a checksum byte up to
+    // the next 16-byte boundary, then the hash. The slot is larger: sending
+    // it whole would send its erased tail.
+    uint32_t runningSize() override {
+        const esp_partition_t* p = esp_ota_get_running_partition();
+        uint8_t h[24];
+        if (!p || esp_partition_read(p, 0, h, sizeof(h)) != ESP_OK || h[0] != 0xE9) return 0;
+        uint32_t at = sizeof(h);
+        for (uint8_t i = 0; i < h[1]; i++) {
+            uint8_t seg[8];
+            if (at + sizeof(seg) > p->size || esp_partition_read(p, at, seg, sizeof(seg)) != ESP_OK) return 0;
+            uint32_t len = static_cast<uint32_t>(seg[4]) | static_cast<uint32_t>(seg[5]) << 8 |
+                           static_cast<uint32_t>(seg[6]) << 16 | static_cast<uint32_t>(seg[7]) << 24;
+            if (len > p->size) return 0;
+            at += static_cast<uint32_t>(sizeof(seg)) + len;
+        }
+        at += 16 - at % 16;     // padding, then the checksum as the boundary's last byte
+        if (h[23] == 1) at += 32;  // the appended SHA-256
+        return at <= p->size ? at : 0;
+    }
+    int readRunning(uint32_t offset, uint8_t* buf, size_t len) override {
+        const esp_partition_t* p = esp_ota_get_running_partition();
+        if (!p || offset >= p->size) return -1;
+        if (len > p->size - offset) len = p->size - offset;
+        return esp_partition_read(p, offset, buf, len) == ESP_OK ? static_cast<int>(len) : -1;
+    }
+
 private:
     static constexpr uint32_t kBlock = 0x10000;  // erased at once
     esp_ota_handle_t handle_ = 0;

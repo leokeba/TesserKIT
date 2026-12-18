@@ -76,8 +76,7 @@ struct UdpRig : rig::Rig {
         for (uint32_t t = 0; t < ms || !quiet(); t += 20) {
             if (t > 20000) break;
             // Through the chaos, when on: lost, late or out of order.
-            auto mine = fake.chaos.carry(mineLine, std::move(fake.udpApi.out));
-            fake.udpApi.out.clear();
+            auto mine = fake.chaos.carry(mineLine, fake.udpApi.take());
             auto theirs = fake.chaos.carry(theirLine, std::move(peerOut));
             peerOut.clear();
             for (auto& d : mine) {
@@ -94,7 +93,7 @@ struct UdpRig : rig::Rig {
         }
     }
     bool quiet() const {
-        return fake.udpApi.out.empty() && peerOut.empty() && mineLine.held.empty() && theirLine.held.empty();
+        return !fake.udpApi.sent() && peerOut.empty() && mineLine.held.empty() && theirLine.held.empty();
     }
     fake::Chaos::Line<fake::UdpApi::Datagram> mineLine;
     fake::Chaos::Line<std::pair<PeerAddress, std::vector<uint8_t>>> theirLine;

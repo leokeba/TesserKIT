@@ -360,6 +360,17 @@ public:
     virtual bool confirm() = 0;
     // Makes the previous image boot next.
     virtual tesser::Check rollback() = 0;
+    // The running image, for Firmware's updates of the peers that run the
+    // same firmware (docs/DESIGN.md section 5.4): its length in bytes as the
+    // image says (0 if it can't be read), and up to `len` of its bytes at
+    // `offset` (how many, or -1). Any task.
+    virtual uint32_t runningSize() { return 0; }
+    virtual int readRunning(uint32_t offset, uint8_t* buf, size_t len) {
+        (void)offset;
+        (void)buf;
+        (void)len;
+        return -1;
+    }
 };
 
 // A response to HttpClient::get(), its body read as it arrives.

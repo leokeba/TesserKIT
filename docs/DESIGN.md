@@ -493,6 +493,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
 ```
 /sys/firmware
   version       string            project  string        built  string (date)
+  variant       string, advanced: what tells this firmware from other builds of its project (below, "Fleets")
   slot          string ("ota_0")  slotSize integer, B
   image         file, Admin, upload only, maxSize = slotSize, type application/octet-stream
   download      action(string url), Admin: fetch an image over HTTP(S) and install it (with fw.downloads())
@@ -513,6 +514,13 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
     autoCheck   boolean, persisted, Admin
     check       deferred action → the latest release's tag
     update      action, Admin, ui.confirm: install the latest release (status = available)
+  peers/        (with fw.peerUpdates()) Admin
+    update      action(string node), Admin, ui.confirm: this image to every node nearby that runs the same firmware at an older version (empty), or to one node by name
+    cancel      action, Admin
+    state       string: idle, "checking <node> (2 of 5)", "sending to <node> (2 of 5)", "done: 3 updated, 0 failed, 2 skipped", cancelled
+    progress    integer, %, the current node's
+    nodes       read-only keyed list (key "node") of {node, project, version, result}: the last update's nodes, and what became of each
+    finished    event, info toast: the state's "done: ..."
 ```
 
 - **Upload:** a `PUT /api/sys/firmware/image` with the raw `.bin` as body, streamed to the next OTA slot through a TesserAPI file node (§14).
@@ -558,6 +566,19 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
   The peer must let the gateway write: paired, or open (§7).
   The gateway waits 3 s for each chunk's reply and sends it again twice at most, so an erase on a block boundary and the image's check at the last chunk must each answer within 3 s: the check, the slowest, took 1.3 to 1.5 s.
   A last chunk sent again after its reply was lost fails though the update went through: the peer's `version` tells.
+- **From a node** (`fw.peerUpdates()`, before `begin()`): a node that has updated sends its running image to the nodes under `/peers`, so a fleet behind a phone's hotspot, which takes about 5 stations, needs only one node on it (Leo, 2026-12-18).
+  `peers/update` goes through them one after the other: it reads each node's `/sys/firmware`, sends the image to its `image` with TesserAPI's `tesser::Upload` (relayed as a client's upload is, over whatever route reaches the node), then goes to the next.
+  **Only the same firmware:** a node gets the image only if its `project` is this one's, its `variant` is this one's, and its `version` is older (semver order; a version that isn't semver only if it differs).
+  `variant` tells builds of one project apart: TesserKIT's full example is `tesserkit_full` in every profile and board, and an image of one on another would change its services and its board's pins.
+  It is `fw.variant(name)`, else the GitHub asset with its chip (`tesserkit-classic-gledopto-esp32.bin`, `{version}` left as is), else `<project>-<chip>`.
+  A node whose firmware predates `variant` (the same project, no `variant`) is sent to only when named (`update` with its name), since which build it runs can't be told; a node of another project never is, named or not.
+  The image is the running slot read up to its length from the image's own headers (`Ota::runningSize()`, `readRunning()`; checked against seven built images, 2026-12-18), so the slot's erased tail isn't sent.
+  A node's chip is checked by the node itself, at the first chunk, as for any upload.
+  Refused: while this image isn't kept yet (`pending`: it may roll back), while this node updates itself, with nobody nearby (`not_found`), while an update of the nodes runs (`busy`).
+  Each node restarts on its new image after its last chunk, and keeps it once reachable for a minute, as after any update; the next node is checked meanwhile.
+  `nodes` says for each: `updated`, `skipped: another firmware`, `skipped: another variant (<variant>)`, `skipped: up to date`, `skipped: newer`, `skipped: too old to say its variant; update it by name`, `skipped: couldn't read its firmware (...)`, `failed: <the upload's error>`.
+  Measured relay speed (above): about 90 s per node for a 1.66 MB image, so 10 nodes take about 15 min.
+  Host-tested over UDP against a node with its own tree; not yet run on boards (needs TesserAPI's `tesser::Upload`, d6b4436).
 
 ### 5.5 Backup
 
