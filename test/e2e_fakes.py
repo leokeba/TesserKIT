@@ -962,14 +962,19 @@ class PtyLine:
     past the port open. The test opens `path` with pyserial. In silent mode
     the master reads and discards every envelope without answering, so each
     of the script's envelopes waits out its full timeout, as WsHandler's
-    ws='drop' does for the relay's line."""
+    ws='drop' does for the relay's line. In working mode the master answers
+    upload envelopes like a device would (the pty twin of WsHandler's
+    'working' mode's upload branch): the opening with a chunk size, each
+    data chunk with what it has received, so a run's upload reaches its
+    success wording; every other envelope keeps its id-only answer."""
 
-    def __init__(self, silent=False):
+    def __init__(self, silent=False, working=False):
         master, slave = pty.openpty()
         self.path = os.ttyname(slave)
         os.close(slave)  # keep only the master; the test opens the tty by name
         self.master = master
         self.silent = silent
+        self.working = working
         self.done = threading.Event()
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
@@ -998,10 +1003,23 @@ class PtyLine:
                 if start < 0:
                     continue
                 try:
-                    rid = json.loads(line[start:]).get('id')
+                    req = json.loads(line[start:])
                 except ValueError:
                     continue
-                os.write(self.master, (json.dumps({'id': rid}) + '\n').encode())
+                reply = {'id': req.get('id')}
+                if self.working and req.get('op') == 'upload':
+                    # The upload like a device answers it (WsHandler's
+                    # 'working' mode): the opening with a chunk size, each
+                    # data chunk with what it has received, so the last
+                    # chunk ends the upload (e2e_transfers.py's upload()).
+                    if 'offset' in req:
+                        data = base64.b64decode(req.get('data') or '')
+                        reply['status'] = 'ok'
+                        reply['body'] = {'received': req['offset'] + len(data)}
+                    else:
+                        reply['status'] = 'ok'
+                        reply['body'] = {'chunk': req.get('size', 0), 'received': 0}
+                os.write(self.master, (json.dumps(reply) + '\n').encode())
 
     def stop(self):
         self.done.set()

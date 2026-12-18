@@ -198,6 +198,55 @@ class Scripts(unittest.TestCase):
         # pty does not need.
         self.assertLess(took, 5, out)
 
+    def test_transfers_serial_pty_working(self):
+        # The serial line against a device that works like one for the
+        # firmware upload -- the pty twin of WsHandler's 'working' mode's
+        # upload branch (test_transfers_relay_ws_working): the upload's
+        # opening answered with a chunk size and each data chunk with what
+        # it has received, so the serial firmware check reaches its success
+        # wording -- 'serial: firmware uploaded, 16 bytes in N s (X KB/s)'
+        # with the slowest-chunk times -- which today has no host case: the
+        # pty half-answers every envelope
+        # (test_transfers_serial_pty_partial) or stays silent
+        # (test_transfers_serial_pty_silent), so only the failure side is
+        # covered.  Every other envelope keeps its id-only answer, so the
+        # file round trip's download and delete, the settings backup and the
+        # core dump still fail or skip with lines and the run ends non-zero;
+        # the HTTP side answers the
+        # boot wait's routes (the slot moves after the first read, the reset
+        # reason from 'power-on' to 'software'), so the wait for the other
+        # slot ends at its first poll.
+        if importlib.util.find_spec('serial') is None:
+            self.skipTest('pyserial is not installed')
+        line = PtyLine(working=True)
+        slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
+        reason = [(200, 'application/json', b'"power-on"'), (200, 'application/json', b'"software"')]
+        s = Server({'/sys/status/state': ONLINE, '/sys/firmware/slot': slot,
+                    '/sys/status/resetReason': reason})
+        with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
+            image = os.path.join(tmp, 'fw.bin')
+            with open(image, 'wb') as f:
+                f.write(b'\x00' * 16)
+            try:
+                rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
+                                          '--serial-settle', '0', '--read-gap', '0.05', '--image', image)
+            finally:
+                s.stop()
+                line.stop()
+        self.assertNotEqual(rc, 0, out)  # the other serial checks still fail
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)  # it went on to the end
+        # The success side of the firmware check's wording (card
+        # serial-success-coverage): one line with the bytes and the
+        # throughput, its slowest-chunk times, and no FAIL line for the
+        # firmware leg.
+        passed = [l for l in out.splitlines() if l.startswith('PASS serial: firmware uploaded')]
+        self.assertEqual(len(passed), 1, out)
+        self.assertRegex(passed[0], r'^PASS serial: firmware uploaded, 16 bytes in \d+ s '
+                                    r'\(\d+\.\d KB/s\)')
+        self.assertIn('slowest chunk', passed[0])  # the success name's chunk times
+        self.assertNotIn('FAIL serial: firmware', out)
+
     def test_transfers_relay_reason_settles(self):
         # The relay's reset-reason read right after the peer boots: the first
         # read comes back busy (the gateway's route to the peer is still
