@@ -883,7 +883,9 @@ class StationFake(http.server.ThreadingHTTPServer):
     """A board's station: /sys/network/wifi/status answers its access point,
     and POST .../networks/<ssid>/bssid pins the network, after which it
     reconnects there `reconnect_s` later (never, when None). The password is
-    never part of it."""
+    never part of it. A GET with ?sub gets the wifi status as a change stream
+    (TesserAPI DESIGN §10.2): the connection is held, and push() writes the
+    change line when the board reconnects."""
 
     daemon_threads = True
 
@@ -893,6 +895,8 @@ class StationFake(http.server.ThreadingHTTPServer):
         self.ssid, self.bssid, self.reconnect_s = ssid, bssid, reconnect_s
         self.http_ok, self.mac = http_ok, mac  # http_ok False: a backhaul that froze
         self.pins = []  # (path, body) of each pin, over HTTP or the line
+        self.stream_handlers = []  # the Handler of every open ?sub, while it is open
+        self.stream_stop = threading.Event()  # close_streams() ends them
         self.lock = threading.Lock()
         threading.Thread(target=self.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
 
@@ -908,17 +912,68 @@ class StationFake(http.server.ThreadingHTTPServer):
                 time.sleep(self.reconnect_s)
                 with self.lock:
                     self.bssid = bssid
+                    line = json.dumps({'op': 'change', 'path': '/sys/network/wifi/status',
+                                       'body': {'connected': True, 'ssid': self.ssid, 'bssid': bssid}}).encode()
+                self.push(line + b'\n')
             threading.Thread(target=back, daemon=True).start()
 
+    def push(self, line):
+        """A change line to every open stream, as the device sends it."""
+        with self.lock:
+            handlers = list(self.stream_handlers)
+        for h in handlers:
+            try:
+                h.chunk(line)
+            except OSError:
+                pass  # the client went away
+
+    def close_streams(self):
+        self.stream_stop.set()
+        with self.lock:
+            self.stream_handlers.clear()
+
     class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'  # as the device: an HTTP/1.0 reply leaves http.client without a socket
+
         def log_message(self, *a):
             pass
+
+        def chunk(self, data):
+            self.wfile.write(f'{len(data):x}\r\n'.encode() + data + b'\r\n')
+            self.wfile.flush()
+
+        def answer_stream(self, dev):
+            """The wifi status as a held ndjson stream; dev.push() writes the
+            lines, and the connection ends when close_streams() is called."""
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/x-ndjson')
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            with dev.lock:
+                dev.stream_handlers.append(self)
+            try:
+                while not dev.stream_stop.wait(0.05):
+                    pass  # hold the connection open while the board reconnects
+            finally:
+                with dev.lock:
+                    if self in dev.stream_handlers:
+                        dev.stream_handlers.remove(self)
+                try:
+                    self.wfile.write(b'0\r\n\r\n')
+                except OSError:
+                    pass
+                self.close_connection = True
 
         def do_GET(self):
             dev = self.server
             if not dev.http_ok:
                 self.reply(503, {'error': 'busy'})
-            elif self.path == '/api/sys/network/wifi/status':
+                return
+            path, sep, query = self.path.partition('?')
+            if sep and path == '/api/sys/network/wifi/status' and query:
+                self.answer_stream(dev)
+            elif path == '/api/sys/network/wifi/status':
                 with dev.lock:
                     st = {'connected': bool(dev.ssid), 'ssid': dev.ssid, 'bssid': dev.bssid} if dev.ssid else \
                         {'connected': False}
@@ -988,6 +1043,7 @@ class JoinNode(unittest.TestCase):
         hil.JOIN_POLL_S = self.poll
         hil.open_line, hil.wait_up = self.saved
         for f in self.fakes:
+            f.close_streams()
             f.shutdown()
             f.server_close()
 
@@ -1057,6 +1113,21 @@ class JoinNode(unittest.TestCase):
         self.assertNotIn(here.board['name'], out)
         self.assertIn(there.board['name'], out)
 
+
+    def test_a_stream_answers_without_polling(self):
+        # The card's mechanism, as the 2026-12-08 load failure: with the poll
+        # slower than the bound (JOIN_POLL_S 5 s against wait 3 s), the loop
+        # this replaces slept past its bound before one poll could see the
+        # board back on the access point. The board's change stream answers
+        # at the reconnect (~0.3 s): one event round trip, not the bound --
+        # the elapsed time is what tells the two apart here.
+        f = self.fake(reconnect_s=0.3)
+        hil.JOIN_POLL_S = 5
+        t0 = time.time()
+        moved, out = self.join([f.board], bssid=self.NODE, wait=3)
+        self.assertEqual(moved, 1)
+        self.assertLess(time.time() - t0, 2)
+        self.assertIn(f'on {self.NODE}', out)
 
     def test_with_a_port_the_pin_goes_over_serial(self):
         f = self.fake()

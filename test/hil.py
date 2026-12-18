@@ -95,7 +95,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from e2e_http import BadReply, Unreachable, broker_reachable, fetch, parse
+from e2e_http import BadReply, Device, Unreachable, broker_reachable, fetch, parse, wait_event
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'scripts'))
@@ -710,7 +710,13 @@ def join_node(boards, bssid, wait=120, quiet=False):
     its serial port ("port") and waited for there, then for HTTP again (the
     port may have restarted it). One without a port is pinned over HTTP. One
     that isn't there after `wait` s stops the run; one without a joined
-    station (on Ethernet alone) isn't checked. Returns how many were moved."""
+    station (on Ethernet alone) isn't checked. Returns how many were moved.
+
+    The boards pinned over HTTP are waited for on their change streams
+    (e2e_http.wait_event on /sys/network/wifi/status), the polling this used
+    to do the fallback: a board that reconnects late answers with one event,
+    not by riding out the bound on reads that can stall on a loaded machine
+    (2026-12-08: every read missing and the 120 s bound running out)."""
     bssid = bssid.lower()
     moved, moving, opened = 0, [], []
     for b in boards:
@@ -738,13 +744,31 @@ def join_node(boards, bssid, wait=120, quiet=False):
         moving.append(b)
     moved += len(moving)
     start = time.time()
-    while moving:
-        time.sleep(JOIN_POLL_S)
-        for b in [b for b in moving if ((wifi_status(b) or {}).get('bssid') or '').lower() == bssid]:
-            log(f"  {b['name']}: on {bssid} after {time.time() - start:.0f} s")
-            moving.remove(b)
-        if moving and time.time() - start > wait:
-            sys.exit(f'not on {bssid} after {wait} s: {", ".join(b["name"] for b in moving)}')
+    end = start + wait
+    arrived = {}
+
+    def watch(b):
+        def on_bssid():
+            return ((wifi_status(b) or {}).get('bssid') or '').lower() == bssid
+
+        ok = wait_event(Device(b['url']), '/sys/network/wifi/status', on_bssid,
+                        max(0.0, end - time.time()), f"{b['name']} on {bssid}", gap=JOIN_POLL_S)
+        arrived[b['name']] = (ok, time.time())
+
+    # Together, to the shared bound: they reconnect in parallel, and one
+    # board's wait must not eat another's room.
+    threads = [threading.Thread(target=watch, args=(b,)) for b in moving]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for b in moving:
+        ok, at = arrived[b['name']]
+        if ok:
+            log(f"  {b['name']}: on {bssid} after {at - start:.0f} s")
+    late = [b['name'] for b in moving if not arrived[b['name']][0]]
+    if late:
+        sys.exit(f'not on {bssid} after {wait} s: {", ".join(late)}')
     if opened:
         wait_up(opened, 0)  # back on HTTP after the port's restart
     return moved
