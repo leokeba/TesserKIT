@@ -306,12 +306,16 @@ Check UdpApi::send(const std::string& path, const std::string& valueJson, const 
             if (s == Status::Ok) return pending.reply(b);
             std::string message = b["message"] | "";
             std::string at = b["path"] | "";
-            // The refusal is the peer's, at the peer's path (a timeout's
-            // stand-in "/" says nothing): name it, or the client reads the
+            // The refusal is the peer's, at the peer's path: report it in
+            // the error body's own path field, or the client reads the
             // peer's "expected object" as this action's own argument being
-            // refused (the card udp-send-action-expected-object).
-            if (!at.empty() && at != "/") message = message.empty() ? at : at + ": " + message;
-            pending.fail(s, message.empty() ? nullptr : message.c_str());
+            // refused (the cards udp-send-action-expected-object and
+            // udp-send-error-path-field). A timeout's stand-in ("/" or
+            // none) says nothing: keep the action's own path.
+            if (!at.empty() && at != "/")
+                pending.fail(s, at, message.empty() ? nullptr : message.c_str());
+            else
+                pending.fail(s, message.empty() ? nullptr : message.c_str());
         };
     } else {
         done = [](Status, JsonVariantConst) {};

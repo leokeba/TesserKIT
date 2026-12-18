@@ -272,18 +272,19 @@ TEST(udp_send_to_one_node_replies) {
 
 // A peer's refusal of a write is the peer's, at the peer's path: the client
 // asks /sys/udp/send to write a scalar to an object node on the peer, and the
-// peer's "expected object" comes back. UdpApi::send must keep the peer's path
-// with its message ("/lamp: expected object"), so the client sees the peer's
-// refusal of the write, not this action's argument being refused (the card
-// udp-send-action-expected-object's misleading bare "expected object").
+// peer's "expected object" comes back. UdpApi::send reports it in the error
+// body's own path field (Pending::fail with the peer's path, the card
+// udp-send-error-path-field), so the client sees the peer's refusal of the
+// write at /lamp, not this action's argument being refused (the bare
+// "expected object" of udp-send-action-expected-object came from losing the
+// peer's path). A timeout's stand-in path ("/" or none) keeps the action's.
 TEST(udp_send_reports_the_peers_refusal) {
     UdpRig r;
     r.online();
     rig::Reply refused = r.call("/sys/udp/send", R"({"path":"/lamp","value":"true","to":"192.168.1.97"})");
     CHECK_EQ(refused.status, Status::InvalidValue);
-    std::string message = at(refused.body, "message");
-    CHECK(message.find("/lamp") != std::string::npos);
-    CHECK(message.find("expected object") != std::string::npos);
+    CHECK_EQ(at(refused.body, "path"), "\"/lamp\"");
+    CHECK_EQ(at(refused.body, "message"), "\"expected object\"");
 }
 
 TEST(udp_send_is_checked) {
