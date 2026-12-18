@@ -254,6 +254,9 @@ if(TESSERKIT_BUILD_TESTS)
         # d74f3ab pinned). The checks live in test/e2e_scripts_test.py so
         # pyflakes and the editors' python tooling see them.
         add_test(NAME e2e_scripts_help COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/e2e_scripts_test.py)
+        # size_delta.py's table and warnings, against made-up asset lists:
+        # no gh, no release, no board.
+        add_test(NAME size_delta COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/size_delta_test.py)
     endif()
 endif()
 
