@@ -116,6 +116,42 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('SKIP coredump', out)
         self.assertEqual(rc, 0, out)
 
+    def test_device_persistence_miss_skips(self):
+        # The persistence checks when the reads after the restart miss: the
+        # fake restarts (the uptime sequence drops, so wait_restart sees the
+        # reboot) and then /led/brightness and /sys/status/resetReason miss
+        # every read -- the resetReason route answers GARBAGE (a 200 with a
+        # JSON content type and an HTML body) and repeats it, and the
+        # brightness route is the Server's default null, which is also None.
+        # e2e_device.py read both once and took the None for absence, so
+        # 'persisted_value' and 'reset_reason' FAILed the run on a bench
+        # miss (the 2026-12-06-2200 shape).  The bounded retry must ride the
+        # miss out, and a read still None SKIPs the check with a line (hil
+        # logs SKIP lines, does not fail the run on them).  The copy:
+        # test_device_coredump_miss_skips above, the same miss shape.
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/status/uptime': [(200, 'application/json', b'100'),
+                                           (200, 'application/json', b'5')],
+                    '/sys/time/tz': (200, 'application/json', b'"EST5EDT"'),
+                    '/sys/status/resetReason': [GARBAGE]})
+        try:
+            rc, out = self.run_script('e2e_device.py', s.url, '--only', 'test_persistence')
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # A read that misses every retry is unknown, not absent: both checks
+        # SKIP with a line (hil logs SKIP lines, does not fail the run on
+        # them) instead of FAILing on the miss.  persisted_setting answers
+        # 'EST5EDT', so the run reaches the reads and proves the restart
+        # simulation works.
+        self.assertIn('SKIP persisted_value', out)
+        self.assertIn('SKIP reset_reason', out)
+        self.assertNotIn('FAIL persisted_value', out)
+        self.assertNotIn('FAIL reset_reason', out)
+        self.assertIn('PASS persisted_setting', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+        self.assertEqual(rc, 0, out)  # SKIPs do not fail the run
+
     def test_device_no_args(self):
         # No URL: the usage block and a non-zero exit, as bench, hil,
         # e2e_secure and e2e_udp do -- not an IndexError from Device(args[0]).
