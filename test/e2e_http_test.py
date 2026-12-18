@@ -8,6 +8,7 @@ test/e2e_fakes.py.
 """
 import contextlib
 import io
+import json
 import os
 import sys
 import time
@@ -115,6 +116,92 @@ class Helpers(unittest.TestCase):
         self.assertFalse(self.call(e2e_http.check, 'broken', False, 42))
         self.assertEqual(self.lines(), ['PASS ok', 'FAIL broken: 42'])
         self.assertEqual((e2e_http.PASS, e2e_http.FAIL), (1, 1))
+
+
+class WaitEvent(unittest.TestCase):
+    """wait_event: a wait driven by the device's change events (a streamed
+    subscription, TesserAPI DESIGN §10.2) with the polling fallback, so a
+    late answer costs one event round trip instead of riding out a wall-clock
+    bound of polling reads that can stall on a loaded machine."""
+
+    OFF = (200, 'application/json', b'"off"')
+    ON = (200, 'application/json', b'"on"')
+
+    def setUp(self):
+        self.out = io.StringIO()
+        self.servers = []
+
+    def tearDown(self):
+        for s in self.servers:
+            s.stop()
+
+    def server(self, routes=None, streams=None):
+        s = Server(routes, GARBAGE, streams=streams)
+        self.servers.append(s)
+        return s
+
+    def wait(self, dev, path, pred, timeout, gap=1.0):
+        with contextlib.redirect_stdout(self.out):
+            return e2e_http.wait_event(dev, path, pred, timeout, 'the test', gap)
+
+    def test_already_true_needs_no_stream(self):
+        s = self.server({'/lamp': self.ON})
+        dev = e2e_http.Device(s.url)
+        self.assertTrue(self.wait(dev, '/lamp', lambda: dev.value('/lamp') == 'on', 30))
+        self.assertEqual(s.stream_hits, [])  # the answer was there: no subscription
+
+    def test_waits_on_the_change_stream(self):
+        # The answer arrives as a change line while the wait could still ride
+        # out its 30 s bound: the wait returns at the line, one event round
+        # trip in. The route answers 'off' then 'on', and the stream writes
+        # its line only after the first read, so the line's pred() read is
+        # the one that sees 'on'.
+        def lamp_stream(server, h):
+            time.sleep(0.2)
+            h.chunk(json.dumps({'op': 'change', 'path': '/lamp', 'body': 'on'}).encode() + b'\n')
+
+        s = self.server({'/lamp': [self.OFF, self.ON]}, streams={'/lamp': lamp_stream})
+        dev = e2e_http.Device(s.url)
+        t0 = time.time()
+        self.assertTrue(self.wait(dev, '/lamp', lambda: dev.value('/lamp') == 'on', 30))
+        self.assertLess(time.time() - t0, 5)  # the event, not the bound
+        self.assertEqual(s.stream_hits, ['/lamp'])
+
+    def test_polls_when_the_stream_is_refused(self):
+        # Older firmware, or a subscription the device refuses: the ?sub GET
+        # answers a JSON error, and the wait goes on by polling pred() every
+        # gap -- what these waits did before.
+        s = self.server({'/lamp': [self.OFF, self.ON]})
+        dev = e2e_http.Device(s.url)
+        t0 = time.time()
+        self.assertTrue(self.wait(dev, '/lamp', lambda: dev.value('/lamp') == 'on', 10, gap=0.1))
+        self.assertLess(time.time() - t0, 5)
+        self.assertEqual(s.stream_hits, ['/lamp'])  # tried, refused, then polled
+
+    def test_falls_back_when_the_stream_dies(self):
+        # The stream opens, says one thing and ends: the wait goes on by
+        # polling for what is left of its bound.
+        def dying(server, h):
+            h.chunk(json.dumps({'op': 'event', 'path': '/lamp', 'body': 1}).encode() + b'\n')
+
+        s = self.server({'/lamp': [self.OFF, self.OFF, self.ON]}, streams={'/lamp': dying})
+        dev = e2e_http.Device(s.url)
+        t0 = time.time()
+        self.assertTrue(self.wait(dev, '/lamp', lambda: dev.value('/lamp') == 'on', 10, gap=0.1))
+        self.assertLess(time.time() - t0, 5)
+
+    def test_a_silent_stream_bounds_the_wait(self):
+        # A stream that stays up but says nothing ends the wait at its bound:
+        # the bound is the bound, as before.
+        def silent(server, h):
+            time.sleep(5)  # the client is gone by then: the write fails, ignored
+
+        s = self.server(streams={'/lamp': silent})
+        dev = e2e_http.Device(s.url)
+        t0 = time.time()
+        self.assertFalse(self.wait(dev, '/lamp', lambda: dev.value('/lamp') == 'on', 0.5))
+        self.assertLess(time.time() - t0, 3)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -15,17 +15,65 @@ import threading
 import time
 
 
+def _wants_stream(query):
+    """A ?sub flag as TesserAPI reads it: bare `sub`, or `sub=`true`/`1`."""
+    for pair in query.split('&'):
+        key, sep, value = pair.partition('=')
+        if key == 'sub' and value in ('', 'true', '1'):
+            return True
+    return False
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     """Answers from the server's `routes`: path -> (status, content type, body),
     a list of them (served in order, the last repeated), 'hang' (never
     answers), or 'close' (closes without a reply). Anything else gets its
-    `default`. A server's `on_write(path, method, body)` hook fires for every
-    non-GET before the reply, so a write can change what the device is."""
+    `default`. A GET with `?sub` is answered from the server's `streams`:
+    path -> fn(server, handler), writing the notification lines with
+    handler.chunk() (TesserAPI DESIGN §10.2); a path without one gets the
+    JSON error a real device answers a refused subscription with. A server's
+    `on_write(path, method, body)` hook fires for every non-GET before the
+    reply, so a write can change what the device is."""
 
     protocol_version = 'HTTP/1.1'
 
     def log_message(self, *args):
         pass
+
+    def chunk(self, data):
+        """One chunked-encoding piece: a stream line as the device sends it."""
+        self.wfile.write(f'{len(data):x}\r\n'.encode() + data + b'\r\n')
+        self.wfile.flush()
+
+    def answer_stream(self, path):
+        """GET <path>?sub: the ndjson stream. The server's fn writes the
+        lines (it may hold the connection open past the caller's bound --
+        a write to a client that went away raises, and is ignored); the
+        stream then ends with the zero chunk."""
+        fn = self.server.streams.get(path)
+        self.server.stream_hits.append(path)
+        if fn is None:
+            self.reply_json(404, {'error': 'not_found'})
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/x-ndjson')
+        self.send_header('Transfer-Encoding', 'chunked')
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        try:
+            fn(self.server, self)
+            self.wfile.write(b'0\r\n\r\n')
+        except OSError:
+            pass  # the client went away mid-stream
+        self.close_connection = True
+
+    def reply_json(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def answer(self):
         n = int(self.headers.get('Content-Length') or 0)
@@ -34,6 +82,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         on_write = getattr(self.server, 'on_write', None)
         if on_write and self.command != 'GET':
             on_write(path, self.command, body)
+        node, sep, query = path.partition('?')
+        if sep and self.command == 'GET' and _wants_stream(query):
+            self.answer_stream(node)
+            return
         route = self.server.routes.get(path, self.server.default)
         if isinstance(route, list):
             # A sequence of replies for one path, served in order and the
@@ -64,15 +116,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, routes=None, default=(200, 'application/json', b'null'), on_write=None):
+    def __init__(self, routes=None, default=(200, 'application/json', b'null'), on_write=None,
+                 streams=None):
         super().__init__(('127.0.0.1', 0), Handler)
         self.routes = dict(routes or {})
         self.default = default
         self.on_write = on_write
+        self.streams = dict(streams or {})  # path -> fn(server, handler): the ?sub lines
+        self.stream_hits = []  # the path of every ?sub GET, refused or not
         self.lock = threading.Lock()
         self.counts = {}
         self.release = threading.Event()
-        threading.Thread(target=self.serve_forever, daemon=True).start()
+        # 0.05 s like hil_test's StationFake: stop()'s shutdown() waits out
+        # the serve_forever loop's poll, 0.5 s of it per fake server by
+        # default, and the e2e modules stop one per case.
+        threading.Thread(target=self.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
 
     @property
     def url(self):

@@ -190,6 +190,115 @@ def get_tries(dev, path, tries=3, gap=0.5):
     return value
 
 
+_STREAM_OPEN_S = 12  # a stream below a remote node waits for its snapshot (deferTimeoutMs 10 s)
+_STREAM_READ_S = 2  # one read's silence: the deadline is checked every this long
+_STREAM_SILENCE_S = 45  # DESIGN §10.2: keep-alive 15 s, silent at most 25 s; past 40 s, dead
+
+
+def _open_event_stream(dev, path, timeout):
+    """(conn, resp) for GET <path>?sub on dev, or (None, None) when there is
+    no stream here: a refusal, older firmware answering the value as JSON, no
+    reply. The caller falls back to polling."""
+    u = urllib.parse.urlparse(dev.base)
+    cls = http.client.HTTPSConnection if u.scheme == 'https' else http.client.HTTPConnection
+    port = u.port or (443 if u.scheme == 'https' else 80)
+    conn = cls(u.hostname, port, timeout=timeout)
+    try:
+        conn.request('GET', '/api' + path + ('&' if '?' in path else '?') + 'sub', headers=dev.headers())
+        resp = conn.getresponse()
+    except (OSError, http.client.HTTPException):
+        conn.close()
+        return None, None
+    if resp.status != 200 or 'ndjson' not in (resp.getheader('Content-Type') or ''):
+        conn.close()
+        return None, None
+    return conn, resp
+
+
+def _read_events(conn, resp, pred, end, what):
+    """(satisfied, alive) for one open stream: pred() true on a notification
+    -> (True, True); the stream cut or silent past _STREAM_SILENCE_S ->
+    (False, False); the deadline with the stream up -> (False, True)."""
+    last_line = last_print = time.time()
+    while True:
+        remaining = end - time.time()
+        if remaining <= 0:
+            return False, True
+        sock = conn.sock
+        if sock is None:
+            return False, False  # the connection is gone
+        try:
+            sock.settimeout(min(_STREAM_READ_S, remaining))
+            line = resp.readline()
+        except (TimeoutError, socket.timeout):
+            line = None  # silence: the deadline and the keep-alive bound it
+        except (OSError, http.client.HTTPException):
+            return False, False  # the connection broke
+        now = time.time()
+        if line is None:
+            if now - last_line > _STREAM_SILENCE_S:
+                return False, False
+            if now - last_print > 10:
+                print(f'  waiting for {what}...')
+                last_print = now
+            continue
+        if not line:
+            return False, False  # the connection ended: a dead stream
+        last_line = now
+        line = line.strip()
+        if not line:
+            continue  # the keep-alive
+        try:
+            note = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(note, dict) and note.get('op') in ('change', 'event') and pred():
+            return True, True
+
+
+def wait_event(dev, path, pred, timeout, what, gap=1.0):
+    """pred() true -> True; else False after `timeout` s.
+
+    `path` is watched through the device's change events instead of being
+    polled: a streamed subscription (GET <path>?sub, TesserAPI DESIGN §10.2)
+    pushes one ndjson line per change, and pred() is called again when a line
+    arrives, so a device that answers late costs one event round trip instead
+    of riding out a wall-clock bound of polling reads that can stall on a
+    loaded machine (the 2026-12-18 load failures: every read missing and the
+    60-120 s bounds running out). pred() re-reads what it needs -- a change
+    line's body is a patch for an object node and the value only for a leaf,
+    so it is not the value to trust. When the stream will not open -- refused,
+    older firmware, a remote node that does not answer -- or dies mid-wait,
+    the wait falls back to calling pred() every `gap` s, what these waits did
+    before. `what` names the wait in the progress line printed every 10 s.
+    `dev` is an e2e_http.Device (or anything with base, headers() and the
+    reads pred() does)."""
+    end = time.time() + timeout
+    if pred():
+        return True
+    if time.time() >= end:
+        return False
+    conn, resp = _open_event_stream(dev, path, _STREAM_OPEN_S)
+    if conn is not None:
+        try:
+            satisfied, alive = _read_events(conn, resp, pred, end, what)
+        finally:
+            conn.close()
+        if satisfied:
+            return True
+        if alive:
+            return False  # up to the bound with nothing to show: the bound is the bound
+    last = 0
+    while time.time() < end:
+        time.sleep(gap)
+        if pred():
+            return True
+        if time.time() - last > 10:
+            print(f'  waiting for {what}...')
+            last = time.time()
+    return False
+
+
 def _recv_exact(s, n):
     """n bytes, or None when the connection ends short of them."""
     buf = b''
