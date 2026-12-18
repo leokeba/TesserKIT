@@ -125,6 +125,9 @@ tk flash gledopto-c ~/build/classic-gledopto --wait
 - The siblings CI builds against are pinned in `deps.lock`.
   `tk build --pinned` builds exactly what CI releases: it `git archive`s those commits into `~/.cache/tesserkit/src/<sha>/<Repository>`.
   The directory must be named after the repository: TesserAPI builds its NowTP transport only for a component named `NowTP`, so a copy named otherwise builds without it, and looks 87 KB smaller.
+- The examples' managed components (espressif/mdns, espressif/mqtt, espressif/w5500, joltwallet/littlefs) are pinned to exact versions in each example's `main/idf_component.yml`, and `dependencies.lock` stays gitignored.
+  A committed lock cannot serve CI: the component manager rewrites it for every target (it records the target, and w5500's rule keeps it out of an esp32 build), and release.yml builds the examples for esp32, esp32s3 and esp32c3 (measured 2026-12-18).
+  Upgrading a pin is a commit whose message states the image size change, the way the release summary shows each image's growth.
 - A local ESP-IDF's images differ in size from CI's, even on the same branch.
   Compare sizes against the release run's `binary size` lines, and use local builds only for before/after differences.
 - Wi-Fi credentials for the examples go in their gitignored `main/secrets.h` and become the build's default network.
