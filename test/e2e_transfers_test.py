@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Host cases for test/e2e_transfers.py against a device that isn't there or answers garbage: no board needed."""
+import base64
 import importlib.util
+import json
 import os
 import pty
+import select
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -13,6 +17,81 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from e2e_fakes import GARBAGE, JSON, ONLINE, PtyLine, Server, WsServer, dead_url  # noqa: E402
 import e2e_transfers  # noqa: E402
+
+
+class SharedLine:
+    """The hil side of a shared console: the two FIFOs hil.py's
+    SerialCapture.share hands e2e_transfers.py (--shared-in to read the
+    console, --shared-out to write requests) instead of the port hil owns,
+    with hil's relay in a thread. Answers envelopes like PtyLine(working=True)'s
+    upload branch, and rides each answer out with a console line before it, as
+    hil's relay carries the board's log to the script alike: the firmware
+    check's success wording then proves both FIFO directions carry the
+    protocol under the noise. No port, no pyserial."""
+
+    def __init__(self, tmp):
+        self.in_path = os.path.join(tmp, 'to-script')
+        self.out_path = os.path.join(tmp, 'from-script')
+        os.mkfifo(self.in_path)
+        os.mkfifo(self.out_path)
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        r = os.open(self.out_path, os.O_RDONLY | os.O_NONBLOCK)  # the script's requests
+        w = None  # the console, to the script: a write-open is ENXIO until it opens for reading
+        buf = b''
+        try:
+            while not self.done.is_set():
+                rr, _, _ = select.select([r], [], [], 0.05)
+                if not rr:
+                    continue
+                chunk = os.read(r, 65536)
+                if not chunk:
+                    continue  # no writer yet, or between the script's opens
+                buf += chunk
+                while b'\n' in buf:
+                    line, buf = buf.split(b'\n', 1)
+                    start = line.find(b'{')
+                    if start < 0:
+                        continue
+                    try:
+                        req = json.loads(line[start:])
+                    except ValueError:
+                        continue
+                    reply = {'id': req.get('id')}
+                    if req.get('op') == 'upload':
+                        if 'offset' in req:
+                            data = base64.b64decode(req.get('data') or '')
+                            reply['status'] = 'ok'
+                            reply['body'] = {'received': req['offset'] + len(data)}
+                        else:
+                            reply['status'] = 'ok'
+                            reply['body'] = {'chunk': req.get('size', 0), 'received': 0}
+                    if w is None:
+                        try:
+                            w = os.open(self.in_path, os.O_WRONLY | os.O_NONBLOCK)
+                        except OSError:
+                            pass  # ENXIO until the script opens it for reading
+                    if w is not None:
+                        # A console line before the answer: hil's relay carries
+                        # the board's log and the protocol alike, and the
+                        # script's envelope reader must skip what is not an
+                        # envelope.
+                        noise = b'tesserkit: console chatter through the shared line\n'
+                        try:
+                            os.write(w, noise + json.dumps(reply).encode() + b'\n')
+                        except OSError:
+                            pass  # the script is gone
+        finally:
+            os.close(r)
+            if w is not None:
+                os.close(w)
+
+    def stop(self):
+        self.done.set()
+        self.thread.join(timeout=2)
 
 
 class Scripts(unittest.TestCase):
@@ -287,6 +366,41 @@ class Scripts(unittest.TestCase):
         self.assertRegex(passed[0], r'^PASS serial: firmware uploaded, 16 bytes in \d+ s '
                                     r'\(\d+\.\d KB/s\)')
         self.assertIn('slowest chunk', passed[0])  # the success name's chunk times
+        self.assertNotIn('FAIL serial: firmware', out)
+
+    def test_transfers_serial_shared_fifo(self):
+        # The shared console (card hil-transfers-console-fd): hil owns the
+        # port and relays it over two FIFOs (--shared-in/--shared-out,
+        # hil.py's SerialCapture.share) instead of the script opening
+        # --serial, so one reader feeds the log and the script and the
+        # console log has no paused gap through the uploads — the suite whose
+        # failures most need it, a firmware upload's reason code being named
+        # on the console. The fake hil side (SharedLine) answers the upload
+        # like a device and rides each answer out with console chatter: the
+        # firmware check must reach its success wording, proving both FIFO
+        # directions carry the protocol under the noise. No pyserial here:
+        # the shared line opens no port.
+        with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
+            image = os.path.join(tmp, 'fw.bin')
+            with open(image, 'wb') as f:
+                f.write(b'\x00' * 16)
+            slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
+            reason = [(200, 'application/json', b'"power-on"'), (200, 'application/json', b'"software"')]
+            s = Server({'/sys/status/state': ONLINE, '/sys/firmware/slot': slot,
+                        '/sys/status/resetReason': reason})
+            line = SharedLine(tmp)
+            try:
+                rc, out = self.run_script('e2e_transfers.py', '--http', s.url,
+                                          '--shared-in', line.in_path, '--shared-out', line.out_path,
+                                          '--serial-settle', '0', '--read-gap', '0.05', '--image', image)
+            finally:
+                s.stop()
+                line.stop()
+        self.assertNotEqual(rc, 0, out)  # the other serial checks still fail on id-only answers
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)  # it went on to the end
+        passed = [l for l in out.splitlines() if l.startswith('PASS serial: firmware uploaded')]
+        self.assertEqual(len(passed), 1, out)
         self.assertNotIn('FAIL serial: firmware', out)
 
     def test_transfers_relay_reason_settles(self):

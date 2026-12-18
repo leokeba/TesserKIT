@@ -9,6 +9,9 @@ Usage:
       [--peer-image <build>/tesserkit_full.bin] [--no-serial-firmware] \
       [--relay-saturation --peer2 NAME] [--envelope-timeout SECONDS] \
       [--serial-settle SECONDS] [--read-gap SECONDS]
+  hil hands the serial leg two FIFOs instead of the port: --shared-in PATH
+  --shared-out PATH (hil.py's SerialCapture.share), so hil stays the port's
+  one reader and feeds the console log and the script alike.
 
 The device (and the peer) run examples/idf/full: Files, Backup, Firmware,
 NowTp with the peer mounted under /peers. Opening the serial port may reset
@@ -37,8 +40,10 @@ Prints "E2E pass=<n> fail=<n>".
 """
 import argparse
 import base64
+import errno
 import json
 import os
+import select
 import socket
 import struct
 import sys
@@ -110,25 +115,73 @@ def wait_boot(dev, base, slot, timeout, what):
 
 
 class Serial:
-    def __init__(self, port, mode='keep', timeout=15):
+    def __init__(self, port=None, mode='keep', timeout=15, shared_in=None, shared_out=None):
         # write_timeout: a line that stops taking bytes (a full buffer) fails
         # the write with write_timeout -- a FAIL line through envelope() --
         # instead of blocking in pyserial's write for ever, as it did when
         # the host fake's pty master stopped draining (2026-12-18).
-        self.s = e2e.open_serial(port, mode, write_timeout=timeout)
+        self.timeout = timeout
         self.buf = b''
         self.next_id = 1
-        self.timeout = timeout
+        if shared_in:
+            # The shared console (card hil-transfers-console-fd): hil owns the
+            # port and relays it over two FIFOs (--shared-in reads the
+            # console, --shared-out writes requests), so one reader feeds the
+            # log and this script and the console log has no paused gap
+            # through the uploads. A FIFO's write-open is ENXIO until hil's
+            # relay opens its read side: retry, bounded by the timeout.
+            self.f_in = os.open(shared_in, os.O_RDONLY | os.O_NONBLOCK)
+            end = time.time() + timeout
+            while True:
+                try:
+                    self.f_out = os.open(shared_out, os.O_WRONLY | os.O_NONBLOCK)
+                    break
+                except OSError as e:
+                    if e.errno != errno.ENXIO or time.time() >= end:
+                        raise
+                    time.sleep(0.05)
+            self.s = None
+        else:
+            self.s = e2e.open_serial(port, mode, write_timeout=timeout)
+            self.f_in = self.f_out = None
 
     def drain(self):
-        time.sleep(0.2)
-        self.s.reset_input_buffer()
+        if self.f_in is not None:
+            # Drop what the console said since the line was taken: read until
+            # 0.2 s of quiet, bounded at 2 s (a busy console must not hold the
+            # suite here for ever).
+            deadline, last = time.time() + 2, time.time()
+            while time.time() < deadline:
+                readable, _, _ = select.select([self.f_in], [], [], 0.05)
+                if readable:
+                    if os.read(self.f_in, 65536):
+                        last = time.time()
+                elif time.time() - last > 0.2:
+                    break
+        else:
+            time.sleep(0.2)
+            self.s.reset_input_buffer()
         self.buf = b''
         self._write(b'\n')
 
     def _write(self, data):
         """Writes one line. Returns the status naming a write the line did
         not take in time, or None when it went through."""
+        if self.f_out is not None:
+            end = time.time() + self.timeout
+            sent = 0
+            while sent < len(data):
+                if time.time() >= end:
+                    return 'write_timeout'
+                try:
+                    sent += os.write(self.f_out, data[sent:])
+                except BlockingIOError:
+                    select.select([], [self.f_out], [], min(0.05, max(0.0, end - time.time())))
+                except BrokenPipeError:
+                    time.sleep(0.02)  # hil's relay is not reading yet
+                except OSError:
+                    return 'write_failed'
+            return None
         import serial
         try:
             self.s.write(data)
@@ -147,7 +200,16 @@ class Serial:
             return failed, None
         end = time.time() + timeout
         while time.time() < end:
-            self.buf += self.s.read(max(1, self.s.in_waiting))
+            if self.f_in is not None:
+                readable, _, _ = select.select([self.f_in], [], [], max(0.0, end - time.time()))
+                if readable:
+                    chunk = os.read(self.f_in, 65536)
+                    if chunk:
+                        self.buf += chunk
+                    else:
+                        time.sleep(0.01)  # hil's relay has not opened its side: no spin
+            else:
+                self.buf += self.s.read(max(1, self.s.in_waiting))
             while b'\n' in self.buf:
                 line, self.buf = self.buf.split(b'\n', 1)
                 text = line.decode('utf-8', 'replace')
@@ -597,6 +659,12 @@ def main():
     ap.add_argument('--serial')
     ap.add_argument('--serial-open', choices=e2e.SERIAL_OPEN, default='keep',
                     help='how to open --serial without resetting the board (the boards file\'s "serialOpen")')
+    ap.add_argument('--shared-in',
+                    help='FIFO hil forwards the board\'s console to (hil.py SerialCapture.share); '
+                         'with --shared-out the serial leg runs through hil\'s port instead of '
+                         'opening --serial, so one reader feeds the console log and the script')
+    ap.add_argument('--shared-out',
+                    help='FIFO hil reads the script\'s requests from and writes to the port (with --shared-in)')
     ap.add_argument('--peer')
     ap.add_argument('--image')
     # The peer's own build when it differs from the gateway's (an Ethernet
@@ -622,10 +690,15 @@ def main():
     url = e2e.Device(args.http)
     host, port = url.host, url.port
 
-    if args.serial:
-        line = Serial(args.serial, args.serial_open, args.envelope_timeout)
-        # Opening the port may have reset the board (with --serial-open release, most do).
-        time.sleep(args.serial_settle)
+    if bool(args.shared_in) != bool(args.shared_out):
+        print('--shared-in and --shared-out go together')
+        return 2
+    if args.serial or args.shared_in:
+        line = Serial(args.serial, args.serial_open, args.envelope_timeout,
+                      shared_in=args.shared_in, shared_out=args.shared_out)
+        if args.serial:
+            # Opening the port may have reset the board (with --serial-open release, most do).
+            time.sleep(args.serial_settle)
         if not check('device online', dev.wait(lambda: dev.value('/sys/status/state') == 'online', 60, 'the device')):
             return 1
         line.drain()
