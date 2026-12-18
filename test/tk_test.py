@@ -28,6 +28,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -614,10 +615,13 @@ class FleetChoose(unittest.TestCase):
 
 class FakeBridge:
     """A bridge's envelopes: /peers and the nodes' /sys/firmware, and uploads
-    in chunks that are each answered once (busy the first time when told)."""
+    in chunks that are each answered once (busy the first time when told).
+    A chunk's bytes the device already has are skipped, as TesserAPI's are;
+    `lose` names the offsets whose first reply is lost after the chunk was
+    taken."""
 
-    def __init__(self, busy_once=False):
-        self.calls, self.got, self.busy_once = [], {}, busy_once
+    def __init__(self, busy_once=False, lose=()):
+        self.calls, self.got, self.busy_once, self.lose = [], {}, busy_once, set(lose)
 
     def call(self, env, timeout=20.0):
         self.calls.append(env)
@@ -629,7 +633,11 @@ class FakeBridge:
             if self.busy_once:
                 self.busy_once = False
                 return {'status': 'busy', 'body': {'reason': 'transfer_busy'}}
-            self.got[path] += tk.base64.b64decode(env['data'])
+            have = len(self.got[path])
+            self.got[path] += tk.base64.b64decode(env['data'])[have - env['offset']:]
+            if env['offset'] in self.lose:
+                self.lose.discard(env['offset'])
+                return {'status': 'no_reply', 'body': None}
             return {'status': 'ok', 'body': {'received': len(self.got[path])}}
         if path == '/peers':
             return {'status': 'ok', 'body': {'children': {
@@ -637,6 +645,43 @@ class FakeBridge:
                 'here': {'type': 'remote', 'id': '04b247848b80'},
                 'light': {'type': 'value'}}}}
         return {'status': 'not_found', 'body': {'message': 'no such node'}}
+
+
+class FakePort:
+    """A serial port that gives back what `answer(envelope)` says, once per
+    write."""
+
+    def __init__(self, answer):
+        self.answer, self.out, self.in_waiting = answer, b'', 0
+
+    def write(self, data):
+        env = tk.json.loads(data.strip())
+        self.out += self.answer(env)
+        self.in_waiting = len(self.out)
+
+    def read(self, n):
+        got, self.out = self.out[:n], self.out[n:]
+        self.in_waiting = len(self.out)
+        return got
+
+
+class FleetLine(unittest.TestCase):
+    def line(self, answer):
+        line = tk.Line.__new__(tk.Line)
+        line.s, line.next_id, line.log = FakePort(answer), 0, None
+        return line
+
+    def test_a_reply_and_log_lines(self):
+        line = self.line(lambda env: b'I (12) boot: hi\n{"id":%d,"status":"ok","body":1}\n' % env['id'])
+        self.assertEqual(line.call({'op': 'get', 'path': '/x'}, 2), {'id': 1, 'status': 'ok', 'body': 1})
+
+    def test_a_garbled_reply_is_said_at_once(self):
+        # Its first bytes read as 0xff, as a CP2102 bridge gave them.
+        line = self.line(lambda env: b'\xff' * 64 + b':{"received":273600}}\n')
+        t0 = time.time()
+        r = line.call({'op': 'upload', 'path': '/x', 'offset': 0, 'data': ''}, 10)
+        self.assertEqual(r['status'], 'garbled')
+        self.assertLess(time.time() - t0, 3)
 
 
 class FleetBridge(unittest.TestCase):
@@ -657,6 +702,41 @@ class FleetBridge(unittest.TestCase):
         self.assertEqual(bridge.got['/peers/here/sys/firmware/image'], data)
         offsets = [c['offset'] for c in bridge.calls if 'offset' in c]
         self.assertEqual(offsets, [0, 0, 1000, 2000])  # the busy chunk sent again, the rest once
+
+    def upload(self, bridge, data):
+        tk.time.sleep, real = (lambda s: None), tk.time.sleep
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return tk.fleet_upload(bridge.call, '/peers/here/sys/firmware/image', data, 'here')
+        finally:
+            tk.time.sleep = real
+
+    def test_upload_sends_a_chunk_again_when_its_reply_is_lost(self):
+        bridge = FakeBridge(lose={1000})
+        data = os.urandom(2500)
+        status, _ = self.upload(bridge, data)
+        self.assertEqual(status, 'ok')
+        self.assertEqual(bridge.got['/peers/here/sys/firmware/image'], data)  # not written twice
+        offsets = [c['offset'] for c in bridge.calls if 'offset' in c]
+        self.assertEqual(offsets, [0, 1000, 1000, 2000])
+
+    def test_upload_gives_up_after_three_lost_replies(self):
+        bridge = FakeBridge()
+        inner = bridge.call
+        bridge.call = lambda env, timeout=20.0: (
+            {'status': 'no_reply', 'body': None} if env.get('offset') == 1000 else inner(env))
+        status, _ = self.upload(bridge, os.urandom(2500))
+        self.assertEqual(status, 'no_reply')
+
+    def test_upload_never_sends_the_last_chunk_again(self):
+        # Its reply is the upload's own, which can't be asked again: the
+        # version read afterwards tells.
+        bridge = FakeBridge(lose={2000})
+        status, msg = self.upload(bridge, os.urandom(2500))
+        self.assertEqual(status, 'no_reply')
+        self.assertIn('last chunk', msg)
+        offsets = [c['offset'] for c in bridge.calls if 'offset' in c]
+        self.assertEqual(offsets, [0, 1000, 2000])
 
 if __name__ == '__main__':
     unittest.main()

@@ -71,6 +71,7 @@ import os
 import re
 import shlex
 import shutil
+import tempfile
 import struct
 import subprocess
 import sys
@@ -1099,13 +1100,16 @@ def fleet_choose(node, images, named=False, by_project=False, force=False):
 
 class Line:
     """The bridge's console, kept open for a whole run: one envelope at a
-    time, each sent once (an upload chunk sent twice isn't harmless)."""
+    time. With `log`, every byte the console sent goes there too (its log
+    lines, and replies that came too late or garbled), for a run that went
+    wrong."""
 
-    def __init__(self, b):
+    def __init__(self, b, log=None):
         self.b = b
         self.s = open_serial(b)
         self.s.write_timeout = 15
         self.next_id = int(time.time()) % 100000 * 10
+        self.log = log
 
     def call(self, env, timeout=20.0):
         self.next_id += 1
@@ -1115,8 +1119,13 @@ class Line:
         except Exception as e:  # serial.SerialTimeoutException and the like
             return {'status': 'write_failed', 'body': {'message': str(e)}}
         buf, end = b'', time.time() + timeout
+        garbled = False
         while time.time() < end:
-            buf += self.s.read(max(1, self.s.in_waiting))
+            got = self.s.read(max(1, self.s.in_waiting))
+            if got and self.log:
+                self.log.write(got)
+                self.log.flush()
+            buf += got
             while b'\n' in buf:
                 line, buf = buf.split(b'\n', 1)
                 text = line.decode('utf-8', 'replace')
@@ -1126,10 +1135,15 @@ class Line:
                 try:
                     msg = json.loads(text[at:])
                 except ValueError:
+                    # A reply whose start was lost (seen: its first 64 bytes,
+                    # one USB packet, read as 0xff): give its own a second
+                    # more, then say so rather than wait out the timeout.
+                    if not garbled and ('\ufffd' in text or text.rstrip().endswith('}')):
+                        garbled, end = True, min(end, time.time() + 1.0)
                     continue
                 if msg.get('id') == self.next_id:
                     return msg
-        return {'status': 'no_reply', 'body': None}
+        return {'status': 'garbled' if garbled else 'no_reply', 'body': None}
 
     def close(self):
         self.s.close()
@@ -1164,9 +1178,20 @@ def fleet_firmware(call, base):
     return {'project': fw.get('project'), 'version': fw.get('version'), 'variant': fw.get('variant')}, None
 
 
-def fleet_upload(call, path, data, label=''):
-    """An upload in the device's chunks (the relay's when below /peers), each
-    sent once and a busy one again after a second: (status, message)."""
+FLEET_LOST = ('no_reply', 'write_failed', 'garbled')
+# A relayed chunk gets the gateway's answer within its three tries, 3 s
+# apart (TesserAPI's DESIGN.md section 14): waiting longer only lets the
+# node drop the upload, idle, while the gateway answers resends itself.
+FLEET_CHUNK_S = 12.0
+
+
+def fleet_upload(call, path, data, label='', pause=2.0):
+    """An upload in the device's chunks (the relay's when below /peers):
+    (status, message). A busy chunk goes again after a second. A chunk whose
+    reply was lost goes again too, twice: the device skips the bytes it
+    already has (TesserAPI's DESIGN.md section 10.1.1), so it is acknowledged,
+    not written twice. Except the last one, whose reply ends the upload and
+    can't be asked again."""
     r = call({'op': 'upload', 'path': path, 'size': len(data), 'filename': 'firmware.bin'})
     if r.get('status') != 'ok':
         return r.get('status'), json.dumps(r.get('body'))
@@ -1177,12 +1202,24 @@ def fleet_upload(call, path, data, label=''):
     t0, shown = time.time(), 0
     while received < len(data):
         part = data[received:received + chunk]
-        for _ in range(10):
-            r = call({'op': 'upload', 'path': path, 'offset': received, 'data': base64.b64encode(part).decode()})
-            if r.get('status') != 'busy':
+        last = received + len(part) >= len(data)
+        busy = lost = 0
+        while True:
+            r = call({'op': 'upload', 'path': path, 'offset': received,
+                      'data': base64.b64encode(part).decode()}, FLEET_CHUNK_S)
+            st = r.get('status')
+            if st == 'busy' and busy < 10:
+                busy += 1
+                time.sleep(1)
+            elif st in FLEET_LOST and not last and lost < 2:
+                lost += 1
+                say(f'  {label}: {st} at {received // 1024} KB, sending that chunk again')
+                time.sleep(pause)
+            else:
                 break
-            time.sleep(1)
         if r.get('status') != 'ok':
+            if last and r.get('status') in FLEET_LOST:
+                return r.get('status'), 'the last chunk\'s reply was lost: the version read afterwards tells'
             return r.get('status'), json.dumps(r.get('body'))
         if received + len(part) >= len(data):
             break  # the upload's own reply
@@ -1198,8 +1235,11 @@ def fleet_upload(call, path, data, label=''):
 def cmd_fleet(a):
     b = Board(a.bridge)
     images = fleet_images(a.image)
-    line = Line(b)
+    log_path = os.path.join(tempfile.gettempdir(), f'tk-fleet-{time.strftime("%Y%m%d-%H%M%S")}.log')
+    log = None if a.dry_run else open(log_path, 'ab')
+    line = Line(b, log)
     call = line.call
+    failed = []
     try:
         me, why = fleet_firmware(call, '')
         if me is None:
@@ -1261,10 +1301,20 @@ def cmd_fleet(a):
         sent = []
         for name, base, fw, img in plan:
             say(f'{name}: sending {img["version"]}')
-            status, msg = fleet_upload(call, base + '/sys/firmware/image', img['data'], name)
-            say(f'{name}: {status}: {msg}')
-            if status == 'ok':
+            for attempt in range(a.attempts):
+                status, msg = fleet_upload(call, base + '/sys/firmware/image', img['data'], name)
+                say(f'{name}: {status}: {msg}')
+                # The relay ended (the link failed past its retries, or the
+                # node dropped the upload): an upload starts again from zero,
+                # since the gateway's next transfer drops the node's image.
+                if status not in ('timeout', 'bad_request', 'busy') or attempt + 1 == a.attempts:
+                    break
+                say(f'{name}: again from the start ({attempt + 2} of {a.attempts})')
+                time.sleep(3)
+            if status == 'ok' or (status in FLEET_LOST and msg.startswith('the last chunk')):
                 sent.append((name, base, fw, img))
+            else:
+                failed.append(name)
         if sent:
             say(f'waiting for {len(sent)} nodes to come back on their new firmware (at most {a.wait:.0f} s)')
             left = {name: (base, fw, img) for name, base, fw, img in sent}
@@ -1281,12 +1331,23 @@ def cmd_fleet(a):
             for name, (base, fw, img) in left.items():
                 say(f"  {name}: not back on {img['version']} yet (it ran {fw['version']}): "
                     f"`tk fleet {a.bridge} --only {name}` tells later")
-        if bridge_img:
+                failed.append(name)
+        if bridge_img and failed:
+            say(f'{b.name}: not updating the bridge itself while {", ".join(failed)} failed '
+                '(it would restart, and the next run needs it)')
+        elif bridge_img:
             say(f'{b.name}: sending {bridge_img["version"]} to the bridge itself')
             status, msg = fleet_upload(call, '/sys/firmware/image', bridge_img['data'], b.name)
             say(f'{b.name}: {status}: {msg}' + ('; it restarts now' if status == 'ok' else ''))
+            if status != 'ok':
+                failed.append(b.name)
     finally:
         line.close()
+        if log:
+            log.close()
+    if failed:
+        say(f"the console's bytes are in {log_path}")
+        die(f'not updated: {", ".join(failed)}')
 
 def stream(b, path, params, tok, timeout=90):
     """The JSON messages of a streamed subscription (GET ?sub)."""
@@ -1952,6 +2013,8 @@ def main():
     p.add_argument('--bridge-too', action='store_true', help='then the bridge itself, last (it restarts)')
     p.add_argument('--dry-run', action='store_true', help='say what would be sent, send nothing')
     p.add_argument('--wait', type=float, default=180, help='seconds to wait for the nodes to come back (180)')
+    p.add_argument('--attempts', type=int, default=2,
+                   help='uploads per node when the relay ends one part-way (2; each starts from zero)')
     p.set_defaults(fn=cmd_fleet)
 
     p = board_cmd('log', cmd_log, 'the device\'s log lines over the network')
