@@ -1,0 +1,25 @@
+# The examples build the same managed components everywhere: exact pins, not
+# the caret ranges of the library's idf_component.yml, so a new espressif
+# release changes nothing until this file says so.
+# A committed dependencies.lock cannot do this: the component manager rewrites
+# it for every target (it records the target, and the w5500 manifest rule keeps
+# it out of an esp32 build), and CI builds the examples for esp32, esp32s3 and
+# esp32c3 (2026-12-18 measurement, docs/DEVELOPING.md).
+# Upgrading a pin here is a commit whose message states the image size change.
+dependencies:
+  espressif/mdns:
+    version: "1.16.1"
+  # Part of ESP-IDF until 6.0, as in the library's manifest.
+  espressif/mqtt:
+    version: "1.2.0"
+    rules:
+      - if: "idf_version >=6.0"
+  # W5500 Ethernet modules on SPI, for chips without the internal MAC.
+  espressif/w5500:
+    version: "2.0.1"
+    rules:
+      - if: "idf_version >=6.0"
+      - if: "target not in [esp32, esp32p4]"
+  # LittleFS, for the Files service.
+  joltwallet/littlefs:
+    version: "1.23.4"
