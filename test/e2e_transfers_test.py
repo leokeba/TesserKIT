@@ -785,6 +785,35 @@ class SlotWait(unittest.TestCase):
         self.assertTrue(got)
         self.assertLess(took, 25)
 
+    def test_boots_on_the_slot_change_event(self):
+        # The card's mechanism: the reboot's proof arrives as a change event
+        # on the slot node while the wait could still ride out its bound.
+        # The fake's stream flips the slot and the reason as it writes the
+        # line -- after the first read, so the line's pred() is the one that
+        # sees the reboot -- and the wait answers at the line, not at the
+        # 10 s bound and not by polling.
+        def boot_stream(server, h):
+            time.sleep(0.2)
+            server.routes['/sys/firmware/slot'] = (200, 'application/json', b'"ota_1"')
+            server.routes['/sys/status/resetReason'] = (200, 'application/json', b'"software"')
+            h.chunk(json.dumps({'op': 'change', 'path': '/sys/firmware/slot',
+                                'body': 'ota_1'}).encode() + b'\n')
+
+        routes = {'/sys/firmware/slot': [(200, 'application/json', b'"ota_0"')],
+                  '/sys/status/state': ONLINE,
+                  '/sys/status/resetReason': [(200, 'application/json', b'"power-on"')]}
+        s = Server(routes, streams={'/sys/firmware/slot': boot_stream})
+        try:
+            dev = e2e_transfers.Http(s.url)
+            t0 = time.time()
+            got = e2e_transfers.wait_boot(dev, '', 'ota_0', 10, 'the device')
+            took = time.time() - t0
+            self.assertTrue(got)
+            self.assertLess(took, 5)  # the event, not the bound
+            self.assertEqual(s.stream_hits, ['/sys/firmware/slot'])
+        finally:
+            s.stop()
+
 
 class SlotWaitUnderLoad(unittest.TestCase):
     """wait_boot when the machine is loaded: on 2026-12-08 (load average 4-5,
@@ -805,9 +834,12 @@ class SlotWaitUnderLoad(unittest.TestCase):
     class LoadedDevice:
         """wait_boot's view of a device at a loaded machine's pace: every
         read takes `delay` s, as each request did on the loaded bench.  The
-        polling loop is the real one -- only the reads are slow."""
+        wait is the real one (e2e_http.wait_event) -- only the reads are
+        slow, and this fake has no change stream, so the polling fallback is
+        what runs."""
 
         def __init__(self, base, delay):
+            self.base = base.rstrip('/')
             self.dev = e2e_transfers.Http(base)
             self.delay = delay
 
@@ -815,8 +847,8 @@ class SlotWaitUnderLoad(unittest.TestCase):
             time.sleep(self.delay)
             return self.dev.value(path, timeout)
 
-        def wait(self, pred, timeout, what):
-            return self.dev.wait(pred, timeout, what)
+        def headers(self):
+            return {}
 
     def boot(self, routes, timeout):
         s = Server(routes)

@@ -51,7 +51,7 @@ import threading
 import time
 
 import e2e_http as e2e
-from e2e_http import check, get_tries
+from e2e_http import check, get_tries, wait_event
 
 
 def b64(data):
@@ -65,31 +65,25 @@ class Http:
     def value(self, path, timeout=5):
         return e2e.Device(self.base).value(path, timeout)
 
-    def wait(self, pred, timeout, what):
-        """Polls until pred() is true, printing progress; bounded."""
-        end = time.time() + timeout
-        last = 0
-        while time.time() < end:
-            if pred():
-                return True
-            if time.time() - last > 10:
-                print(f'  waiting for {what}...')
-                last = time.time()
-            time.sleep(1)
-        return False
+    def headers(self):
+        return {}  # e2e_http.wait_event opens its change stream through these
 
 
 def wait_reason(dev, path, timeout=60):
     """`dev.value(path)` until it answers, bounded: a single read right after a
     restart can come back None while the route to the device is still settling
     (2026-12-05-2200: the relay's reset-reason read got None although the peer
-    was up and answered 'software' seconds later)."""
-    reason = dev.value(path)
-    end = time.time() + timeout
-    while reason is None and time.time() < end:
-        time.sleep(1)
-        reason = dev.value(path)
-    return reason
+    was up and answered 'software' seconds later).  Driven by the device's
+    change events (e2e_http.wait_event), with the polling this used to do as
+    the fallback: a reason that answers late costs one event round trip, not
+    the wall-clock bound of reads that can stall on a loaded machine."""
+    found = [None]
+
+    def answered():
+        found[0] = dev.value(path)
+        return found[0] is not None
+
+    return found[0] if wait_event(dev, path, answered, timeout, f'the {path} answer') else None
 
 
 def wait_boot(dev, base, slot, timeout, what):
@@ -97,7 +91,13 @@ def wait_boot(dev, base, slot, timeout, what):
     to show: the slot moves AND /sys/status/resetReason moves, or
     /sys/status/state goes away (None, the device is down) and comes back
     'online'.  A slot change alone is not a boot: a spurious flip, or a fake
-    answering a different value twice, passes that."""
+    answering a different value twice, passes that.
+
+    Driven by the device's change events (e2e_http.wait_event) on the slot
+    node -- the deciding signal -- with the polling this used to do as the
+    fallback: the stream dies with the rebooting device, and the away-then-
+    online branch is read calls either way, so the fallback is what covers a
+    reboot the events could not announce."""
     reason0 = dev.value(base + '/sys/status/resetReason')
     away = False
 
@@ -111,7 +111,7 @@ def wait_boot(dev, base, slot, timeout, what):
         return (dev.value(base + '/sys/firmware/slot') not in (None, slot)
                 and (moved or (away and state == 'online')))
 
-    return dev.wait(booted, timeout, what)
+    return wait_event(dev, base + '/sys/firmware/slot', booted, timeout, what)
 
 
 class Serial:
@@ -699,7 +699,9 @@ def main():
         if args.serial:
             # Opening the port may have reset the board (with --serial-open release, most do).
             time.sleep(args.serial_settle)
-        if not check('device online', dev.wait(lambda: dev.value('/sys/status/state') == 'online', 60, 'the device')):
+        state = '/sys/status/state'
+        if not check('device online', wait_event(dev, state, lambda: dev.value(state) == 'online', 60,
+                                                 'the device')):
             return 1
         line.drain()
         test_serial(line, dev, None if args.no_serial_firmware else args.image, read_gap=args.read_gap)
@@ -707,14 +709,16 @@ def main():
         print('--relay-saturation needs --peer and --peer2')
         return 2
     if args.peer:
-        if not check('peer online', dev.wait(lambda: dev.value(f'/peers/{args.peer}/sys/status/state') is not None, 90,
-                                             'the peer under /peers')):
+        state = f'/peers/{args.peer}/sys/status/state'
+        if not check('peer online', wait_event(dev, state, lambda: dev.value(state) is not None, 90,
+                                               'the peer under /peers')):
             return 1
-        if args.relay_saturation and not check(
-                'second peer online',
-                dev.wait(lambda: dev.value(f'/peers/{args.peer2}/sys/status/state') is not None, 90,
-                         'the second peer under /peers')):
-            return 1
+        if args.relay_saturation:
+            state2 = f'/peers/{args.peer2}/sys/status/state'
+            if not check('second peer online', wait_event(dev, state2,
+                                                          lambda: dev.value(state2) is not None, 90,
+                                                          'the second peer under /peers')):
+                return 1
         test_relay(dev, host, port, args.peer, args.peer_image or args.image, args.envelope_timeout)
         if args.relay_saturation:
             test_relay_saturation(dev, host, port, args.peer, args.peer2, args.envelope_timeout)
