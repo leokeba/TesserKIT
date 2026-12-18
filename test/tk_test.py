@@ -346,6 +346,24 @@ class XtensaAjPath(unittest.TestCase):
             self.assertIn('-isystem', argv)
             self.assertEqual(argv[argv.index('-isystem') + 1], os.path.join(local, 'src'))
 
+    def test_local_copy_comes_before_the_build_globs(self):
+        # Scenario: both copies are there -- the local one TK_CMAKE_ARGS names
+        # and a build's _deps copy, whose glob still works where downloads do
+        # not stall. The step feeds aj[0] to -isystem, so it must be the one
+        # cmake_extra() names, before the globs, as the card's order says.
+        with tempfile.TemporaryDirectory() as d:
+            local = os.path.join(d, 'arduinojson-src')
+            os.makedirs(os.path.join(local, 'src'))
+            built = os.path.join(d, 'repo', 'build', '_deps', 'arduinojson-src', 'src')
+            os.makedirs(built)  # run_syntax keeps what is already there
+            opt = f'-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON={local}'
+            r, out, argv = run_syntax(d, opt)
+            self.assertEqual(r, 0)
+            self.assertIn('Xtensa syntax check (1 files)', out)
+            self.assertIn('-isystem', argv)
+            self.assertEqual(argv[argv.index('-isystem') + 1], os.path.join(local, 'src'))
+            self.assertNotIn(built, argv)  # the build's copy loses to the local one
+
 
 class GccImage(unittest.TestCase):
     def test_default_installs_cmake_only_when_missing(self):
