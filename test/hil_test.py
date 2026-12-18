@@ -1481,14 +1481,14 @@ class SerialCapture(unittest.TestCase):
         while not console_line() and time.time() < end:
             time.sleep(0.02)
         self.assertIn(b'a line during the transfer', got)  # the console's bytes reach the suite's reader
-        w = None
-        end = time.time() + 5
-        while w is None and time.time() < end:
-            try:
-                w = os.open(fout, os.O_WRONLY | os.O_NONBLOCK)
-            except OSError:
-                time.sleep(0.02)  # ENXIO until hil's relay opens its read side
-        self.assertIsNotNone(w, 'the relay never opened the requests FIFO')
+        # The relay's read side of the requests FIFO stays open once the pump
+        # has had a round: the suite's write-open succeeds whenever it comes.
+        # Before the fix hil closed it every round (b'' meant "no writer yet"),
+        # and this open raced a microsecond window — the 2026-12-18 hardware
+        # run's transfers died ENXIO on it. One open after the pump's rounds,
+        # no retry storm: it fails before the fix, passes after.
+        time.sleep(0.3)  # the pump's rounds run at ~20 ms on a quiet port
+        w = os.open(fout, os.O_WRONLY | os.O_NONBLOCK)
         req = b'{"id": 1, "op": "get", "path": "/sys/status/mac"}\n'
         end = time.time() + 5
         while time.time() < end:

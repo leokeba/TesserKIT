@@ -492,22 +492,26 @@ class SerialCapture:
             except OSError:
                 pass  # ENXIO until the suite opens it for writing
         if self._fwd_w is not None:
+            broken = False
             try:
                 req = os.read(self._fwd_w, 65536)
             except BlockingIOError:
                 req = None
             except OSError:
-                req = b''  # the FIFO broke: let go and retry its open
+                req, broken = b'', True
             if req:
                 self._port_write(req)
-            elif req is not None:
-                # No writer: the suite is not up yet, or gone — let the read
-                # side go and retry its open next round.
+            elif broken:
+                # The read side broke: let it go, the open retries next round.
                 try:
                     os.close(self._fwd_w)
                 except OSError:
                     pass
                 self._fwd_w = None
+            # b'' means no writer has opened the FIFO yet, or the suite is
+            # gone. The read side stays open either way: closing it every
+            # round made the suite's write-open race a microsecond window and
+            # fail ENXIO for ever (the 2026-12-18 hardware run's transfers).
         if self._fwd_q:
             self._flush_fwd()
 
