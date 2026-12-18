@@ -89,6 +89,33 @@ class Scripts(unittest.TestCase):
         self.assertIn('DONE pass=', out)  # it went on to the end
         self.assertEqual(rc, 0, out)  # a SKIP does not fail the run
 
+    def test_device_coredump_miss_recovers(self):
+        # The leading read misses and the reads after it answer: the route
+        # list serves GARBAGE (a 200 with a JSON content type and an HTML
+        # body, like the captive portal the 2026-12-06-2200 bench answered)
+        # first and repeats the last answer, so the first read misses and
+        # every read after it answers 'true'.  Before the fix the single
+        # leading read took the miss for absence and 'coredump_present_known'
+        # FAILed the run on it; the bounded retry must ride the miss out and
+        # the check PASSes.  The copy: the reason-settles case in
+        # test/e2e_transfers_test.py, the same first-read-misses-then-answers
+        # shape.
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/coredumpPresent': [GARBAGE, (200, 'application/json', b'true')]})
+        try:
+            rc, out = self.run_script('e2e_device.py', s.url, '--only', 'test_coredump')
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The bounded retry rides the leading miss out and reads the stored
+        # value: the check PASSes where a single read FAILed the run on the
+        # miss (the 2026-12-06-2200 shape), and no SKIP line is printed --
+        # the value is known.
+        self.assertIn('PASS coredump_present_known', out)
+        self.assertNotIn('FAIL coredump_present_known', out)
+        self.assertNotIn('SKIP coredump', out)
+        self.assertEqual(rc, 0, out)
+
     def test_device_no_args(self):
         # No URL: the usage block and a non-zero exit, as bench, hil,
         # e2e_secure and e2e_udp do -- not an IndexError from Device(args[0]).
