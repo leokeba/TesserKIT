@@ -1064,6 +1064,23 @@ class JoinNode(unittest.TestCase):
             moved = hil.join_node(boards, **kw)
         return moved, out.getvalue()
 
+    def join_with_room(self, boards, **kw):
+        """join_node with the bound given room, and the reason: what these
+        cases wait on is the fake reconnecting (its back() thread, 0.5 s),
+        which join_node sees over the board's change stream -- or over
+        polls, the stream's fallback and the serial path's only way -- but
+        bounds by a wall clock (`wait`, 120 s by default), and the reads on
+        the way can stall on a loaded machine. On 2026-12-08 (load average
+        4-5) every status read to the fake missed -- over urlopen's 5 s
+        timeout -- and the bound ran out before one read could see the
+        restored bssid: join_node's sys.exit 'not on <bssid> after 120 s'
+        took test_quiet_says_only_what_it_moved down. 600 s is 5x the
+        default, room for a loaded machine to answer one read again; on a
+        healthy machine the first read sees the reconnect and the run takes
+        seconds."""
+        kw.setdefault('wait', 600)
+        return self.join(boards, **kw)
+
     def test_already_there_is_left_alone(self):
         f = self.fake(bssid=self.NODE)
         moved, out = self.join([f.board], bssid=self.NODE.upper())  # case doesn't matter
@@ -1073,7 +1090,7 @@ class JoinNode(unittest.TestCase):
 
     def test_elsewhere_is_pinned_and_waited_for(self):
         here, there = self.fake(bssid=self.NODE), self.fake()
-        moved, out = self.join([here.board, there.board], bssid=self.NODE)
+        moved, out = self.join_with_room([here.board, there.board], bssid=self.NODE)
         self.assertEqual(moved, 1)
         self.assertEqual(here.pins, [])
         # The network it is on, by its SSID (quoted), its BSSID only.
@@ -1098,17 +1115,7 @@ class JoinNode(unittest.TestCase):
 
     def test_quiet_says_only_what_it_moved(self):
         here, there = self.fake(bssid=self.NODE), self.fake()
-        # Room, with the reason: what the run waits on is an event -- the
-        # fake reconnecting (its back() thread, 0.5 s) -- seen by join_node's
-        # polls, but bounded by a wall clock (wait, 120 s by default). On
-        # 2026-12-08 (load average 4-5) every status read to the fake missed
-        # -- over urlopen's 5 s timeout -- and the bound ran out before one
-        # poll could see the restored bssid: join_node's sys.exit 'not on
-        # <bssid> after 120 s' took this case down. 600 s is 5x the default,
-        # room for a loaded machine to answer one poll again; on a healthy
-        # machine the first poll sees it and the run takes seconds.
-        moved, out = self.join([here.board, there.board], bssid=self.NODE,
-                               quiet=True, wait=600)
+        moved, out = self.join_with_room([here.board, there.board], bssid=self.NODE, quiet=True)
         self.assertEqual(moved, 1)
         self.assertNotIn(here.board['name'], out)
         self.assertIn(there.board['name'], out)
@@ -1132,7 +1139,7 @@ class JoinNode(unittest.TestCase):
     def test_with_a_port_the_pin_goes_over_serial(self):
         f = self.fake()
         b = self.with_port(f)
-        moved, out = self.join([b], bssid=self.NODE)
+        moved, out = self.join_with_room([b], bssid=self.NODE)
         self.assertEqual(moved, 1)
         # The keyed path as is: an envelope carries it in JSON, not in a URL.
         self.assertEqual(f.pins, [('/sys/network/wifi/networks/LE SAMPLE/bssid', self.NODE)])
