@@ -76,9 +76,11 @@ fails (`tesserkit: couldn't join "<ssid>": wrong password? (reason 202)`);
 a log starting later leaves a board that dies during wait_up (never answers)
 with none. A board whose port will not open (no pyserial, the port gone) is
 said with a line and left out: the log is evidence, not a gate. The capture
-owns a board's port while it runs: serial_pin and the transfers suite (which
-hands the gateway's port to e2e_transfers.py) pause it while their
-envelopes are on it, and the log goes on after, the gap marked.
+owns a board's port while it runs: serial_pin pauses it while its envelopes
+are on it, and the log goes on after, the gap marked. The transfers suite
+shares it instead — hil stays the port's one reader and relays it over two
+FIFOs to e2e_transfers.py (--shared-in/--shared-out) — so the console log
+goes on through the uploads, no gap where a failure names its reason code.
 Exit status: 0 when every suite passed and no board fell below the floor.
 """
 import glob
@@ -337,10 +339,16 @@ class SerialCapture:
     One reader owns a port alone: two readers on one tty split its bytes,
     which would break the envelope protocol of whoever else opens it
     (serial_pin, e2e_transfers' upload). So the capture owns the port while
-    it runs, and whoever needs it next pauses the capture and resumes it
-    after; the log marks the gap, so a quiet stretch is never mistaken for
-    a board that said nothing. A read error ends the capture with a marker —
-    the log is evidence, not a gate, and never fails the run."""
+    it runs. serial_pin pauses it and resumes it after, the log marking the
+    gap; the transfers suite shares it instead (share()): hil stays the
+    port's one reader and relays it over two FIFOs to e2e_transfers.py, so
+    the log goes on through the uploads — the suite whose failures most need
+    the console (a firmware upload's reason code is named on it) had a
+    "--- paused" gap exactly where the evidence is (2193e2a). A read error
+    ends the capture with a marker — the log is evidence, not a gate, and
+    never fails the run."""
+
+    FWD_LIMIT = 4 << 20  # console bytes held for a shared reader that is not reading
 
     def __init__(self, b, work):
         self.name = b['name']
@@ -351,6 +359,13 @@ class SerialCapture:
         self.thread = None
         self.s = None
         self.f = None
+        self._share_in = None   # FIFO the suite's reader takes the console from
+        self._share_out = None  # FIFO the suite's requests come from
+        self._fwd_r = None      # its write side, None until it opens
+        self._fwd_w = None      # its read side, None until it opens
+        self._fwd_q = bytearray()
+        self._fwd_dead = False
+        self._saved_timeout = None
 
     def start(self):
         """Open the port and start the log. Whatever the open raises goes to
@@ -365,6 +380,7 @@ class SerialCapture:
     def stop(self):
         """Let the pump drain what is left (the last lines before a suite
         ends are the ones a failure names), then close the port and the log."""
+        self.unshare()
         self._quiet()
         if self.f:
             self._mark(f'--- ended {time.strftime("%Y-%m-%d %H:%M:%S")} ---')
@@ -396,6 +412,155 @@ class SerialCapture:
         self._mark('--- resumed ---')
         self._spawn()
 
+    def share(self, work):
+        """Hand the console to a suite's script without a pause: hil stays the
+        port's one reader and relays it over two FIFOs — <work>/serial-<name>.to-script
+        (the console, for the script's --shared-in) and serial-<name>.from-script
+        (the script's requests, for --shared-out). The log goes on through the
+        suite: one reader owns the port, and the two get its bytes from hil,
+        never from the tty. Returns the two paths."""
+        self.unshare()
+        self._share_in = os.path.join(work, f'serial-{self.name}.to-script')
+        self._share_out = os.path.join(work, f'serial-{self.name}.from-script')
+        for p in (self._share_in, self._share_out):
+            if os.path.exists(p):
+                os.unlink(p)
+            os.mkfifo(p)
+        self._fwd_q = bytearray()
+        self._fwd_dead = False
+        # The pump's writes of the suite's requests are bounded: a board that
+        # stopped reading must not block the pump (and the log) for ever.
+        if self._saved_timeout is None:
+            self._saved_timeout = getattr(self.s, 'timeout', None)
+        try:
+            self.s.timeout = 0.02
+            self.s.write_timeout = 15
+        except (AttributeError, TypeError):
+            pass
+        return self._share_in, self._share_out
+
+    def unshare(self):
+        """Stop relaying and remove the FIFOs (stop() and main()'s transfers
+        finally do). The pump lets the FIFO descriptors go on its next round;
+        this waits for that, so one thread closes each."""
+        if self._share_in is None:
+            return
+        self._fwd_dead = True
+        end = time.time() + 2
+        while time.time() < end and (self._fwd_r is not None or self._fwd_w is not None):
+            time.sleep(0.01)
+        self._close_relay()
+        for p in (self._share_in, self._share_out):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        self._share_in = self._share_out = None
+        self._fwd_q = bytearray()
+        if self._saved_timeout is not None:
+            try:
+                self.s.timeout = self._saved_timeout
+            except (AttributeError, TypeError):
+                pass
+            self._saved_timeout = None
+
+    def _close_relay(self):
+        for attr in ('_fwd_r', '_fwd_w'):
+            fd = getattr(self, attr)
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                setattr(self, attr, None)
+
+    def _relay(self):
+        """Service the shared console one round: the suite's requests to the
+        port, then the console's queued bytes to the suite. A FIFO side that
+        is not up yet is retried next round (a write-open of a FIFO is ENXIO
+        until its reader opens it); a relay that breaks ends itself with a
+        marker — the log goes on, as always: the capture is evidence, not a
+        gate."""
+        if self._share_in is None:
+            return
+        if self._fwd_dead:
+            self._close_relay()
+            return
+        if self._fwd_w is None:
+            try:
+                self._fwd_w = os.open(self._share_out, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:
+                pass  # ENXIO until the suite opens it for writing
+        if self._fwd_w is not None:
+            try:
+                req = os.read(self._fwd_w, 65536)
+            except BlockingIOError:
+                req = None
+            except OSError:
+                req = b''  # the FIFO broke: let go and retry its open
+            if req:
+                self._port_write(req)
+            elif req is not None:
+                # No writer: the suite is not up yet, or gone — let the read
+                # side go and retry its open next round.
+                try:
+                    os.close(self._fwd_w)
+                except OSError:
+                    pass
+                self._fwd_w = None
+        if self._fwd_q:
+            self._flush_fwd()
+
+    def _port_write(self, data):
+        """The suite's request bytes to the port. A write the port does not
+        take in 15 s (share()'s write_timeout) or a port that went ends the
+        relay with a marker: the script's envelopes then time out as
+        no_reply, and the log says why."""
+        try:
+            self.s.write(data)
+        except Exception as e:  # OSError, or pyserial's SerialTimeoutException
+            self._mark(f"--- the console took the suite's write not ({e}): the relay ends ---")
+            self._fwd_dead = True
+
+    def _relay_in(self, data):
+        """A chunk the console said: to the suite's reader too, non-blocking,
+        and what it has not read waits in the queue (bounded: a suite that
+        stops reading must not grow hil's memory for ever)."""
+        if self._share_in is None or self._fwd_dead:
+            return
+        self._fwd_q += data
+        if len(self._fwd_q) > self.FWD_LIMIT:
+            del self._fwd_q[:len(self._fwd_q) - self.FWD_LIMIT]  # the oldest bytes go first
+        self._flush_fwd()
+
+    def _flush_fwd(self):
+        if self._fwd_dead or not self._fwd_q:
+            return
+        if self._fwd_r is None:
+            try:
+                self._fwd_r = os.open(self._share_in, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                return  # ENXIO until the suite opens it for reading: the queue holds the bytes
+        while self._fwd_q:
+            try:
+                n = os.write(self._fwd_r, self._fwd_q)
+            except BlockingIOError:
+                return  # the suite has not read yet: the queue holds the rest
+            except BrokenPipeError:
+                # The suite is gone: let the write side go, so a later
+                # reader can open it; the queue holds what is left, bounded.
+                try:
+                    os.close(self._fwd_r)
+                except OSError:
+                    pass
+                self._fwd_r = None
+                return
+            except OSError as e:
+                self._mark(f"--- the shared console's reader broke ({e}): the relay ends ---")
+                self._fwd_dead = True
+                return
+            del self._fwd_q[:n]
+
     def _spawn(self):
         self.thread = threading.Thread(target=self._pump, daemon=True, name=f'serial-{self.name}')
         self.thread.start()
@@ -417,9 +582,11 @@ class SerialCapture:
         buf = b''
         try:
             while not self.stop_evt.is_set() or self.s.in_waiting:
+                self._relay()  # a shared console: the suite's requests and queued bytes
                 data = self.s.read(max(1, self.s.in_waiting))
                 if not data:
                     continue  # a read timeout: recheck the stop event
+                self._relay_in(data)
                 buf += data
                 while b'\n' in buf:
                     line, buf = buf.split(b'\n', 1)
@@ -889,16 +1056,22 @@ def main():
         if peer.get('build', 'full') != gw.get('build', 'full'):
             cmd += ['--peer-image', images.get(peer.get('build', 'full'),
                                                os.path.join(work, f"build-{peer.get('build', 'full')}", 'tesserkit_full.bin'))]
-        if gw.get('port'):
-            cmd += ['--serial', gw['port'], '--serial-open', gw.get('serialOpen', 'keep')]
         cap = SERIAL_LOGS.get(gw['port']) if gw.get('port') else None
         if cap:
-            cap.pause()  # e2e_transfers' upload opens the port: two readers would split its bytes
+            # One reader feeds the log and the suite: hil keeps the port and
+            # relays it over two FIFOs (SerialCapture.share), so the console
+            # log goes on through the uploads — a firmware upload's failure
+            # names its reason code on the console, and 2193e2a's pause left
+            # a gap exactly where the evidence is.
+            shared = cap.share(work)
+            cmd += ['--shared-in', shared[0], '--shared-out', shared[1]]
+        elif gw.get('port'):
+            cmd += ['--serial', gw['port'], '--serial-open', gw.get('serialOpen', 'keep')]
         try:
             suite('transfers', cmd, boards, floors, work)
         finally:
             if cap:
-                cap.resume()
+                cap.unshare()
     if len(boards) >= 2 and want('udp'):
         suite('udp', ['test/e2e_udp.py'] + [b['url'] for b in boards], boards, floors, work)
     broker = cfg.get('broker')

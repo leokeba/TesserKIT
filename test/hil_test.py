@@ -11,7 +11,9 @@ import http.server
 import io
 import json
 import os
+import select
 import socket
+import stat
 import struct
 import sys
 import tempfile
@@ -1370,11 +1372,13 @@ class CoredumpSweep(unittest.TestCase):
 class FakePort:
     """A serial port that says what it is fed: read() hands out the queued
     bytes and, when empty, waits a moment and returns b'' — like a real port
-    with a timeout, which is what open_serial gives (0.1 s)."""
+    with a timeout, which is what open_serial gives (0.1 s). write() records
+    what a console shared with a suite (SerialCapture.share) puts on it."""
 
     def __init__(self):
         self.q = b''
         self.closed = False
+        self.written = []
 
     def feed(self, text):
         self.q += text.encode() if isinstance(text, str) else text
@@ -1389,6 +1393,10 @@ class FakePort:
             return data
         time.sleep(0.02)
         return b''
+
+    def write(self, data):
+        self.written.append(bytes(data))
+        return len(data)
 
     def close(self):
         self.closed = True
@@ -1439,6 +1447,72 @@ class SerialCapture(unittest.TestCase):
         self.assertRegex(text, r"(?m)^\d\d:\d\d:\d\d tesserkit: couldn't join")  # timestamped
         self.assertNotIn('\r', text)  # \r stripped, as serial_log.py does
         self.assertTrue(port.closed)  # the port is closed with the capture
+
+    def test_share_keeps_the_log_whole_and_relays_both_ways(self):
+        # Scenario: the transfers suite shares the gateway's console
+        # (SerialCapture.share, card hil-transfers-console-fd): hil stays the
+        # port's one reader and relays it over two FIFOs, so the log goes on
+        # through the suite — no pause marker, and the suite's window holds
+        # what the board said (an upload's failure names its reason code
+        # there). The board's lines must reach the suite's reader and the
+        # suite's requests the port. Before, the capture paused and the log
+        # marked the gap (2193e2a).
+        port = FakePort()
+        hil.open_console = lambda p, mode='keep': port
+        cap = hil.SerialCapture({'name': 'B', 'port': '/dev/fake-b'}, self.tmp.name)
+        cap.start()
+        fin, fout = cap.share(self.tmp.name)
+        self.assertTrue(stat.S_ISFIFO(os.stat(fin).st_mode))
+        self.assertTrue(stat.S_ISFIFO(os.stat(fout).st_mode))
+        reader = os.open(fin, os.O_RDONLY | os.O_NONBLOCK)
+        got = b''
+
+        def console_line():
+            nonlocal got
+            r, _, _ = select.select([reader], [], [], 0.05)
+            if r:
+                chunk = os.read(reader, 65536)
+                if chunk:
+                    got += chunk
+            return b'a line during the transfer' in got
+
+        port.feed("tesserkit: a line during the transfer\r\n")
+        end = time.time() + 5
+        while not console_line() and time.time() < end:
+            time.sleep(0.02)
+        self.assertIn(b'a line during the transfer', got)  # the console's bytes reach the suite's reader
+        w = None
+        end = time.time() + 5
+        while w is None and time.time() < end:
+            try:
+                w = os.open(fout, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                time.sleep(0.02)  # ENXIO until hil's relay opens its read side
+        self.assertIsNotNone(w, 'the relay never opened the requests FIFO')
+        req = b'{"id": 1, "op": "get", "path": "/sys/status/mac"}\n'
+        end = time.time() + 5
+        while time.time() < end:
+            try:
+                os.write(w, req)
+            except (BrokenPipeError, BlockingIOError):
+                pass  # hil's relay is not reading yet
+            if any(req in d for d in port.written):
+                break
+            time.sleep(0.02)
+        self.assertTrue(any(req in d for d in port.written), str(port.written))
+        os.close(reader)
+        os.close(w)
+        port.feed("tesserkit: a line after the suite\r\n")
+        cap.unshare()
+        cap.stop()
+        with open(cap.path) as f:
+            text = f.read()
+        self.assertNotIn('--- paused', text)  # no gap: the log went on through the suite
+        self.assertIn('a line during the transfer', text)
+        self.assertIn('a line after the suite', text)
+        self.assertIn('--- ended', text)
+        self.assertFalse(os.path.exists(fin))  # the FIFOs are removed with the share
+        self.assertFalse(os.path.exists(fout))
 
 
 class ConsoleLogsInMain(unittest.TestCase):
@@ -1575,36 +1649,62 @@ class ConsoleLogsInMain(unittest.TestCase):
         with open(path) as f:
             self.assertIn('boot chatter on /dev/fake-b', f.read())
 
-    def test_the_transfers_suite_owns_the_gateway_port(self):
-        # Scenario: the transfers suite hands the gateway's port to
-        # e2e_transfers.py (--serial): its upload's envelopes and the
-        # gateway's console capture must not meet on the port. The suite
-        # sees the capture paused (its marker in the log), the log goes on
-        # after it, and the other board's log is untouched by all this.
+    def test_the_transfers_suite_shares_the_gateway_port(self):
+        # Scenario: the transfers suite shares the gateway's console
+        # (SerialCapture.share, card hil-transfers-console-fd) instead of
+        # taking the port over (2193e2a's pause): the suite's cmd carries the
+        # two FIFOs hil relays through and never opens the port itself, the
+        # capture never paused — the log has no gap where an upload's failure
+        # would name its reason code — the board's line during the suite
+        # reaches both the log and the suite's reader, and the FIFOs are gone
+        # when the run ends. The other board's log is untouched by all this.
         ports = {'/dev/fake-b': FakePort(), '/dev/fake-c': FakePort()}
         hil.open_console = lambda p, mode='keep': ports[p]
         during = []
+        seen = []
+        fifo_paths = []
 
         def suite(name, cmd, boards, floors, work):
             self.calls.append('suite:' + name)
             if name == 'transfers':
-                self.assertIn('--serial', cmd)  # the suite does take the port over
+                ins = [cmd[i + 1] for i, a in enumerate(cmd) if a == '--shared-in']
+                outs = [cmd[i + 1] for i, a in enumerate(cmd) if a == '--shared-out']
+                self.assertEqual(len(ins), 1, cmd)
+                self.assertEqual(len(outs), 1, cmd)
+                self.assertTrue(stat.S_ISFIFO(os.stat(ins[0]).st_mode))
+                self.assertTrue(stat.S_ISFIFO(os.stat(outs[0]).st_mode))
+                self.assertNotIn('--serial', cmd)  # the suite does not open the port
+                fifo_paths.extend(ins + outs)
                 with open(os.path.join(self.tmp.name, 'serial-B.log')) as f:
                     during.append(f.read())
                 ports['/dev/fake-b'].feed("tesserkit: a line during the transfer\r\n")
+                reader = os.open(ins[0], os.O_RDONLY | os.O_NONBLOCK)
+                got = b''
+                end = time.time() + 5
+                while time.time() < end and b'a line during the transfer' not in got:
+                    r, _, _ = select.select([reader], [], [], 0.05)
+                    if r:
+                        chunk = os.read(reader, 65536)
+                        if chunk:
+                            got += chunk
+                seen.append(got)
+                os.close(reader)
 
         hil.suite = suite
         rc, out = self.run_hil(self.cfg())
         self.assertEqual(rc, 0, out)
         self.assertIn('suite:transfers', self.calls)
-        self.assertIn('--- paused', during[0])  # the capture yielded to the suite
+        self.assertIn(b'a line during the transfer', seen[0])  # the relay fed the suite's reader
+        self.assertNotIn('--- paused', during[0])  # no gap: the log went on through the suite
         with open(os.path.join(self.tmp.name, 'serial-B.log')) as f:
             text = f.read()
-        self.assertIn('--- resumed', text)
-        self.assertIn("tesserkit: a line during the transfer", text)  # the log goes on after
+        self.assertIn("tesserkit: a line during the transfer", text)
+        self.assertNotIn('--- paused', text)
         self.assertIn('--- ended', text)
         with open(os.path.join(self.tmp.name, 'serial-C.log')) as f:
             self.assertNotIn('--- paused', f.read())  # the peer's log was never touched
+        for p in fifo_paths:
+            self.assertFalse(os.path.exists(p), f'{p} outlived the share')
 
 
 class PinYieldsThePort(unittest.TestCase):
