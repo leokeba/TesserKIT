@@ -67,14 +67,16 @@ printed, decoded into the report when an ELF of the run's builds matches it,
 and cleared, with "board X had a stored core dump from an earlier image" noted
 in the summary; a dump stored after the suites start is the run's own and
 fails as before.
-During the suites every board's console is kept, timestamped, read-only, in
-the work dir as serial-<board>.log, on passes as well as failures: the
-2026-12-02 restart_back failure could not name its reason code afterwards
-with no console capture, and the board names it itself when a join fails
-(`tesserkit: couldn't join "<ssid>": wrong password? (reason 202)`). A
-board whose port will not open (no pyserial, the port gone) is said with a
-line and left out: the log is evidence, not a gate. The capture owns a
-board's port while it runs: serial_pin and the transfers suite (which
+Each board's console starts right after its flash — esptool owns the
+port during the flash — and is kept through the suites, timestamped,
+read-only, in the work dir as serial-<board>.log, on passes as well as
+failures: the 2026-12-02 restart_back failure could not name its reason code
+afterwards with no console capture, and the board names it itself when a join
+fails (`tesserkit: couldn't join "<ssid>": wrong password? (reason 202)`);
+a log starting later leaves a board that dies during wait_up (never answers)
+with none. A board whose port will not open (no pyserial, the port gone) is
+said with a line and left out: the log is evidence, not a gate. The capture
+owns a board's port while it runs: serial_pin and the transfers suite (which
 hands the gateway's port to e2e_transfers.py) pause it while their
 envelopes are on it, and the log goes on after, the gap marked.
 Exit status: 0 when every suite passed and no board fell below the floor.
@@ -432,27 +434,37 @@ class SerialCapture:
         self.f.write(f'{time.strftime("%H:%M:%S")} {text}\n')
 
 
-SERIAL_LOGS = {}  # port -> SerialCapture: main() starts one per board before the suites
+SERIAL_LOGS = {}  # port -> SerialCapture: main() starts one per board after its flash, before the suites
+
+
+def start_serial_log(b, work):
+    """One board's console log (SerialCapture), right after its flash:
+    esptool owns the port during the flash, and the log starts when it is
+    free — before wait_up, so a board that dies there (never answers)
+    leaves its boot output in the log instead of nothing. Returns the
+    capture, None for a board without a port or one whose port will not
+    open (said with a line: the log is evidence, not a gate)."""
+    if not b.get('port'):
+        return None
+    cap = SerialCapture(b, work)
+    try:
+        cap.start()
+    except (OSError, ValueError, ImportError) as e:
+        log(f'  {b["name"]}: no console log ({e})')
+        return None
+    SERIAL_LOGS[cap.port] = cap
+    return cap
 
 
 def start_serial_logs(boards, work):
-    """One console log per board with a port, kept through the suites
-    (SerialCapture): the run's evidence for whatever the board says after
-    the flash — a join failure's reason code, a restart's cause — on passes
-    as well as failures. A board whose port will not open is said with a
-    line and left out: the log is evidence, not a gate."""
+    """Every board's console log at once, for a run that flashes nothing
+    (--skip-flash): main() starts them right after each board's flash
+    itself when it flashes. Kept through the suites (SerialCapture): the
+    run's evidence for whatever the board says after the flash — a join
+    failure's reason code, a restart's cause — on passes as well as
+    failures."""
     for b in boards:
-        if not b.get('port'):
-            continue
-        cap = SerialCapture(b, work)
-        try:
-            cap.start()
-        except (OSError, ValueError, ImportError) as e:
-            log(f'  {b["name"]}: no console log ({e})')
-            continue
-        SERIAL_LOGS[cap.port] = cap
-    if SERIAL_LOGS:
-        log(f'== console logs: {len(SERIAL_LOGS)} board(s) in {work} (serial-<board>.log)')
+        start_serial_log(b, work)
 
 
 def stop_serial_logs():
@@ -804,6 +816,15 @@ def main():
             image = images.get(b.get('build', 'full')) or os.path.join(work, f"build-{b.get('build', 'full')}",
                                                                        'tesserkit_full.bin')
             flash(b, image)
+            # The console log starts right after the board's flash, before
+            # wait_up: esptool owns the port during the flash, and a board
+            # that dies there (never answers) leaves its boot output in
+            # serial-<board>.log instead of nothing.
+            start_serial_log(b, work)
+    else:
+        start_serial_logs(boards, work)
+    if SERIAL_LOGS:
+        log(f'== console logs: {len(SERIAL_LOGS)} board(s) in {work} (serial-<board>.log)')
     log('== boards')
     wait_up(boards, cfg.get('settle', 60))
     global NODE
@@ -814,7 +835,6 @@ def main():
             time.sleep(15)  # the moved boards' routes and peers settle
     check_heap(boards, floors, 'boot')
     sweep_coredumps(boards, work)
-    start_serial_logs(boards, work)
 
     def want(n):
         return only is None or n in only

@@ -1427,12 +1427,13 @@ class ConsoleLogsInMain(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.calls = []
         self._saved = {}
-        for name in ('suite', 'wait_up', 'check_heap', 'fetch_siblings'):
+        for name in ('suite', 'wait_up', 'check_heap', 'fetch_siblings', 'flash'):
             self._saved[name] = getattr(hil, name)
         hil.suite = lambda name, cmd, boards, floors, work: self.calls.append('suite:' + name)
         hil.wait_up = lambda boards, settle: self.calls.append('wait_up')
         hil.check_heap = lambda boards, floors, after: self.calls.append('heap:' + after)
         hil.fetch_siblings = lambda work: (self.calls.append('siblings'), {})[1]
+        hil.flash = lambda board, image: self.calls.append('flash:' + board['name'])
         self._console = hil.open_console
         self._node = hil.NODE
         hil.NODE = None
@@ -1446,16 +1447,18 @@ class ConsoleLogsInMain(unittest.TestCase):
         hil.FAILURES.clear()
         self.tmp.cleanup()
 
-    def run_hil(self, cfg):
+    def run_hil(self, cfg, args=('--skip-build', '--skip-flash')):
         path = os.path.join(self.tmp.name, 'boards.json')
         with open(path, 'w') as f:
             json.dump(cfg, f)
         out = io.StringIO()
         argv = sys.argv
         try:
-            sys.argv = ['hil.py', path, '--skip-build', '--skip-flash']
+            sys.argv = ['hil.py', path, *args]
             with contextlib.redirect_stdout(out):
                 rc = hil.main()
+        except SystemExit as e:  # wait_up stops the run when a board never answers
+            rc = e.code
         finally:
             sys.argv = argv
         return rc, out.getvalue()
@@ -1501,6 +1504,49 @@ class ConsoleLogsInMain(unittest.TestCase):
         self.assertEqual(rc, 1, out)  # … and a failing run keeps them too
         for name in ('B', 'C'):
             self.assertTrue(os.path.exists(os.path.join(self.tmp.name, f'serial-{name}.log')), out)
+
+    def test_a_board_that_never_answers_leaves_its_log(self):
+        # Scenario: the run flashes both boards and one never answers:
+        # wait_up gives up and stops the run, as it does after 210 s. The
+        # console log starts right after each board's flash — esptool owns
+        # the port during the flash — and before wait_up, so the board's
+        # boot output is in serial-<board>.log when the run stops there.
+        # Before, the capture started after wait_up and a board that died
+        # there left no log at all.
+        ports = {'/dev/fake-b': FakePort(), '/dev/fake-c': FakePort()}
+
+        def open_console(p, mode='keep'):
+            self.calls.append('open:' + p)
+            ports[p].feed(f'tesserkit: boot chatter on {p}\r\n')
+            return ports[p]
+
+        hil.open_console = open_console
+
+        def dying_wait_up(boards, settle):
+            self.calls.append('wait_up')
+            # the capture must hold the board's output by now: wait for the
+            # line, bounded, then stop the run as wait_up does
+            path = os.path.join(self.tmp.name, 'serial-B.log')
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                try:
+                    with open(path) as f:
+                        if 'boot chatter on /dev/fake-b' in f.read():
+                            break
+                except OSError:
+                    pass
+                time.sleep(0.05)
+            raise SystemExit('not on the network after 210 s: B, C')
+
+        hil.wait_up = dying_wait_up
+        rc, out = self.run_hil(self.cfg(), args=('--skip-build',))  # the flash path, hil.flash stubbed
+        self.assertIn('open:/dev/fake-b', self.calls)  # the capture opened before the run stopped
+        self.assertLess(self.calls.index('flash:B'), self.calls.index('open:/dev/fake-b'))
+        self.assertLess(self.calls.index('open:/dev/fake-b'), self.calls.index('wait_up'))
+        path = os.path.join(self.tmp.name, 'serial-B.log')
+        self.assertTrue(os.path.exists(path), out)
+        with open(path) as f:
+            self.assertIn('boot chatter on /dev/fake-b', f.read())
 
     def test_the_transfers_suite_owns_the_gateway_port(self):
         # Scenario: the transfers suite hands the gateway's port to
