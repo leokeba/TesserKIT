@@ -541,6 +541,33 @@ class HilMain(unittest.TestCase):
         self.assertNotIn('== siblings', out)  # no sibling fetch or build was started
         self.assertEqual(self.suites, [])
 
+    def test_build_only_needs_no_url(self):
+        # --build-only reaches no board, so a boards file without addresses
+        # is sound for it: the nightly bench builds from one and finds each
+        # board's URL by its MAC only after flashing. Requiring "url" here
+        # stopped its 2026-12-17 HIL before the build.
+        cfg = {
+            'work': self.tmp.name,
+            'builds': {'full': []},
+            'boards': [{'name': 'B', 'role': 'gateway',
+                        'mac': 'aa:bb:cc:dd:ee:ff', 'port': '/dev/null',
+                        'hostname': 'tesserkit-eeff', 'build': 'full'}],
+        }
+        path = os.path.join(self.tmp.name, 'boards.json')
+        with open(path, 'w') as f:
+            json.dump(cfg, f)
+        out = io.StringIO()
+        argv = sys.argv
+        try:
+            sys.argv = ['hil.py', path, '--build-only', '--skip-build']
+            with contextlib.redirect_stdout(out):
+                rc = hil.main()
+        finally:
+            sys.argv = argv
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertNotIn('missing "url"', out.getvalue())
+        self.assertEqual(self.suites, [])
+
     def test_wrong_role_is_a_boards_file_error(self):
         # A role spelled wrong is silently ignored by main()'s by_role: the
         # gateway/peer/ethernet/power pick finds nothing and suites are

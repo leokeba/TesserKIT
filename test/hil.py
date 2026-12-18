@@ -698,10 +698,13 @@ def suite(name, cmd, boards, floors, work, restart_after=None):
         time.sleep(15)  # the moved boards' routes and peers settle
 
 
-def validate_boards(cfg):
+def validate_boards(cfg, need_url=True):
     """The boards file's mistakes, one line each (empty when sound). Checked
     before any build: a missing MAC or port would show up after a 10-minute
-    build, or as a KeyError in the middle of a suite."""
+    build, or as a KeyError in the middle of a suite. `need_url` is false
+    for --build-only, which reaches no board: the nightly bench builds from a
+    boards file without addresses and finds each board's URL by its MAC only
+    after flashing (2026-12-17's HIL stopped here before building)."""
     problems = []
     boards = cfg.get('boards')
     if not isinstance(boards, list):
@@ -722,7 +725,7 @@ def validate_boards(cfg):
             problems.append(f'{name}: missing "mac"')
         if not b.get('port'):
             problems.append(f'{name}: missing "port"')
-        if not b.get('url'):
+        if need_url and not b.get('url'):
             problems.append(f'{name}: missing "url"')
         if b.get('serialOpen', 'keep') not in ('keep', 'release'):
             problems.append(f'{name}: serialOpen {b["serialOpen"]!r} is not keep or release')
@@ -748,7 +751,7 @@ def main():
         return 0
     with open(args[0]) as f:
         cfg = json.load(f)
-    problems = validate_boards(cfg)
+    problems = validate_boards(cfg, need_url='--build-only' not in args)
     if problems:
         for problem in problems:
             log(problem)
