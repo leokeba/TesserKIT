@@ -283,18 +283,20 @@ def mqtt_end(dev, token, name='mqtt'):
 SERIAL_OPEN = ('keep', 'release')
 
 
-def open_serial(port, mode='keep', baud=115200, timeout=0.1):
+def open_serial(port, mode='keep', baud=115200, timeout=0.1, write_timeout=None):
     """A board's console port, opened without resetting it when the board
     allows (docs/DEVELOPING.md, "Opening a port without a reset"). An ESP
     board resets through EN when RTS and DTR disagree. keep (the default)
     leaves both as the driver raises them, together, and keeps them so when
     the port closes (HUPCL cleared). release drops both before opening, DTR
-    first: the old way, which resets most boards on open."""
+    first: the old way, which resets most boards on open. write_timeout
+    bounds a write the line does not take (a full buffer: None, pyserial's
+    default, waits for ever); it raises serial.SerialTimeoutException."""
     import serial
     if mode not in SERIAL_OPEN:
         raise ValueError(f'serialOpen {mode!r} is none of ' + ', '.join(SERIAL_OPEN))
     s = serial.Serial()
-    s.port, s.baudrate, s.timeout = port, baud, timeout
+    s.port, s.baudrate, s.timeout, s.write_timeout = port, baud, timeout, write_timeout
     if mode == 'release':
         s.dtr = False
         s.rts = False

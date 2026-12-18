@@ -991,9 +991,18 @@ class PtyLine:
             try:
                 chunk = os.read(self.master, 4096)
             except OSError:
-                continue  # EIO while the slave is unopened: keep waiting for it
+                chunk = b''  # EIO: no slave is open (Linux)
             if not chunk:
-                return
+                # No slave open: Linux raises EIO, macOS reads b'' at once.
+                # The slave opens only after PtyLine() returns (the script
+                # opens the port) and closes when the script ends; returning
+                # here kills the reader before it ever sees data, and the
+                # undrained master fills, leaving the slave's write blocked
+                # for ever (write_timeout is None). Wait for a slave without
+                # spinning: a closed slave makes select() report readable at
+                # once, every time.
+                time.sleep(0.02)
+                continue
             if self.silent:
                 continue  # the line stays open and never answers: discard it
             buf += chunk
@@ -1019,12 +1028,19 @@ class PtyLine:
                     else:
                         reply['status'] = 'ok'
                         reply['body'] = {'chunk': req.get('size', 0), 'received': 0}
-                os.write(self.master, (json.dumps(reply) + '\n').encode())
+                try:
+                    os.write(self.master, (json.dumps(reply) + '\n').encode())
+                except OSError:
+                    continue  # the slave closed (the script ended)
 
     def stop(self):
         self.done.set()
+        # Join before closing the master: close() of an fd another thread is
+        # selecting on does not reliably wake it, and the fd number is reused
+        # at once, so the thread could select or read the next case's pty.
+        # The select's 0.1 s timeout ends the wait.
+        self.thread.join(timeout=2)
         try:
             os.close(self.master)
         except OSError:
             pass
-        self.thread.join(timeout=2)

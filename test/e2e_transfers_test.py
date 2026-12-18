@@ -2,6 +2,7 @@
 """Host cases for test/e2e_transfers.py against a device that isn't there or answers garbage: no board needed."""
 import importlib.util
 import os
+import pty
 import subprocess
 import sys
 import tempfile
@@ -197,6 +198,44 @@ class Scripts(unittest.TestCase):
         # retries' gaps); --serial-settle 0 skips the board-reset wait a host
         # pty does not need.
         self.assertLess(took, 5, out)
+
+    def test_transfers_serial_pty_stalled(self):
+        # A pty whose slave->master buffer is already full and whose master
+        # is never read: a write to the slave blocks for ever with pyserial's
+        # default write_timeout None (the 2026-12-18 hang, when PtyLine's
+        # reader thread had exited on an early EOF and the buffer filled).
+        # The script bounds each write with write_timeout (the envelope
+        # timeout) and reports the failed line as its envelope's status, so
+        # the checks fail at once with FAIL lines instead of hanging.
+        if importlib.util.find_spec('serial') is None:
+            self.skipTest('pyserial is not installed')
+        master, slave = pty.openpty()
+        path = os.ttyname(slave)
+        os.set_blocking(slave, False)
+        try:
+            while True:
+                try:
+                    os.write(slave, b'x' * 4096)
+                except BlockingIOError:
+                    break  # the pty buffer is full
+            s = Server({'/sys/status/state': ONLINE})
+            try:
+                t0 = time.time()
+                rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', path,
+                                          '--serial-settle', '0', '--read-gap', '0.05',
+                                          '--envelope-timeout', '0.2', timeout=10)
+                took = time.time() - t0
+            finally:
+                s.stop()
+        finally:
+            os.close(slave)
+            os.close(master)
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)  # it went on to the end
+        self.assertIn('FAIL serial: upload failed: write_timeout', out)
+        self.assertIn("FAIL serial: delete it: ('write_timeout', None)", out)
+        self.assertLess(took, 8, out)
 
     def test_transfers_serial_pty_working(self):
         # The serial line against a device that works like one for the

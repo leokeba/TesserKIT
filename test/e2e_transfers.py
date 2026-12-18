@@ -111,7 +111,11 @@ def wait_boot(dev, base, slot, timeout, what):
 
 class Serial:
     def __init__(self, port, mode='keep', timeout=15):
-        self.s = e2e.open_serial(port, mode)
+        # write_timeout: a line that stops taking bytes (a full buffer) fails
+        # the write with write_timeout -- a FAIL line through envelope() --
+        # instead of blocking in pyserial's write for ever, as it did when
+        # the host fake's pty master stopped draining (2026-12-18).
+        self.s = e2e.open_serial(port, mode, write_timeout=timeout)
         self.buf = b''
         self.next_id = 1
         self.timeout = timeout
@@ -120,13 +124,27 @@ class Serial:
         time.sleep(0.2)
         self.s.reset_input_buffer()
         self.buf = b''
-        self.s.write(b'\n')
+        self._write(b'\n')
+
+    def _write(self, data):
+        """Writes one line. Returns the status naming a write the line did
+        not take in time, or None when it went through."""
+        import serial
+        try:
+            self.s.write(data)
+        except serial.SerialTimeoutException:
+            return 'write_timeout'  # the line's buffer stayed full for write_timeout
+        except serial.SerialException:
+            return 'write_failed'
+        return None
 
     def envelope(self, fields, timeout=None):
         timeout = self.timeout if timeout is None else timeout
         rid = self.next_id
         self.next_id += 1
-        self.s.write(json.dumps({'id': rid, **fields}).encode() + b'\n')
+        failed = self._write(json.dumps({'id': rid, **fields}).encode() + b'\n')
+        if failed:
+            return failed, None
         end = time.time() + timeout
         while time.time() < end:
             self.buf += self.s.read(max(1, self.s.in_waiting))
