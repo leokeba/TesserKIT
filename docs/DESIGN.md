@@ -1877,6 +1877,7 @@ So `examples/idf/full` comes in three profiles, chosen with `-DPROFILE=<name>`, 
   −47 to −49 KB on every profile and target, ESP32-C3 included (local ESP-IDF 6.1).
   The nightly HIL passed in every suite on LTO builds of `classic` and `classic-gledopto` (2026-12-04), with the gateway's lowest heap 3 KB higher than without.
   Its IRAM functions stay in `.iram0.text`, and core dumps decode with functions and lines (§15 Flash room).
+- **The mDNS browse client is off in every example** (`CONFIG_MDNS_ENABLE_BROWSE=n`, 2026-12-18): espressif/mdns's browse client (≥ 1.16) takes about 13 KB of flash and neither TesserKIT nor TesserAPI browses or queries — they announce only (§5.2, §15 Flash room) — so applications announce the same way and set the option too.
 
 **Partition table** (`partitions/tesserkit_4mb.csv`, recommended): `nvs` 20 KB, `otadata`, `ota_0` and `ota_1` 1.94 MB each, `coredump` 64 KB.
 No filesystem, no `phy_init` (the PHY data is in the app by default).
@@ -2135,7 +2136,7 @@ Leo's rule applies throughout: keep features, make large ones optional, and save
 
 Without losing a feature:
 
-- **An announce-only mDNS responder** (done on branch `nightly/2026-12-05-mdns-responder`, measured 2026-12-05 in `full`/ESP32 on local ESP-IDF v6.1): `espressif/mdns` takes 35.9 KB there, TesserKIT's light responder 10.6 KB (the wire-format part 5,568 B), so choosing it over the default saves 25.4 KB; neither TesserKIT nor TesserAPI queries or browses (§5.2: the `.local` name, `_http` and `_tesser` with their TXT records).
+- **An announce-only mDNS responder** (done on branch `nightly/2026-12-05-mdns-responder`; measured in `full`/ESP32 on local ESP-IDF v6.1): `espressif/mdns` takes 39.7 KB with its browse client and 27.5 KB without it (2026-12-17), TesserKIT's light responder 10.6 KB (the wire-format part 5,568 B, 2026-12-05); neither TesserKIT nor TesserAPI queries or browses (§5.2: the `.local` name, `_http` and `_tesser` with their TXT records), so the examples turn the browse client off (`CONFIG_MDNS_ENABLE_BROWSE=n`, 2026-12-18, about 13 KB).
   It is a build option (`CONFIG_TESSERKIT_MDNS_LIGHT`) beside ESP-IDF's component (the default) and off; its protocol (`src/tesserkit/mdns_light`, on `mdns_wire`) is host-tested through a fake socket, its lwIP socket is in `platform/esp` (one UDP socket on 5353 per interface), and board verification is a separate card.
 - **Link-time optimisation of TesserKIT, TesserAPI and NowTP** (measured 2026-12-04: −48.5 KB on `full`/ESP32, 50 → 99 KB free; −47 to −49 KB on every profile, §11): `tesserkit_lto()` in `cmake/lto.cmake`, on in the examples since 2026-12-05 (§11).
   Bare `-flto` only: with `-flto=auto`, xtensa GCC 15.2 silently drops the LTO plugin when ESP-IDF's own `-fno-lto` is also on the link line.

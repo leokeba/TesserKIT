@@ -35,3 +35,5 @@ CONFIG_BTDM_CTRL_BLE_MAX_CONN=1
 # flash (about 7 KB; TesserUI 45411fa).
 CONFIG_TESSERUI_NO_FILES_UI=y
 CONFIG_TESSERUI_NO_EDITOR=y
+# The browse client (espressif/mdns >= 1.16) costs about 13 KB and TesserKIT never browses.
+CONFIG_MDNS_ENABLE_BROWSE=n

@@ -135,6 +135,8 @@ CONFIG_NOWTP_NO_STREAMS=y
 # Fi driver task (6656 B, 38% used) has no Kconfig knob — its size is inside
 # ESP-IDF's prebuilt library — so it stays.
 CONFIG_MDNS_TASK_STACK_SIZE=2964
+# The browse client (espressif/mdns >= 1.16) costs about 13 KB and TesserKIT never browses.
+CONFIG_MDNS_ENABLE_BROWSE=n
 CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=2204
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=1520
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=2584
