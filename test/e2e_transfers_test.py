@@ -93,7 +93,10 @@ class Scripts(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
-        self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
+        # The Files upload check names what happened like the firmware one
+        # (card files-roundtrip-wording): the half-answer's missing status,
+        # not a throughput quoted over the failed transfer.
+        self.assertIn('FAIL relay: upload failed: None', out)
         # The firmware check names what happened -- here the half-answer's
         # missing status -- instead of quoting bytes and a throughput over a
         # failed upload.
@@ -134,7 +137,10 @@ class Scripts(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
-        self.assertIn('FAIL serial: upload 20000 bytes to Files', out)
+        # The Files upload check names what happened like the firmware one
+        # (card files-roundtrip-wording): the half-answer's missing status,
+        # not a throughput quoted over the failed transfer.
+        self.assertIn('FAIL serial: upload failed: None', out)
         self.assertIn('SKIP serial: restartAfter put back', out)
         self.assertIn('SKIP serial: core dump', out)
         # The serial firmware check fails the same way the relay's does: the
@@ -175,7 +181,10 @@ class Scripts(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
-        self.assertIn('FAIL serial: upload 20000 bytes to Files', out)
+        # The Files upload check names what happened like the firmware one
+        # (card files-roundtrip-wording): the timeout's no_reply, not a
+        # throughput quoted over the failed transfer.
+        self.assertIn('FAIL serial: upload failed: no_reply', out)
         self.assertIn('SKIP serial: restartAfter put back', out)
         self.assertIn('SKIP serial: core dump', out)
         # The silent line's proof: the line stayed open and never answered, so
@@ -347,7 +356,10 @@ class Scripts(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
-        self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
+        # The Files upload check names what happened like the firmware one
+        # (card files-roundtrip-wording): the drop's no_reply, not a
+        # throughput quoted over the failed transfer.
+        self.assertIn('FAIL relay: upload failed: no_reply', out)
         self.assertIn('FAIL relay: firmware upload failed: no_reply', out)
 
     def test_transfers_relay_ws_drop(self):
@@ -394,12 +406,18 @@ class Scripts(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
-        self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
+        # The Files upload check names what happened like the firmware one
+        # (card files-roundtrip-wording): the drop's no_reply, not a
+        # throughput quoted over the failed transfer.
+        self.assertIn('FAIL relay: upload failed: no_reply', out)
         self.assertIn('FAIL relay: firmware upload failed: no_reply', out)
         # The drop's proof: the line stayed open and never answered, so the
         # timeout ended each envelope -- no_reply, not partial's (None, None).
         # No load can hide those lines; the bound is the runaway guard.
         self.assertIn("('no_reply', None)", out)
+        # The download check fails the same way: the timeout's no_reply in the
+        # name, no throughput quoted over the transfer that never answered.
+        self.assertIn('FAIL relay: download failed: no_reply', out)
         # Room, with the reason: on 2026-12-08 (load average 4-5) every read
         # to the fake missed -- over the 5 s read timeout, so None -- and the
         # script's three wall-clock waits rode out their bounds: peer online
@@ -486,7 +504,9 @@ class Scripts(unittest.TestCase):
             s.stop()
         self.assertNotEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
-        self.assertIn('FAIL relay: upload 20000 bytes to Files', out)
+        # The partial line's half-answer: the Files upload check names the
+        # missing status (card files-roundtrip-wording), like the firmware one.
+        self.assertIn('FAIL relay: upload failed: None', out)
         self.assertIn('relay: leg host<->gateway before: 4 of 4 lost; after: 4 of 4 lost', out)
 
 

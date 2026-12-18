@@ -297,15 +297,27 @@ def download(send, path, filename=None):
 def file_round_trip(send, base, label, size=20000):
     name = f'/e2e-{label}.bin'
     blob = os.urandom(size)
+    # The names say what happened: a failed upload or download moved no bytes,
+    # so it names the envelope's status instead of quoting a throughput over
+    # the timeout (the (status, body) evidence follows on the FAIL line); the
+    # bytes and throughput stay for a successful transfer (card
+    # files-roundtrip-wording, the same trade as upload-fail-message).
     t0 = time.time()
     status, body, _ = upload(send, base + '/sys/files/file', blob, filename=name)
-    up = size / 1024 / max(time.time() - t0, 1e-3)
-    check(f'{label}: upload {size} bytes to Files ({up:.1f} KB/s)', status == 'ok', (status, body))
+    if status == 'ok':
+        up = size / 1024 / max(time.time() - t0, 1e-3)
+        msg = f'{label}: upload {size} bytes to Files ({up:.1f} KB/s)'
+    else:
+        msg = f'{label}: upload failed: {status}'
+    check(msg, status == 'ok', (status, body))
     t0 = time.time()
     got, first = download(send, base + '/sys/files/file', filename=name)
-    down = size / 1024 / max(time.time() - t0, 1e-3)
-    check(f'{label}: download it back ({down:.1f} KB/s)', got == blob,
-          first if got is None else f'{len(got)} bytes, differ')
+    if got is None:
+        check(f'{label}: download failed: {first[0]}', False, first)
+    else:
+        down = size / 1024 / max(time.time() - t0, 1e-3)
+        check(f'{label}: download it back ({down:.1f} KB/s)', got == blob,
+              f'{len(got)} bytes, differ')
     status, body = send({'op': 'set', 'path': base + '/sys/files/delete', 'body': name})
     check(f'{label}: delete it', status == 'ok', (status, body))
 
