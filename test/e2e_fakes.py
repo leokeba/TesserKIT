@@ -92,10 +92,12 @@ class WsHandler(Handler):
     not JSON and then drops the connection; in 'drop' mode the line stays
     open and never answers, so every envelope waits its full timeout
     (test/e2e_transfers.py's --envelope-timeout keeps a host run short); in
-    'working' mode it answers the upload envelopes like a device would (the
-    opening with a chunk size, each data chunk with what it has received)
-    and half-answers everything else, so a successful upload can be seen
-    through to its check."""
+    'working' mode it works like a device for the file round trip and the
+    upload: the upload envelopes answered like a device would (the opening
+    with a chunk size, each data chunk with what it has received), the
+    uploaded bytes kept per file so a download of the same path answers with
+    them and a delete is answered ok, and everything else half-answered, so
+    a clean run can be seen through to its checks."""
 
     def answer(self):
         if (self.headers.get('Upgrade') or '').lower() == 'websocket':
@@ -129,6 +131,11 @@ class WsHandler(Handler):
                     self.recv_frame()
                 except (OSError, ConnectionError):
                     return
+        # The file names of the uploads and downloads this line opened: the
+        # data chunks and the later download requests carry the path but not
+        # the name, so each opening's name is remembered per path.
+        open_names = {}
+        dl_names = {}
         while True:
             try:
                 opcode, data = self.recv_frame()
@@ -141,17 +148,53 @@ class WsHandler(Handler):
             except ValueError:
                 continue
             reply = {'id': req.get('id')}
-            if ws_mode == 'working' and req.get('op') == 'upload':
-                # The upload like a device answers it: the opening with a
-                # chunk size, each data chunk with what it has received, so
-                # the last chunk ends the upload (e2e_transfers.py's upload()).
-                if 'offset' in req:
+            if ws_mode == 'working':
+                op = req.get('op')
+                if op == 'upload':
+                    # The upload like a device answers it: the opening with a
+                    # chunk size, each data chunk with what it has received,
+                    # so the last chunk ends the upload (e2e_transfers.py's
+                    # upload()).  The bytes are kept per (path, filename), so
+                    # a download of the same file can answer with them.
+                    if 'offset' in req:
+                        data = base64.b64decode(req.get('data') or '')
+                        key = (req.get('path'), open_names.get(req.get('path')))
+                        with self.server.lock:
+                            self.server.files[key] = self.server.files.get(key, b'') + data
+                        reply['status'] = 'ok'
+                        reply['body'] = {'received': req['offset'] + len(data)}
+                    else:
+                        open_names[req.get('path')] = req.get('filename')
+                        with self.server.lock:
+                            self.server.files[(req.get('path'), req.get('filename'))] = b''
+                        reply['status'] = 'ok'
+                        reply['body'] = {'chunk': req.get('size', 0), 'received': 0}
+                elif op == 'download':
+                    # The download like a device answers it: the file's bytes
+                    # from the offset, base64, the last one ending it
+                    # (e2e_transfers.py's download() reads 'data' until
+                    # 'end').  The whole remainder in one answer: the host
+                    # test's files are small.
+                    if 'filename' in req:
+                        dl_names[req.get('path')] = req['filename']
+                    with self.server.lock:
+                        blob = self.server.files.get(
+                            (req.get('path'), dl_names.get(req.get('path'))))
+                    if blob is None:
+                        reply['status'] = 'not_found'
+                    else:
+                        offset = req.get('offset', 0)
+                        reply['status'] = 'ok'
+                        reply['body'] = {'data': base64.b64encode(blob[offset:]).decode(),
+                                         'end': offset >= len(blob)}
+                elif op == 'set' and (req.get('path') or '').endswith('/sys/files/delete'):
+                    # The delete like a device answers it: ok, and the file
+                    # is gone (the script's delete set carries the name as
+                    # its body).
+                    with self.server.lock:
+                        for key in [k for k in self.server.files if k[1] == req.get('body')]:
+                            del self.server.files[key]
                     reply['status'] = 'ok'
-                    reply['body'] = {'received': req['offset']
-                                     + len(base64.b64decode(req.get('data') or ''))}
-                else:
-                    reply['status'] = 'ok'
-                    reply['body'] = {'chunk': req.get('size', 0), 'received': 0}
             self.send_frame(json.dumps(reply).encode())
 
     def _read_exact(self, n):
@@ -195,9 +238,9 @@ class WsServer(http.server.ThreadingHTTPServer):
     answers HTTP from `routes` like Server, and upgrades /ws (the device's
     WebSocket listens on its HTTP address) to a line that then half-answers
     every envelope (`ws='partial'`), garbles it and drops the connection
-    (`ws='garble'`), stays open and never answers (`ws='drop'`), or answers
-    the upload envelopes like a device and half-answers the rest
-    (`ws='working'`)."""
+    (`ws='garble'`), stays open and never answers (`ws='drop'`), or works
+    like a device for the file round trip and the upload and half-answers
+    the rest (`ws='working'`)."""
 
     daemon_threads = True
 
@@ -206,6 +249,7 @@ class WsServer(http.server.ThreadingHTTPServer):
         self.routes = dict(routes or {})
         self.default = default
         self.ws = ws
+        self.files = {}  # 'working' mode: the uploaded bytes, (path, filename) -> bytes
         self.lock = threading.Lock()
         self.counts = {}
         self.release = threading.Event()

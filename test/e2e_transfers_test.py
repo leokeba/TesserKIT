@@ -432,14 +432,14 @@ class Scripts(unittest.TestCase):
 
     def test_transfers_relay_ws_working(self):
         # The relay against a gateway that answers the WebSocket handshake and
-        # then answers the upload envelopes like a device would (the 'working'
-        # mode: the opening with a chunk size, each data chunk with what it
-        # received).  Everything else still half-answers, so the file
-        # round trip's download and delete checks fail and the run's end is
-        # not clean; what this covers is the success side of the wording: a
-        # successful upload keeps its bytes, time and throughput in the check
-        # name, which a failed upload no longer quotes (card
-        # upload-fail-message).
+        # then works like a device for the file round trip and the upload (the
+        # 'working' mode: the upload's opening with a chunk size and each data
+        # chunk with what it has received, the bytes kept per file so the
+        # download answers with them, the delete answered ok).  The run ends
+        # clean (rc 0); what this covers is the success side of the wording: a
+        # successful upload and download keep their bytes and throughput in
+        # the check name, which a failed one no longer quotes (cards
+        # upload-fail-message and files-roundtrip-wording).
         slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
         reason = [(200, 'application/json', b'"power-on"'), (200, 'application/json', b'"software"')]
         s = WsServer({'/peers/x/sys/status/state': JSON, '/peers/x/sys/firmware/slot': slot,
@@ -454,7 +454,20 @@ class Scripts(unittest.TestCase):
             finally:
                 s.stop()
         self.assertNotIn('Traceback', out)
+        self.assertEqual(rc, 0, out)  # the run ends clean
         self.assertIn('PASS relay: the peer boots the other slot', out)
+        # The file round trip's success side: the upload and the download keep
+        # their throughput in the PASS name (card files-roundtrip-wording),
+        # and the delete passes.
+        uploaded = [l for l in out.splitlines()
+                    if l.startswith('PASS relay: upload 20000 bytes to Files')]
+        self.assertEqual(len(uploaded), 1, out)
+        self.assertRegex(uploaded[0], r'^PASS relay: upload 20000 bytes to Files '
+                                      r'\(\d+\.\d KB/s\)')
+        downloaded = [l for l in out.splitlines() if l.startswith('PASS relay: download it back')]
+        self.assertEqual(len(downloaded), 1, out)
+        self.assertRegex(downloaded[0], r'^PASS relay: download it back \(\d+\.\d KB/s\)')
+        self.assertIn('PASS relay: delete it', out)
         passed = [l for l in out.splitlines() if l.startswith('PASS relay: firmware uploaded')]
         self.assertEqual(len(passed), 1, out)
         self.assertRegex(passed[0], r'^PASS relay: firmware uploaded, 16 bytes in \d+ s '
