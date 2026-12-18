@@ -152,6 +152,65 @@ class Scripts(unittest.TestCase):
         self.assertIn('DONE pass=', out)  # it went on to the end
         self.assertEqual(rc, 0, out)  # SKIPs do not fail the run
 
+    def test_device_persistence_miss_recovers(self):
+        # The leading read of each persistence check misses and the reads
+        # after it answer: the route list serves GARBAGE first and repeats
+        # the last answer, so a single leading read FAILed the run on the
+        # miss (the 2026-12-06-2200 shape) while the bounded retry recovers.
+        # The script's brightness level is random, so the fake echoes the
+        # write back: on_write captures the POST body and the brightness
+        # route answers it after two misses.  The copy: the reason-settles
+        # case in test/e2e_transfers_test.py, the same
+        # first-read-misses-then-answers shape.
+        class Routes(dict):
+            """The script's random brightness level, echoed back: the POST
+            that stores it answers the default 200, the first two GETs miss
+            (GARBAGE, like the captive portal the 2026-12-06-2200 bench
+            answered), the third answers the write on_write captured.  The
+            handler looks a route up for every method, so the first
+            brightness lookup -- the POST, which the script makes before it
+            reads -- must not miss.  Every other route passes through."""
+
+            def __init__(self, routes, writes):
+                super().__init__(routes)
+                self.writes = writes
+                self.reads = 0
+
+            def get(self, path, default=None):
+                if path == '/led/brightness':
+                    self.reads += 1
+                    if self.reads == 1:  # the POST that stores the level
+                        return super().get(path, default)
+                    if self.reads <= 3:  # the first two GETs miss
+                        return GARBAGE
+                    return (200, 'application/json', self.writes.get(path, b'null'))
+                return super().get(path, default)
+
+        writes = {}
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/status/uptime': [(200, 'application/json', b'100'),
+                                           (200, 'application/json', b'5')],
+                    '/sys/time/tz': (200, 'application/json', b'"EST5EDT"'),
+                    '/sys/status/resetReason': [GARBAGE, (200, 'application/json', b'"software"')]},
+                   on_write=lambda path, command, body: writes.setdefault(path, body))
+        s.routes = Routes(s.routes, writes)
+        try:
+            rc, out = self.run_script('e2e_device.py', s.url, '--only', 'test_persistence')
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The bounded retry rides the leading misses out and reads the stored
+        # level and reason: both checks PASS where a single read FAILed the
+        # run on the miss, and no SKIP line is printed -- the values are
+        # known.  A wrong echo would FAIL the script's own comparison and
+        # show in the exit status.
+        self.assertIn('PASS persisted_value', out)
+        self.assertIn('PASS reset_reason', out)
+        self.assertNotIn('SKIP persisted_value', out)
+        self.assertNotIn('SKIP reset_reason', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+        self.assertEqual(rc, 0, out)
+
     def test_device_no_args(self):
         # No URL: the usage block and a non-zero exit, as bench, hil,
         # e2e_secure and e2e_udp do -- not an IndexError from Device(args[0]).
