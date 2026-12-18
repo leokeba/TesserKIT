@@ -364,6 +364,26 @@ class XtensaAjPath(unittest.TestCase):
             self.assertEqual(argv[argv.index('-isystem') + 1], os.path.join(local, 'src'))
             self.assertNotIn(built, argv)  # the build's copy loses to the local one
 
+    def test_skips_when_no_arduinojson_anywhere(self):
+        # Scenario: no ArduinoJson to find: TK_CMAKE_ARGS names a directory
+        # without src/ (no headers there), or is unset -- and the build keeps
+        # no _deps. The step must keep its skip (rc 0, the skip line, the stub
+        # compiler never called) as it was before the fix: the local copy is
+        # added only when <p>/src exists.
+        with tempfile.TemporaryDirectory() as outer:
+            with tempfile.TemporaryDirectory(dir=outer) as d:
+                local = os.path.join(d, 'arduinojson-src')
+                os.makedirs(local)  # no src/ inside: not a find
+                opt = f'-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON={local}'
+                r1, out1, argv1 = run_syntax(d, opt)
+            with tempfile.TemporaryDirectory(dir=outer) as d:
+                r2, out2, argv2 = run_syntax(d, '')  # TK_CMAKE_ARGS unset
+            for r, out, argv in ((r1, out1, argv1), (r2, out2, argv2)):
+                self.assertEqual(r, 0)
+                self.assertIn('skipped', out)
+                self.assertNotIn('Xtensa syntax check (', out)
+                self.assertEqual(argv, [])  # the stub compiler was never called
+
 
 class GccImage(unittest.TestCase):
     def test_default_installs_cmake_only_when_missing(self):
