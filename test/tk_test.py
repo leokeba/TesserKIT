@@ -285,6 +285,68 @@ class GccCmakeArgs(unittest.TestCase):
             self.assertEqual(mounts, [f'{os.path.dirname(tk.KIT)}:/src'])
 
 
+def run_syntax(d, cmake_args, files=('a.cpp',)):
+    """tk.syntax_check() against a stand-in repository, with a stand-in Xtensa
+    compiler: HOME points at d/home, whose
+    .espressif/tools/xtensa-esp-elf/<v>/xtensa-esp-elf/bin/xtensa-esp32-elf-g++
+    is a stub logging its arguments (one per line) to d/argv and exiting 0, so
+    a case checks what the step feeds the compiler without one; the real
+    toolchain in the bench's ~/.espressif is out of the way. The repository is
+    d/repo with src/tesserkit/<files> (repo_kind's TesserKIT marker); cmake_args
+    is the TK_CMAKE_ARGS value the case sets. Returns (result, stdout, argv
+    lines)."""
+    home = os.path.join(d, 'home')
+    bindir = os.path.join(home, '.espressif', 'tools', 'xtensa-esp-elf',
+                          'esp-15.2.0', 'xtensa-esp-elf', 'bin')
+    os.makedirs(bindir)
+    stub = os.path.join(bindir, 'xtensa-esp32-elf-g++')
+    with open(stub, 'w') as f:
+        f.write('#!/bin/sh\nprintf \'%s\\n\' "$@" >> "$STUB_LOG"\nexit 0\n')
+    os.chmod(stub, 0o755)
+    repo = os.path.join(d, 'repo')
+    os.makedirs(os.path.join(repo, 'src', 'tesserkit'))
+    for name in files:
+        write_file(os.path.join(repo, 'src', 'tesserkit'), name, b'int main() {}\n')
+    log = os.path.join(d, 'argv')
+    saved = {k: os.environ.get(k) for k in ('HOME', 'TK_CMAKE_ARGS', 'STUB_LOG')}
+    os.environ.update(HOME=home, TK_CMAKE_ARGS=cmake_args, STUB_LOG=log)
+    try:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r = tk.syntax_check(repo)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    lines = open(log).read().splitlines() if os.path.exists(log) else []
+    return r, out.getvalue(), lines
+
+
+class XtensaAjPath(unittest.TestCase):
+    def test_arduinojson_from_tk_cmake_args(self):
+        # Scenario: the bench sets TK_CMAKE_ARGS to FetchContent's local copy
+        # of ArduinoJson (-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON=<p>, its
+        # headers at <p>/src) because its downloads stall, and the host build
+        # keeps no _deps beside it: syntax_check()'s two globs of
+        # build/_deps/arduinojson-src/src come up empty, so `tk check`'s Xtensa
+        # step skips on every bench run and the stricter -Wconversion pass
+        # never happens there. The step must find the ArduinoJson cmake_extra()
+        # names and compile with it instead of skipping.
+        with tempfile.TemporaryDirectory() as d:
+            local = os.path.join(d, 'arduinojson-src')
+            os.makedirs(os.path.join(local, 'src'))
+            opt = f'-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON={local}'
+            r, out, argv = run_syntax(d, opt)
+            self.assertEqual(r, 0)
+            self.assertIn('Xtensa syntax check (1 files)', out)
+            self.assertNotIn('skipped', out)
+            self.assertIn(os.path.join(d, 'repo', 'src', 'tesserkit', 'a.cpp'), argv)
+            self.assertIn('-isystem', argv)
+            self.assertEqual(argv[argv.index('-isystem') + 1], os.path.join(local, 'src'))
+
+
 class GccImage(unittest.TestCase):
     def test_default_installs_cmake_only_when_missing(self):
         # Scenario: CI's plain gcc:14 image, which has no cmake. The container

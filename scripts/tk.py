@@ -881,8 +881,17 @@ def syntax_check(repo):
     }[name]
     incs = ['-Isrc'] + [f'-I{sibling(d, path)}/src' for d in deps]
     if name != 'NowTP':
-        aj = (glob.glob(os.path.join(path, 'build', '_deps', 'arduinojson-src', 'src'))
-              + glob.glob(os.path.join(sibling('TesserAPI', path), 'build', '_deps', 'arduinojson-src', 'src')))
+        # ArduinoJson, where it is: FetchContent's local copy first ($TK_CMAKE_ARGS
+        # names it on a bench whose downloads stall; its headers are in <p>/src,
+        # and the host build keeps no _deps there), then the build's own copies.
+        aj = []
+        for a in cmake_extra():
+            if a.startswith('-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON='):
+                src = os.path.join(a.split('=', 1)[1], 'src')
+                if os.path.isdir(src):
+                    aj.append(src)
+        aj += (glob.glob(os.path.join(path, 'build', '_deps', 'arduinojson-src', 'src'))
+               + glob.glob(os.path.join(sibling('TesserAPI', path), 'build', '_deps', 'arduinojson-src', 'src')))
         if not aj:
             say('--- Xtensa syntax check: skipped (ArduinoJson comes with the host build: run tk test first)')
             return 0
