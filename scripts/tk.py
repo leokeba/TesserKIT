@@ -27,6 +27,8 @@ works too.
   tk restore BOARD FILE              a settings .json (over HTTP) or a whole-flash .bin
   tk wifi BOARD [SSID] [--serial]    save a Wi-Fi network on the board (the boards file's "wifi" by default)
   tk ota BOARD IMAGE.bin [--wait]    a firmware update over HTTP: no cable
+  tk fleet BRIDGE [--image FILE]... the nodes behind a board on USB, and each one's update to
+                                     the image of its own firmware (project and variant)
   tk log BOARD [--recent]            the device's log lines over the network
   tk watch BOARD PATH                a path's changes and events, live
   tk coredump BOARD [--serial] [--elf F]   fetch the stored core dump; without --elf, find the
@@ -1003,6 +1005,289 @@ def cmd_ota(a):
         say('  not back yet: `tk monitor` shows what it does')
 
 
+# ---- fleet: the nodes behind a USB bridge -----------------------------------
+# A board on USB that runs TesserKIT with NowTP (or UDP) mounts the nodes it
+# hears under /peers, and serves its tree on its console UART: tk reaches each
+# node through it, with TesserAPI's envelopes relayed (DESIGN.md section 5.4,
+# "Fleets"). An update sends each node the image of its own firmware: the same
+# project, the same variant (the build: a profile, a board), never another's.
+
+APP_DESC_MAGIC = 0xABCD5432
+
+
+def app_image(path):
+    """An app image's project, version and chip id, read from its descriptor
+    (esp_app_desc_t after the image header and the first segment's header)."""
+    if not os.path.exists(path):
+        die(f'{path}: no such file')
+    data = open(path, 'rb').read()
+    if len(data) < 128 or data[0] != 0xE9 or struct.unpack_from('<I', data, 32)[0] != APP_DESC_MAGIC:
+        die(f'{path} isn\'t an app image (a build\'s <project>.bin, or a release\'s non-factory .bin)')
+
+    def text(at, n):
+        return data[at:at + n].split(b'\0')[0].decode('utf-8', 'replace')
+    return {'path': path, 'data': data, 'version': text(48, 32), 'project': text(80, 32),
+            'chip': struct.unpack_from('<H', data, 12)[0]}
+
+
+def fleet_images(specs):
+    """--image FILE[=VARIANT]: the variant is the file's name by default, as
+    a release's asset names it (tesserkit-classic-gledopto-esp32.bin), which
+    is the variant a firmware built with fw.github() reports."""
+    images = []
+    for spec in specs or []:
+        path, _, variant = spec.partition('=')
+        img = app_image(path)
+        img['variant'] = variant or os.path.basename(path)
+        images.append(img)
+    return images
+
+
+def version_key(text):
+    """A version in semver order, as Firmware's compareVersions(): a leading
+    v ignored, a git describe suffix (-3-g1a2b3c4, -dirty) after its tag and
+    before the next; None if it isn't one."""
+    s = (text or '').strip()
+    s = s[1:] if s[:1] in ('v', 'V') else s
+    s = s.split('+', 1)[0]
+    dev = 0
+    if s.endswith('-dirty'):
+        s, dev = s[:-6], 1
+    m = re.match(r'^(.*)-(\d+)-g[0-9a-fA-F]+$', s)
+    if m:
+        s, dev = m.group(1), 1 + int(m.group(2))
+    m = re.match(r'^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-(.+))?$', s)
+    if not m:
+        return None
+    nums = tuple(int(x or 0) for x in m.group(1, 2, 3))
+    pre = m.group(4)
+    # A prerelease is before its release; identifiers compare as numbers or text.
+    pre_key = (1,) if pre is None else (0,) + tuple((0, int(p), '') if p.isdigit() else (1, 0, p)
+                                                    for p in pre.split('.'))
+    return nums + (pre_key, dev)
+
+
+def fleet_choose(node, images, named=False, by_project=False, force=False):
+    """The image for a node, or why none: (image, None) or (None, reason).
+    `node` has project, version and variant (None if its firmware predates
+    variants). Never another project's image, never another variant's."""
+    mine = [i for i in images if i['project'] == node.get('project')]
+    if not mine:
+        return None, f"no image of {node.get('project') or 'its firmware'}"
+    variant = node.get('variant')
+    if variant:
+        mine = [i for i in mine if i['variant'] == variant]
+        if not mine:
+            return None, f'no image of its variant ({variant})'
+    elif len(mine) > 1:
+        return None, 'too old to say its variant, and several images of its project'
+    elif not (named or by_project):
+        return None, 'too old to say its variant: name it with --only, or --by-project'
+    img = mine[0]
+    if force:
+        return img, None
+    have, new = version_key(node.get('version')), version_key(img['version'])
+    if have is not None and new is not None:
+        if have == new:
+            return None, 'up to date'
+        if have > new:
+            return None, f"newer ({node.get('version')})"
+    elif node.get('version') == img['version']:
+        return None, 'up to date'
+    return img, None
+
+
+class Line:
+    """The bridge's console, kept open for a whole run: one envelope at a
+    time, each sent once (an upload chunk sent twice isn't harmless)."""
+
+    def __init__(self, b):
+        self.b = b
+        self.s = open_serial(b)
+        self.s.write_timeout = 15
+        self.next_id = int(time.time()) % 100000 * 10
+
+    def call(self, env, timeout=20.0):
+        self.next_id += 1
+        env = dict(env, id=self.next_id)
+        try:
+            self.s.write(b'\n' + json.dumps(env).encode() + b'\n')
+        except Exception as e:  # serial.SerialTimeoutException and the like
+            return {'status': 'write_failed', 'body': {'message': str(e)}}
+        buf, end = b'', time.time() + timeout
+        while time.time() < end:
+            buf += self.s.read(max(1, self.s.in_waiting))
+            while b'\n' in buf:
+                line, buf = buf.split(b'\n', 1)
+                text = line.decode('utf-8', 'replace')
+                at = text.find('{"')  # log lines can share it
+                if at < 0:
+                    continue
+                try:
+                    msg = json.loads(text[at:])
+                except ValueError:
+                    continue
+                if msg.get('id') == self.next_id:
+                    return msg
+        return {'status': 'no_reply', 'body': None}
+
+    def close(self):
+        self.s.close()
+
+
+def fleet_nodes(call):
+    """The nodes under /peers, from the bridge's own tree (the schema view
+    at depth 1 asks no node): name, online, device id."""
+    r = call({'op': 'get', 'path': '/peers', 'view': 'schema', 'depth': 1}, 10)
+    if r.get('status') == 'not_found':
+        return []
+    if r.get('status') != 'ok':
+        die(f"/peers: {r.get('status')} {r.get('body')}")
+    out = []
+    for name, c in ((r.get('body') or {}).get('children') or {}).items():
+        if isinstance(c, dict) and c.get('type') == 'remote':
+            # "online": false only while the node is lost (TesserAPI's remote
+            # node stub, its DESIGN section 14.1); absent otherwise.
+            out.append({'name': name, 'online': c.get('online') is not False, 'id': c.get('id')})
+    return out
+
+
+def fleet_firmware(call, base):
+    """A node's /sys/firmware values (base '' for the bridge itself), or the
+    error's text."""
+    r = call({'op': 'get', 'path': base + '/sys/firmware', 'depth': 1}, 15)
+    if r.get('status') != 'ok' or not isinstance(r.get('body'), dict):
+        body = r.get('body')
+        why = body.get('message') if isinstance(body, dict) and body.get('message') else r.get('status')
+        return None, str(why)
+    fw = r['body']
+    return {'project': fw.get('project'), 'version': fw.get('version'), 'variant': fw.get('variant')}, None
+
+
+def fleet_upload(call, path, data, label=''):
+    """An upload in the device's chunks (the relay's when below /peers), each
+    sent once and a busy one again after a second: (status, message)."""
+    r = call({'op': 'upload', 'path': path, 'size': len(data), 'filename': 'firmware.bin'})
+    if r.get('status') != 'ok':
+        return r.get('status'), json.dumps(r.get('body'))
+    body = r.get('body') or {}
+    chunk, received = int(body.get('chunk') or 0), int(body.get('received') or 0)
+    if chunk <= 0:
+        return 'bad_reply', 'no chunk size in the upload\'s opening'
+    t0, shown = time.time(), 0
+    while received < len(data):
+        part = data[received:received + chunk]
+        for _ in range(10):
+            r = call({'op': 'upload', 'path': path, 'offset': received, 'data': base64.b64encode(part).decode()})
+            if r.get('status') != 'busy':
+                break
+            time.sleep(1)
+        if r.get('status') != 'ok':
+            return r.get('status'), json.dumps(r.get('body'))
+        if received + len(part) >= len(data):
+            break  # the upload's own reply
+        received = int((r.get('body') or {}).get('received', received + len(part)))
+        pct = received * 100 // len(data)
+        if pct // 10 > shown:
+            shown = pct // 10
+            rate = received / max(0.1, time.time() - t0) / 1024
+            say(f'  {label} {pct}% ({received // 1024} KB, {rate:.1f} KB/s)')
+    return 'ok', f'{len(data) // 1024} KB in {time.time() - t0:.0f} s'
+
+
+def cmd_fleet(a):
+    b = Board(a.bridge)
+    images = fleet_images(a.image)
+    line = Line(b)
+    call = line.call
+    try:
+        me, why = fleet_firmware(call, '')
+        if me is None:
+            die(f'{b.name}: its /sys/firmware over the console: {why} (does its firmware serve the console UART?)')
+        nodes = fleet_nodes(call)
+        # Which NowTP nodes are held on another channel, by device id: they
+        # are in the list but out of reach (DESIGN.md section 5.2).
+        held = {}
+        r = call({'op': 'get', 'path': '/sys/nowtp/nodes'}, 5)
+        if r.get('status') == 'ok' and isinstance(r.get('body'), list):
+            for n in r['body']:
+                if isinstance(n, dict) and n.get('otherChannel'):
+                    held[(n.get('mac') or '').replace(':', '').lower()] = n.get('channel')
+        say(f"{b.name} (the bridge): {me['project']} {me['version']}"
+            + (f" ({me['variant']})" if me.get('variant') else '') + f'; {len(nodes)} nodes under /peers')
+        only = set(a.only or [])
+        unknown = only - {n['name'] for n in nodes}
+        if unknown:
+            die(f"no node {', '.join(sorted(unknown))} under {b.name}'s /peers")
+        plan = []
+        for n in nodes:
+            if only and n['name'] not in only:
+                continue
+            base = '/peers/' + n['name']
+            if not n['online']:
+                ch = held.get((n.get('id') or '').lower())
+                reason = f'offline (held on channel {ch} by its access point)' if ch else 'offline'
+                say(f"  {n['name']:24} {reason}")
+                continue
+            fw, why = fleet_firmware(call, base)
+            if fw is None:
+                say(f"  {n['name']:24} couldn't read its firmware: {why}")
+                continue
+            desc = f"{fw['project']} {fw['version']}" + (f" ({fw['variant']})" if fw.get('variant') else '')
+            if not images:
+                say(f"  {n['name']:24} {desc}")
+                continue
+            img, reason = fleet_choose(fw, images, named=n['name'] in only, by_project=a.by_project, force=a.force)
+            if img is None:
+                say(f"  {n['name']:24} {desc}: skipped, {reason}")
+                continue
+            say(f"  {n['name']:24} {desc}: gets {img['version']} ({os.path.basename(img['path'])})")
+            plan.append((n['name'], base, fw, img))
+        bridge_img = None
+        if a.bridge_too and images:
+            bridge_img, reason = fleet_choose(me, images, named=True, force=a.force)
+            say(f'  {b.name} (the bridge): ' + (f"gets {bridge_img['version']}, last" if bridge_img
+                                                else f'skipped, {reason}'))
+        if not images:
+            return
+        if a.dry_run or not (plan or bridge_img):
+            say('nothing sent' + (' (--dry-run)' if a.dry_run else ''))
+            return
+        # About 7.5 KB/s of image over a 115200-baud console (base64), the
+        # relay's 18 KB/s behind it: the line sets the pace.
+        total = sum(len(img['data']) for _, _, _, img in plan) + (len(bridge_img['data']) if bridge_img else 0)
+        say(f'sending {len(plan) + (1 if bridge_img else 0)} images, {total // 1024} KB: '
+            f'about {total / 7500 / 60:.0f} min at the console\'s 115200 baud')
+        sent = []
+        for name, base, fw, img in plan:
+            say(f'{name}: sending {img["version"]}')
+            status, msg = fleet_upload(call, base + '/sys/firmware/image', img['data'], name)
+            say(f'{name}: {status}: {msg}')
+            if status == 'ok':
+                sent.append((name, base, fw, img))
+        if sent:
+            say(f'waiting for {len(sent)} nodes to come back on their new firmware (at most {a.wait:.0f} s)')
+            left = {name: (base, fw, img) for name, base, fw, img in sent}
+            end = time.time() + a.wait
+            while left and time.time() < end:
+                for name in list(left):
+                    base, fw, img = left[name]
+                    r = call({'op': 'get', 'path': base + '/sys/firmware/version'}, 5)
+                    if r.get('status') == 'ok' and r.get('body') == img['version']:
+                        say(f'  {name}: runs {img["version"]}')
+                        del left[name]
+                if left:
+                    time.sleep(5)
+            for name, (base, fw, img) in left.items():
+                say(f"  {name}: not back on {img['version']} yet (it ran {fw['version']}): "
+                    f"`tk fleet {a.bridge} --only {name}` tells later")
+        if bridge_img:
+            say(f'{b.name}: sending {bridge_img["version"]} to the bridge itself')
+            status, msg = fleet_upload(call, '/sys/firmware/image', bridge_img['data'], b.name)
+            say(f'{b.name}: {status}: {msg}' + ('; it restarts now' if status == 'ok' else ''))
+    finally:
+        line.close()
+
 def stream(b, path, params, tok, timeout=90):
     """The JSON messages of a streamed subscription (GET ?sub)."""
     url = f'{b.need_url()}/api{path}?{params}'
@@ -1654,6 +1939,20 @@ def main():
     p.add_argument('image', help='an app image (a build\'s <project>.bin, or a release\'s non-factory .bin)')
     p.add_argument('--wait', action='store_true', help='then wait for it to come back and say what it runs')
     auth(p)
+
+    p = sub.add_parser('fleet', help='the nodes behind a USB bridge (/peers), and their firmware updates')
+    p.add_argument('bridge', help='the board on USB: a name from the boards file, or its port')
+    p.add_argument('--image', action='append', metavar='FILE[=VARIANT]',
+                   help='an app image to send to the nodes running its firmware (repeatable: one per firmware); '
+                        'its variant is the file\'s name, as a release\'s asset, unless given after =')
+    p.add_argument('--only', action='append', metavar='NODE', help='only this node (repeatable)')
+    p.add_argument('--by-project', action='store_true',
+                   help='nodes too old to say their variant get their project\'s one image')
+    p.add_argument('--force', action='store_true', help='also nodes that run the same or a newer version')
+    p.add_argument('--bridge-too', action='store_true', help='then the bridge itself, last (it restarts)')
+    p.add_argument('--dry-run', action='store_true', help='say what would be sent, send nothing')
+    p.add_argument('--wait', type=float, default=180, help='seconds to wait for the nodes to come back (180)')
+    p.set_defaults(fn=cmd_fleet)
 
     p = board_cmd('log', cmd_log, 'the device\'s log lines over the network')
     p.add_argument('--recent', action='store_true', help='first the lines it kept (/sys/log/recent)')

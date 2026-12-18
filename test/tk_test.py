@@ -517,5 +517,146 @@ class WaitOnline(unittest.TestCase):
         self.assertEqual(out.getvalue(), '')  # the guard: nothing said, nothing waited
 
 
+# ---- tk fleet ---------------------------------------------------------------
+# Which image goes to which node behind a bridge, and the upload's chunks,
+# against a fake bridge's envelopes: no board, no serial port.
+
+def app_bin(project, version, chip=0, size=4096):
+    """An app image as esptool lays it out: the header, the first segment's
+    header, then esp_app_desc_t (magic, version at 48, project at 80)."""
+    data = bytearray(size)
+    data[0] = 0xE9
+    struct.pack_into('<H', data, 12, chip)
+    struct.pack_into('<I', data, 32, tk.APP_DESC_MAGIC)
+    data[48:48 + len(version)] = version.encode()
+    data[80:80 + len(project)] = project.encode()
+    return bytes(data)
+
+
+def image(project, version, variant):
+    return {'project': project, 'version': version, 'variant': variant, 'path': variant, 'data': b''}
+
+
+class FleetImages(unittest.TestCase):
+    def test_reads_the_descriptor_and_names_the_variant(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'ballet-photophonique-esp32.bin')
+            with open(path, 'wb') as f:
+                f.write(app_bin('ballet_photophonique', 'v0.1.25', chip=9))
+            img, = tk.fleet_images([path])
+            self.assertEqual((img['project'], img['version'], img['chip']), ('ballet_photophonique', 'v0.1.25', 9))
+            self.assertEqual(img['variant'], 'ballet-photophonique-esp32.bin')  # the release asset's name
+            img, = tk.fleet_images([path + '=tesserkit-classic-esp32.bin'])
+            self.assertEqual(img['variant'], 'tesserkit-classic-esp32.bin')  # a local build, named
+
+    def test_refuses_what_isnt_an_app_image(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'factory.bin')
+            with open(path, 'wb') as f:
+                f.write(b'\xe9' + bytes(4095))  # a header, no descriptor
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                tk.app_image(path)
+
+
+class FleetVersions(unittest.TestCase):
+    def test_order(self):
+        k = tk.version_key
+        self.assertLess(k('0.1.20'), k('v0.1.25'))
+        self.assertLess(k('1.2.0-rc.1'), k('1.2.0'))
+        self.assertLess(k('1.2.0'), k('v1.2.0-3-g1a2b3c4'))  # git describe: after its tag
+        self.assertLess(k('v1.2.0-3-g1a2b3c4'), k('1.2.1'))
+        self.assertLess(k('1.2.0-rc.2'), k('1.2.0-rc.10'))
+        self.assertIsNone(k('nightly'))
+
+
+class FleetChoose(unittest.TestCase):
+    images = [image('ballet_photophonique', '0.1.25', 'ballet-photophonique-esp32.bin'),
+              image('ballet_motophonique', '0.1.12', 'ballet-motophonique-esp32.bin'),
+              image('tesserkit_full', '0.4.0', 'tesserkit-classic-esp32.bin'),
+              image('tesserkit_full', '0.4.0', 'tesserkit-classic-gledopto-esp32.bin')]
+
+    def choose(self, project, version, variant=None, **kw):
+        img, why = tk.fleet_choose({'project': project, 'version': version, 'variant': variant}, self.images, **kw)
+        return img['variant'] if img else why
+
+    def test_each_node_gets_its_own_firmware(self):
+        self.assertEqual(self.choose('ballet_motophonique', '0.1.10', 'ballet-motophonique-esp32.bin'),
+                         'ballet-motophonique-esp32.bin')
+        self.assertEqual(self.choose('tesserkit_full', '0.3.9', 'tesserkit-classic-gledopto-esp32.bin'),
+                         'tesserkit-classic-gledopto-esp32.bin')
+
+    def test_never_another_firmware(self):
+        self.assertEqual(self.choose('pixled', '0.1.0', 'pixled-esp32.bin'), 'no image of pixled')
+        self.assertEqual(self.choose('pixled', '0.1.0', force=True, by_project=True), 'no image of pixled')
+
+    def test_never_another_variant(self):
+        # The same project built for another profile or board.
+        self.assertEqual(self.choose('tesserkit_full', '0.3.0', 'tesserkit-full-esp32.bin', force=True),
+                         'no image of its variant (tesserkit-full-esp32.bin)')
+
+    def test_too_old_to_say_its_variant(self):
+        self.assertEqual(self.choose('ballet_photophonique', '0.1.20'),
+                         'too old to say its variant: name it with --only, or --by-project')
+        self.assertEqual(self.choose('ballet_photophonique', '0.1.20', named=True), 'ballet-photophonique-esp32.bin')
+        self.assertEqual(self.choose('ballet_photophonique', '0.1.20', by_project=True),
+                         'ballet-photophonique-esp32.bin')
+        # Two builds of its project: which one it runs can't be told, even named.
+        self.assertEqual(self.choose('tesserkit_full', '0.3.0', named=True, by_project=True, force=True),
+                         'too old to say its variant, and several images of its project')
+
+    def test_versions(self):
+        v = 'ballet-photophonique-esp32.bin'
+        self.assertEqual(self.choose('ballet_photophonique', '0.1.25', v), 'up to date')
+        self.assertEqual(self.choose('ballet_photophonique', 'v0.1.26', v), 'newer (v0.1.26)')
+        self.assertEqual(self.choose('ballet_photophonique', 'v0.1.26', v, force=True), v)
+        self.assertEqual(self.choose('ballet_photophonique', 'dev', v), v)  # not semver: it differs
+
+
+class FakeBridge:
+    """A bridge's envelopes: /peers and the nodes' /sys/firmware, and uploads
+    in chunks that are each answered once (busy the first time when told)."""
+
+    def __init__(self, busy_once=False):
+        self.calls, self.got, self.busy_once = [], {}, busy_once
+
+    def call(self, env, timeout=20.0):
+        self.calls.append(env)
+        op, path = env['op'], env['path']
+        if op == 'upload' and 'offset' not in env:
+            self.got[path] = b''
+            return {'status': 'ok', 'body': {'chunk': 1000, 'received': 0}}
+        if op == 'upload':
+            if self.busy_once:
+                self.busy_once = False
+                return {'status': 'busy', 'body': {'reason': 'transfer_busy'}}
+            self.got[path] += tk.base64.b64decode(env['data'])
+            return {'status': 'ok', 'body': {'received': len(self.got[path])}}
+        if path == '/peers':
+            return {'status': 'ok', 'body': {'children': {
+                'lost': {'type': 'remote', 'online': False, 'id': '04b24784a3a8'},
+                'here': {'type': 'remote', 'id': '04b247848b80'},
+                'light': {'type': 'value'}}}}
+        return {'status': 'not_found', 'body': {'message': 'no such node'}}
+
+
+class FleetBridge(unittest.TestCase):
+    def test_nodes_from_the_stubs(self):
+        nodes = tk.fleet_nodes(FakeBridge().call)
+        self.assertEqual([(n['name'], n['online']) for n in nodes], [('lost', False), ('here', True)])
+
+    def test_upload_in_chunks_with_a_busy_retry(self):
+        bridge = FakeBridge(busy_once=True)
+        data = os.urandom(2500)
+        tk.time.sleep, real = (lambda s: None), tk.time.sleep
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                status, _ = tk.fleet_upload(bridge.call, '/peers/here/sys/firmware/image', data, 'here')
+        finally:
+            tk.time.sleep = real
+        self.assertEqual(status, 'ok')
+        self.assertEqual(bridge.got['/peers/here/sys/firmware/image'], data)
+        offsets = [c['offset'] for c in bridge.calls if 'offset' in c]
+        self.assertEqual(offsets, [0, 0, 1000, 2000])  # the busy chunk sent again, the rest once
+
 if __name__ == '__main__':
     unittest.main()
