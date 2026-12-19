@@ -324,6 +324,26 @@ class HilMain(unittest.TestCase):
         self.assertIn(str(hil.ARTNET_PORT), out)  # the line says the local port is busy
         self.assertIn('no "broker" in the boards file', out)  # and why MQTT can't go on
 
+    def test_artnet_port_free_runs_services_as_before(self):
+        # Scenario: UDP 6454 is free on the controlling machine and the
+        # boards file has a broker. The services suite must run exactly as
+        # before the probe: e2e_services.py with the gateway's URL and the
+        # broker, no --only, no SKIP services line — the probe must not
+        # narrow a healthy run.
+        if hil.artnet_port_busy():
+            self.skipTest(f'UDP {hil.ARTNET_PORT} is held on this machine')  # the case needs it free
+        b = MqttBroker()
+        self.servers = [b]
+        try:
+            rc, out = self.run_hil(b.addr)
+        finally:
+            b.stop()
+        by_name = {t[0]: t[1] for t in self.suites}
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(by_name['services'],
+                         ['test/e2e_services.py', 'http://127.0.0.1:9', '--broker', b.addr])
+        self.assertNotIn('SKIP services', out)
+
     def test_ota_gated_by_only(self):
         # Scenario: the boards file holds a gateway and a peer (devkit-2's
         # role here), and hil runs with --only ota. hil must then build
