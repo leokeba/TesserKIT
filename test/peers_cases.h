@@ -373,41 +373,36 @@ TEST(peers_restart_after_a_loss_without_grace_is_told) {
     if (r.lost.size() == 2) CHECK_EQ(r.lost[1], std::string(1, char(0x7c)) + "restarted");
 }
 
-// The same-tick loss on two endpoints, told twice: TesserAPI's DESIGN §14.4
-// (docs/DESIGN.md:1180 in this checkout, the card says :1178) — "A device lost
-// on two endpoints at the same moment may be reported twice". With the grace
-// unset, the device is lost over UDP and NowTP in one tick, before the next
-// pump: neither endpoint sees the other's loss (the device is gone from both
-// before the first event is processed), so each loss is told at once and
-// onDeviceLost() hears silent twice. The case above avoids it by losing one
-// route at a time; whether the loss should be told once instead is a
-// behaviour decision for Leo (REPORT.md open questions), not this card.
-TEST(peers_loss_on_both_endpoints_in_one_tick_is_told_twice) {
+// A same-tick loss on two endpoints, told once (Leo, 2026-12-19: dedup).
+// The device is lost over UDP and NowTP in one tick, before the next pump:
+// onDeviceLost() hears "|silent" once, not twice — the losses of one
+// event-processing pass dedup by device, the first reason standing, as the
+// grace path does (DESIGN §5.19; TesserAPI's §14.4 let it be reported twice).
+// A restart is still told every time, so the pair ends "|silent" then
+// "|restarted"; a loss and a restart in one pass are both told.
+// Replaces the case pinned before the decision, ..._is_told_twice.
+TEST(peers_loss_on_both_endpoints_in_one_tick_is_told_once) {
     PeersRig r;  // no grace(): it stays 0, losses are told at once
     r.start();
     r.discoverOverNowTp();
     CHECK_EQ(r.fromPeer(Op::Set, "/lamp/on", "true").status, Status::Ok);
     // Lost over both transports in the same tick: UDP goes silent and NowTP
-    // forgets it before the next pump. Neither endpoint sees the other's
-    // loss — the device is gone from both before the first event is
-    // processed — so each loss is told at once (the section above: reported
-    // twice).
+    // forgets it before the next pump.
     r.link()->endpoint().forgetPeer(r.other, tesser::PeerLoss::Silent);
     r.now()->forgetPeer(PeersRig::mac(kPeerMac), tesser::PeerLoss::Silent);
     r.pumpAll(500);
-    CHECK_EQ(r.lost.size(), 2u);
-    if (r.lost.size() == 2) {
-        CHECK_EQ(r.lost[0], std::string(1, char(0x7c)) + "silent");
-        CHECK_EQ(r.lost[1], std::string(1, char(0x7c)) + "silent");
-    }
+    // Told once, not twice: the two losses of one pass dedup by device, the
+    // first reason standing.
+    CHECK_EQ(r.lost.size(), 1u);
+    if (!r.lost.empty()) CHECK_EQ(r.lost[0], std::string(1, char(0x7c)) + "silent");
     // It restarts: a new boot nonce over UDP, back at once. The restart is
-    // told too, every time though the device is back at once (the section
-    // above: "on every restart"), on top of the two silents.
+    // told too, every time though the device is back at once (DESIGN §5.19),
+    // on top of the one silent.
     r.peer->start(0x9100);
     r.peer->advertise();
     r.pumpAll(500);
-    CHECK_EQ(r.lost.size(), 3u);
-    if (r.lost.size() == 3) CHECK_EQ(r.lost[2], std::string(1, char(0x7c)) + "restarted");
+    CHECK_EQ(r.lost.size(), 2u);
+    if (r.lost.size() == 2) CHECK_EQ(r.lost[1], std::string(1, char(0x7c)) + "restarted");
 }
 
 // Losses while a device waits out its grace: a second loss — another

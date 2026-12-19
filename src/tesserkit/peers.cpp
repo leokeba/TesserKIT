@@ -702,6 +702,22 @@ void Peers::event(const Event& e) {
             break;
         }
     }
+    // Two endpoints losing the device in one event-processing pass: told
+    // once, the first loss's reason standing (Leo, 2026-12-19), as the grace
+    // path dedups in losing_. Restarts are told every time, so they don't
+    // enter it. A new round (a new loopMs()) is a new pass: the set starts
+    // empty.
+    if (!graceMs_ && reason != tesser::PeerLoss::Restarted) {
+        uint32_t pass = dev_.loopMs();
+        if (pass != toldPassMs_) {
+            toldPassMs_ = pass;
+            toldThisPass_.clear();
+        }
+        for (const std::string& d : toldThisPass_) {
+            if (d == e.text) return;  // told this pass: from its first loss
+        }
+        toldThisPass_.push_back(e.text);
+    }
     if (lost_) lost_(device, reason);
 }
 

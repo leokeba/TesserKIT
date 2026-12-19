@@ -177,6 +177,12 @@ private:
         uint32_t dueMs;
     };
     std::vector<Losing> losing_;
+    // Devices told lost in the current event-processing pass (one device task
+    // round, its loopMs()): a same-tick loss on two endpoints is told once,
+    // the first reason standing, as the grace path dedups in losing_.
+    // Restarts are told every time, so they don't enter it.
+    std::vector<std::string> toldThisPass_;
+    uint32_t toldPassMs_ = 0;
 
     std::vector<std::string> declared_; // "id address" pairs done (nodes are never removed)
     tesser::Object* peers_ = nullptr;
