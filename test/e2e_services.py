@@ -75,8 +75,27 @@ def test_artnet(dev):
     raw = dev.value('/sys/artnet/status/packets')
     before = raw if isinstance(raw, (int, float)) else 0
 
-    sock.sendto(art_dmx(0, [100, 200]), target)
-    led = wait_for(lambda: (lambda v: v if field(v, 'brightness') == 100 else None)(dev.value('/led')))
+    # One frame is one datagram, and the bench Wi-Fi loses some in bursts
+    # (the losses that failed artnet_stream_last_value on 2026-12-15 and in
+    # the 11-28 and 12-08 runs): waiting once reads a lost frame as a wrong
+    # value. Re-send it inside the 5 s window instead, its sequence counting
+    # on as a console's does (the device counts a repeated one as a sequence
+    # error), stopping as soon as /led shows it; a genuinely wrong value
+    # still fails, the re-send carrying the same frame.
+    seq = 1
+
+    def send_until(channels, shown):
+        nonlocal seq
+        led = None
+        end = time.time() + 5.0
+        while time.time() < end and led is None:
+            sock.sendto(art_dmx(0, channels, sequence=seq), target)
+            time.sleep(0.025)
+            seq = seq % 255 + 1
+            led = (lambda v: v if shown(v) else None)(dev.value('/led'))
+        return led
+
+    led = send_until([100, 200], lambda v: field(v, 'brightness') == 100)
     check('artnet_channel_to_brightness', field(led, 'brightness') == 100, led)
     check('artnet_gate_on', field(led, 'on') is True, led)
 

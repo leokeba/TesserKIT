@@ -88,6 +88,32 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn('DONE pass=8 fail=0', out)
 
+    def test_services_artnet_first_frame_lost(self):
+        # Scenario: the first single-datagram check's frame is lost on the way
+        # (the bench Wi-Fi loses some in bursts: the losses that failed
+        # artnet_stream_last_value on 2026-12-15 and in the 11-28 and 12-08
+        # runs). artnet_channel_to_brightness sends one DMX frame (brightness
+        # 100, channel 2 at 200: /led on) and waits once for /led, so the lost
+        # frame leaves the LED at its start value and fails the check. The
+        # fake drops the first brightness-100 frame before applying or
+        # counting it, as one the Wi-Fi lost never reaches the device;
+        # test_artnet must re-send the frame while it waits (as aa5bbcc did
+        # for the stream, its sequence counting on) so the run ends every
+        # check passing.
+        # Copied from test_services_artnet_stream_lost_last_frame; the drop is
+        # the fake's, the re-send the script's.
+        self.skip_if_artnet_port_busy()
+        s = ArtNetServer(drop_dmx_brightness=100, drop_dmx_left=1)
+        try:
+            rc, out = self.run_script('e2e_services.py', s.url, '--only', 'artnet')
+        finally:
+            s.stop()
+        # The re-send gets the lost frame to the device again: the run ends
+        # with every check passing, as against a device that lost nothing.
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('DONE pass=8 fail=0', out)
+
     def test_services_artnet_port_busy(self):
         # Another program holds UDP 6454 (TouchDesigner, QLC+, any Art-Net
         # tool): test_artnet's bind for the replies raises OSError 48/98 and
