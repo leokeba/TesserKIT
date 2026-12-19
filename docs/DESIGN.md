@@ -326,6 +326,8 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
   Measured on a Freebox that answers the third request (2026-10-13, a Gledopto GL-C-611WL in ballet-photophonique): associated 2.9 s after the attempt's start, the address 7.3 to 9.8 s later, which the former single 10 s limit cut off every time.
   An attempt that runs out of either is abandoned ("no answer", "no address (DHCP)").
   A round that fails is retried with backoff (1, 2, 5, 10, 30 s); a scan finds networks that came back.
+  A handshake failure is retried once after a short delay (500 ms, `kHandshakeRetryMs`) before the ladder escalates: the access point's stale session of the station's MAC after a hard restart, or memory, fails the handshake and clears by the next attempt, while the ladder's 1 s first step waits it out like a wrong key (the 2026-12-07 repro lost ~9 s per failure to it, round 33 s vs 24 s).
+  The retry is a whole round, a rescan; a wrong key reads the same reason codes (ESP-IDF's {2, 14, 15, 202, 204}) as a stale session, so it is retried once too.
   A round that found an access point full (ESP-IDF's reason 5, `ASSOC_TOOMANY`) is retried after 2 min instead (`kFullRetryMs`), and says so: `"Phone": access point full (reason 5); retrying every 2 min`.
   A phone's hotspot takes about 5 stations, and each round scans every channel, which the access point's clients and ESP-NOW lose frames to, while a place frees up rarely (Leo's fleet on an iPhone, 2026-12-18).
   Not yet seen on hardware: that an iPhone's hotspot refuses with reason 5 (another code reads `failed (reason N)` and keeps the usual backoff).

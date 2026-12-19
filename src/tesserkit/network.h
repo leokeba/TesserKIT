@@ -157,6 +157,7 @@ private:
     void announceChannel(const WifiNetwork& n);
     void connectNext(uint32_t nowMs);
     void wait(uint32_t nowMs);
+    void showFailure();
     void connected(uint32_t nowMs);
     void lost(uint32_t nowMs);
     void checkSettings(uint32_t nowMs);
@@ -262,6 +263,7 @@ private:
     bool associated_ = false;   // the attempt waits for its address
     uint32_t retryAtMs_ = 0;
     uint8_t backoff_ = 0;
+    bool handshakeRetried_ = false;  // this episode's handshake retry, spent
     std::vector<std::string> candidates_;
     size_t candidate_ = 0;
     StaConfig current_;  // the network being joined or joined

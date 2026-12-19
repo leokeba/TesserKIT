@@ -137,16 +137,23 @@ bool Wifi::connect(const tesserkit::StaConfig& c) {
     if (linked) disconnect();
     if (connectSilent) return true;
     // The strongest access point of the network, or the one asked for.
-    const Air* best = nullptr;
-    for (const Air& a : air) {
+    Air* best = nullptr;
+    for (Air& a : air) {
         if (a.ssid != c.ssid) continue;
         if (c.bssidSet && memcmp(a.bssid, c.bssid, sizeof(a.bssid)) != 0) continue;
         if (!best || a.rssi > best->rssi) best = &a;
     }
     if (best) {
-        const Air& a = *best;
+        Air& a = *best;
         if (a.full) {
             disconnected(tesserkit::StaReason::Full, 5);  // ESP-IDF's ASSOC_TOOMANY
+            return true;
+        }
+        if (a.handshakeFails > 0) {
+            a.handshakeFails--;
+            // ESP-IDF's AUTH_FAIL: the handshake family rides on WrongPassword
+            // until it gets its own words (a stale session is not a wrong key).
+            disconnected(tesserkit::StaReason::WrongPassword, 202);
             return true;
         }
         if (a.password != c.password) {

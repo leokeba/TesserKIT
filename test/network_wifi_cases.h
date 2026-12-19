@@ -84,6 +84,29 @@ TEST(network_backoff_caps_at_30_seconds) {
     CHECK_EQ(r.fake.wifi.connects, 8);
 }
 
+// The scenario (docs/DESIGN.md section 5.2): a handshake failure is not a
+// wrong password. The access point's stale session of the station's MAC
+// after a hard restart, or memory, fails the 4-way handshake and clears;
+// ESP-IDF's family {2, 14, 15, 202, 204} (wifi_esp.cpp's staReason) reads
+// "wrong password?" today and the ladder (kBackoffMs) waits it out like a
+// wrong key: 1 s for the first failure (the 2026-12-07 repro lost ~9 s per
+// failure, round 33 s vs 24 s). Leo (2026-12-19): the family gets its own
+// words, and a handshake failure is retried once after a short delay before
+// the ladder escalates.
+TEST(network_handshake_failure_retries_once_then_joins) {
+    NetRig r;
+    r.air("Home", "password1");
+    r.fake.wifi.air.back().handshakeFails = 1;  // the stale session: the first handshake fails, the access point has cleared it by the retry
+    r.net.defaultNetwork("Home", "password1");
+    CHECK(r.dev.begin());
+    // The retry joins after the short delay (500 ms), online by 900 ms; today's
+    // ladder waits its 1 s first step, online past 1 s — the ~9 s per failure
+    // the 2026-12-07 repro lost to.
+    r.run(900);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.fake.wifi.connects, 2);  // the failure and its retry: the ladder never escalated
+}
+
 TEST(network_reconnects_after_a_drop) {
     NetRig r;
     r.air("Home", "password1");
@@ -104,10 +127,10 @@ TEST(network_wrong_password_tries_the_next) {
     r.air("B", "right", -70);
     r.net.defaultNetwork("A", "wrong").defaultNetwork("B", "right");
     CHECK(r.dev.begin());
-    r.settle();
+    r.run(900);  // A, its handshake retry, then B: the retry joins at ~540 ms
     CHECK(r.net.connected());
     CHECK_EQ(r.fake.wifi.last.ssid, "B");
-    CHECK_EQ(r.fake.wifi.connects, 2);
+    CHECK_EQ(r.fake.wifi.connects, 3);
 }
 
 TEST(network_silent_connection_times_out) {

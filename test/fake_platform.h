@@ -173,6 +173,7 @@ struct Air {
     bool hidden = false;
     int missed = 0;  // the next scans that don't hear it (a busy channel, a lost probe response)
     bool full = false;  // takes no more stations (a phone's hotspot with its 5)
+    int handshakeFails = 0;  // the next connects that fail the handshake (the access point's stale session of the station's MAC after a hard restart)
 };
 
 // What lwIP shares between the interfaces, as esp_netif treats it: one list

@@ -480,6 +480,8 @@ TEST(network_status_words_cost_nothing_when_unchanged) {
         r.net.defaultNetwork("Home", "wrong-password");
         CHECK(r.dev.begin());
         r.settle();
+        r.run(300);  // past the handshake retry's round (~540 ms), whose next
+                     // attempt is ~1 s later: the 20 periods stay quiet
         CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"\\\"Home\\\": wrong password? (reason 15); retrying\"");
         CHECK_EQ(tickAllocations(r), 0LL);
     }

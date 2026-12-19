@@ -23,6 +23,12 @@ namespace {
 constexpr uint32_t kBackoffMs[] = {1000, 2000, 5000, 10000, 30000};
 constexpr size_t kBackoffSteps = sizeof(kBackoffMs) / sizeof(kBackoffMs[0]);
 
+// A handshake failure is not a wrong password: the access point's stale
+// session of the station's MAC after a hard restart, or memory, clears by
+// the next attempt. It is retried once after this, before the ladder
+// escalates (DESIGN.md section 5.2).
+constexpr uint32_t kHandshakeRetryMs = 500;
+
 Check checkIp(const std::string& text) {
     uint32_t ip;
     return text.empty() || parseIpv4(text, ip) ? Check::ok() : Check::fail(Status::InvalidValue, "expected a.b.c.d");
@@ -706,6 +712,7 @@ void Network::applyStation(uint32_t nowMs) {
         sta_ = Sta::Idle;
     } else if (sta_ == Sta::Idle) {
         backoff_ = 0;
+        handshakeRetried_ = false;
         join(nowMs);
     }
 }
@@ -891,12 +898,16 @@ void Network::connectNext(uint32_t nowMs) {
             return;
         }
     }
-    // The round failed: told once for each new reason.
+    showFailure();
+    wait(nowMs);
+}
+
+// Told once for each new reason.
+void Network::showFailure() {
     if (!failure_.empty() && failure_ != failureShown_) {
         failureShown_ = failure_;
         failed_->emit("Couldn't join " + failure_);
     }
-    wait(nowMs);
 }
 
 void Network::failed(const std::string& why) {
@@ -913,6 +924,7 @@ void Network::wait(uint32_t nowMs) {
 void Network::connected(uint32_t nowMs) {
     sta_ = Sta::Connected;
     backoff_ = 0;
+    handshakeRetried_ = false;
     full_ = false;
     connectedAtMs_ = nowMs;
     failure_.clear();
@@ -999,6 +1011,7 @@ void Network::ethDown(uint32_t nowMs, uint32_t waitMs) {
     if (was) lostAtMs_ = nowMs;
     if (was ? sta_ == Sta::Idle || sta_ == Sta::Waiting : waited) {
         backoff_ = 0;
+        handshakeRetried_ = false;
         join(nowMs);
     }
 }
@@ -1034,7 +1047,18 @@ void Network::event(const Event& e) {
             if (sta_ == Sta::Connecting) {
                 if (static_cast<StaReason>(e.value) == StaReason::Full) full_ = true;
                 failed(joinFailure(static_cast<StaReason>(e.value), e.text));
-                connectNext(now);
+                // A handshake failure is not a wrong password: retried once
+                // after a short delay, before the ladder escalates. The retry
+                // is a whole round (join() scans again), so a stale session
+                // that has cleared is joined by it.
+                if (static_cast<StaReason>(e.value) == StaReason::WrongPassword && !handshakeRetried_) {
+                    handshakeRetried_ = true;
+                    showFailure();
+                    sta_ = Sta::Waiting;
+                    retryAtMs_ = now + kHandshakeRetryMs;
+                } else {
+                    connectNext(now);
+                }
             } else if (sta_ == Sta::Connected) {
                 tesser::logWarning("tesserkit: lost \"%s\" (%s)", linkSsid_.c_str(), e.text.c_str());
                 lost(now);
@@ -1218,6 +1242,7 @@ void Network::checkSettings(uint32_t nowMs) {
         }
         lock_ = lockRead_;
         backoff_ = 0;
+        handshakeRetried_ = false;
         failureShown_.clear();  // a failure with the new settings is news
         if (sta_ == Sta::Connected) {
             // Reconnect only if the joined network changed or went away.
