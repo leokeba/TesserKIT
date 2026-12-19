@@ -89,10 +89,14 @@ DEPRECATION_WARNING = ("{src}:93:33: warning: 'BLE2902::BLE2902()' is "
 PLAIN_WARNING = "{src}:57:9: warning: unused variable 'tx' [-Wunused-variable]"
 
 
-def run_arduino_check(warning):
+def run_arduino_check(warning, pio_on_path=False):
     """Run scripts/arduino_check.sh in a temporary build directory against a
     fake PlatformIO whose every build prints `warning` ({src} filled in)
-    beside one library compile line. Returns the completed process."""
+    beside one library compile line. Returns the completed process.
+
+    With pio_on_path the fake PlatformIO is named `pio` in a directory placed
+    first on PATH and PIO is left unset, so the script must find it on PATH;
+    warning None prints no warning line (a clean, warning-free build)."""
     tmp = tempfile.mkdtemp(prefix='arduino-check-')
     try:
         # The sibling worktrees: the script insists each has a library.json.
@@ -122,14 +126,21 @@ def run_arduino_check(warning):
         exe(os.path.join(tcbin, 'xtensa-esp32-elf-g++'), FAKE_COMPILER)
         bindir = os.path.join(tmp, 'bin')
         os.makedirs(bindir)
-        exe(os.path.join(bindir, 'fake-pio'), FAKE_PIO)
+        pio_name = 'pio' if pio_on_path else 'fake-pio'
+        exe(os.path.join(bindir, pio_name), FAKE_PIO)
 
         env = dict(os.environ,
-                   PIO=os.path.join(bindir, 'fake-pio'),
                    TESSERAPI_DIR=api, TESSERUI_DIR=os.path.join(tmp, 'TesserUI'),
                    NOWTP_PATH=os.path.join(tmp, 'NowTP'),
                    FAKE_TC=tcbin, FAKE_SRC=src,
-                   FAKE_WARNING=warning.format(src=src))
+                   FAKE_WARNING='' if warning is None else warning.format(src=src))
+        if pio_on_path:
+            # The script must find PlatformIO on PATH: PIO unset (pop it in
+            # case the environment carries one) and the fake `pio` first on PATH.
+            env.pop('PIO', None)
+            env['PATH'] = bindir + os.pathsep + env['PATH']
+        else:
+            env['PIO'] = os.path.join(bindir, pio_name)
         return subprocess.run(['bash', CHECK, os.path.join(tmp, 'build')],
                               capture_output=True, text=True, timeout=300,
                               env=env, cwd=tmp)
@@ -162,6 +173,35 @@ class SiblingWarnings(unittest.TestCase):
                          + result.stdout + result.stderr)
         self.assertIn('-Wunused-variable', result.stdout)
         self.assertIn('arduino_check: OK', result.stdout)
+
+
+class PioOnPath(unittest.TestCase):
+    def test_pio_on_path_clean_build(self):
+        # The script resolves PlatformIO at startup. When `pio` is on PATH and
+        # PIO is unset it sets PIO_CMD=(pio), a bare word, and defines the
+        # wrapper `pio() { "${PIO_CMD[@]}" "$@"; }`. Expanding PIO_CMD inside
+        # that wrapper resolves `pio` to the function itself, not the binary:
+        # unbounded recursion, SIGSEGV in the `( cd "$proj" && pio run ... )`
+        # subshell, a 0-byte build log, and the script exits 1 before the fake
+        # PlatformIO ever runs (measured on the bench 2026-12-17: pio 6.2.0).
+        # The fix resolves the binary path once at startup (a path word never
+        # looks up functions), so a clean, warning-free build completes.
+        #
+        # This case runs the script with PIO unset and a directory holding the
+        # fake `pio` prepended to PATH. Before the fix it exited 1 with an
+        # empty build log (the wrapper's recursion segfaulted the first build);
+        # with the binary resolved to a path the run completes.
+        result = run_arduino_check(None, pio_on_path=True)
+        self.assertEqual(result.returncode, 0,
+                         'the check failed with pio on PATH:\n'
+                         + result.stdout + result.stderr)
+        # The whole pipeline ran: every build and syntax pass finished, and the
+        # size table's rows exist only for firmwares the fake pio wrote.
+        self.assertIn('arduino_check: OK', result.stdout)
+        self.assertIn('| Minimal | esp32dev |', result.stdout)
+        # The summary names the fake PlatformIO's own --version answer, so it
+        # was the `pio` on PATH that ran, not a real one or the uvx fallback.
+        self.assertIn('Built with: Fake PlatformIO', result.stdout)
 
 
 if __name__ == '__main__':

@@ -39,10 +39,16 @@ case $BUILD_DIR in
 esac
 
 # --- PlatformIO ------------------------------------------------------------
+# PIO_CMD holds a path, never the bare word pio: the wrapper below is itself
+# named pio, so a bare word there resolves to the wrapper and recurses until
+# bash's stack overflows (SIGSEGV in the build subshell, an empty build log,
+# the check exits 1 before PlatformIO runs). Any word containing a slash skips
+# function lookup, so resolve the binary's path once here: `command -v pio`
+# prints it (the PIO= and ~/.local/bin/pio branches are already paths).
 if [ -n "${PIO:-}" ]; then
     PIO_CMD=("$PIO")
 elif command -v pio >/dev/null 2>&1; then
-    PIO_CMD=(pio)
+    PIO_CMD=("$(command -v pio)")
 elif [ -x "$HOME/.local/bin/pio" ]; then
     PIO_CMD=("$HOME/.local/bin/pio")
 elif command -v uvx >/dev/null 2>&1; then
