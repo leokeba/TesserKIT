@@ -11,6 +11,8 @@ CONFIG_FULL_PROFILE="classic"
 # Assertions stay silent, as in the full set (2026-12-04, Leo): their file and
 # line strings had grown to about 39 KB of the slot, and a failed assert still
 # panics with a backtrace and a core dump whose address gives them.
+# ESP-IDF's check messages are silent too, as in the full set (2026-12-19,
+# Leo): the macros keep their checks and error codes, which TesserKIT logs.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
 # ESP-IDF's full CA bundle (about 42 KB more than the full set's common one):
 # any broker's root.

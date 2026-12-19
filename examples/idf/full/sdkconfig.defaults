@@ -25,6 +25,11 @@ CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 # A failed assert still panics with a backtrace, and the core dump's address
 # gives the file and line (DESIGN.md section 11).
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+# The messages of ESP-IDF's check macros go too (ESP_RETURN_ON_*,
+# ESP_EXIT_ON_*): the checks stay and return their error codes, which
+# TesserKIT logs (DESIGN.md section 11). The classic profile takes this too;
+# psram keeps the messages.
+CONFIG_COMPILER_OPTIMIZATION_CHECKS_SILENT=y
 # The console's UART also carries the API (the launcher's USB way): the
 # launcher skips log lines, but one written in the middle of a reply breaks it.
 CONFIG_LOG_DEFAULT_LEVEL_WARN=y
