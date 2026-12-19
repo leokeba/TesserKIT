@@ -87,6 +87,7 @@ import glob
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -106,6 +107,26 @@ NOTES = []  # what the summary says without the run failing on it (the core-dump
 NODE = None  # the boards file's "bssid", checked after each suite too
 JOIN_POLL_S = 3  # how often a moved board is asked where it is
 ROLES = ('gateway', 'peer', 'ethernet', 'power')  # main()'s by_role picks these
+
+
+ARTNET_PORT = 6454  # the Art-Net UDP port e2e_services.py binds on this machine
+
+
+def artnet_port_busy(port=ARTNET_PORT):
+    """True when UDP `port` can't be bound here, as test_artnet() in
+    e2e_services.py sees it: SO_REUSEADDR set (it only coexists with a
+    holder that set it too) and the bind fails against a plain one — a show
+    machine's TouchDesigner, QLC+ or any Art-Net tool. An environment
+    condition, not a device one: main() skips the Art-Net part then."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind(('', port))
+        return False
+    except OSError:
+        return True
+    finally:
+        s.close()
 
 
 def board_roles(b):
@@ -1114,8 +1135,14 @@ def main():
         if not ok:
             log(f'broker {broker} unreachable ({why})')
             broker = None
-    # Art-Net needs nothing but the gateway; MQTT a broker.
+    # Art-Net needs nothing but the gateway; MQTT a broker. Art-Net also
+    # needs UDP 6454 free on this machine: e2e_services binds it to send,
+    # and a show machine's TouchDesigner or QLC+ holding it fails the suite
+    # with artnet_port_busy — an environment condition, not a device one.
+    # Skip the Art-Net part then, as above for the broker: with a broker
+    # the suite runs --only mqtt, without one there is nothing left to run.
     if gw and want('services'):
+        busy = artnet_port_busy()
         cmd = ['test/e2e_services.py', gw['url']]
         if broker:
             cmd += ['--broker', broker]
@@ -1123,7 +1150,16 @@ def main():
             log(f'SKIP services/mqtt: broker {cfg["broker"]} unreachable (see above)')
         else:
             log('SKIP services/mqtt: no "broker" in the boards file')
-        suite('services', cmd, boards, floors, work)
+        run_suite = True
+        if busy:
+            if broker:
+                log(f'SKIP services/artnet: UDP {ARTNET_PORT} is in use on this machine')
+                cmd += ['--only', 'mqtt']
+            else:
+                log(f'SKIP services: UDP {ARTNET_PORT} is in use on this machine and no "broker" for the MQTT part')
+                run_suite = False
+        if run_suite:
+            suite('services', cmd, boards, floors, work)
     # Log and Sleep on any board, discovery with a broker, the battery on a
     # board built with a battery pin. The board sleeps for a few seconds.
     power = by_role.get('power') or gw

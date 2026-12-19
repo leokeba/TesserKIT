@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Host tests of test/hil.py's broker check: hil must not hand a suite a
---broker that doesn't answer: services/mqtt and power/discovery would fail
-on reconnect loops, so hil prints a SKIP for them instead.
-No board, no paho: the probe speaks MQTT CONNECT/CONNACK on a raw socket.
+"""Host tests of test/hil.py's environment checks: hil must not hand a suite
+a --broker that doesn't answer (services/mqtt and power/discovery would fail
+on reconnect loops, so hil prints a SKIP for them instead), and must not run
+the services suite's Art-Net part when UDP 6454 is held on this machine
+(e2e_services.py reports artnet_port_busy and exits 1: an environment
+condition, so hil narrows or skips the suite with a SKIP line instead).
+No board, no paho: the broker probe speaks MQTT CONNECT/CONNACK on a raw
+socket, the Art-Net probe a UDP bind.
 
   python3 test/hil_test.py [-v]
 """
@@ -271,6 +275,35 @@ class HilMain(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn('--broker', by_name['services'])
         self.assertIn('no "broker" in the boards file', out)
+
+    def test_artnet_port_busy_with_broker_narrows_services(self):
+        # Scenario: the controlling machine's UDP 6454 is held (a show
+        # machine running TouchDesigner/QLC+), and the boards file has a
+        # broker. e2e_services.py reports FAIL artnet_port_busy and exits 1
+        # there, so hil's services suite fails over an environment condition,
+        # not a device one. hil must probe 6454 before the suite and, busy,
+        # run e2e_services with --only mqtt (the broker is there) and a
+        # SKIP services/artnet line, mirroring the broker skip: rc 0.
+        holder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # A plain holder, as a show machine's Art-Net tool is: the probe's
+        # SO_REUSEADDR bind against it fails (measured 2026-12-07 in
+        # e2e_services.py), which is what "busy" means there.
+        holder.bind(('127.0.0.1', hil.ARTNET_PORT))
+        self.addCleanup(holder.close)
+        b = MqttBroker()
+        self.servers = [b]
+        try:
+            rc, out = self.run_hil(b.addr)
+        finally:
+            b.stop()
+        by_name = {t[0]: t[1] for t in self.suites}
+        self.assertEqual(rc, 0, out)  # a busy port is not a firmware failure
+        self.assertIn('--only', by_name['services'])
+        self.assertIn('mqtt', by_name['services'])  # the Art-Net part is left out
+        self.assertIn('--broker', by_name['services'])  # the broker still goes on
+        self.assertIn(b.addr, by_name['services'])
+        self.assertIn('SKIP services/artnet:', out)
+        self.assertIn(str(hil.ARTNET_PORT), out)  # the SKIP names the port it probed
 
     def test_ota_gated_by_only(self):
         # Scenario: the boards file holds a gateway and a peer (devkit-2's
