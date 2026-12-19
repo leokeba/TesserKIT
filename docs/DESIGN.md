@@ -307,7 +307,7 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
     status/            state (in words), connected, ssid, ip, rssi (watched, dBm), channel, bssid,
                          txPower (dBm, read-back of the driver: the factory default or NowTP's live value, the same register)
     joined             event, ok toast: "192.168.1.50 on Workshop", the address clients on the AP must follow
-    failed             event, warn toast: "Couldn't join "Workshop": wrong password?", once per new reason
+    failed             event, warn toast: "Couldn't join "Workshop": handshake failed (reason 15)", once per new reason
   ap/
     mode *(p)          enum: always, fallback, never (default fallback), Admin
     ssid *(p)          string ≤ 32 (default: the hostname), Admin
@@ -328,6 +328,7 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
   A round that fails is retried with backoff (1, 2, 5, 10, 30 s); a scan finds networks that came back.
   A handshake failure is retried once after a short delay (500 ms, `kHandshakeRetryMs`) before the ladder escalates: the access point's stale session of the station's MAC after a hard restart, or memory, fails the handshake and clears by the next attempt, while the ladder's 1 s first step waits it out like a wrong key (the 2026-12-07 repro lost ~9 s per failure to it, round 33 s vs 24 s).
   The retry is a whole round, a rescan; a wrong key reads the same reason codes (ESP-IDF's {2, 14, 15, 202, 204}) as a stale session, so it is retried once too.
+  The family reads `handshake failed (reason N)` in the state and the failed event, not "wrong password?": the platform cannot tell a wrong key from a stale session, and a stale session is not a wrong key (Leo, 2026-12-19).
   A round that found an access point full (ESP-IDF's reason 5, `ASSOC_TOOMANY`) is retried after 2 min instead (`kFullRetryMs`), and says so: `"Phone": access point full (reason 5); retrying every 2 min`.
   A phone's hotspot takes about 5 stations, and each round scans every channel, which the access point's clients and ESP-NOW lose frames to, while a place frees up rarely (Leo's fleet on an iPhone, 2026-12-18).
   Not yet seen on hardware: that an iPhone's hotspot refuses with reason 5 (another code reads `failed (reason N)` and keeps the usual backoff).
@@ -342,11 +343,11 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
   Checked on DEVKIT-V3 and DEVKIT-R1: the scan lists the Freebox and its repeater under one name, a pin moved R1 to the repeater within 12 s and back, and both devkits are pinned to the Freebox since.
   The loss itself didn't come back that time, with the devkits on different access points: it doesn't happen every time.
 - `static.enabled` replaces DHCP for that network (below, "Static addresses").
-- **Says why:** `status/state` tells what the station does or why it doesn't: "off", "no network saved", "waiting for Ethernet", "not needed: Ethernet has a DHCP address", "looking for networks", "joining "Home"", "getting an address from "Home"", "connected on channel 6" ("connected on channel 1, not 6" when a channel lock that only prefers 6 joined elsewhere), or the last failure, `"Home": not found (reason 201); retrying` (from ESP-IDF's reasons: not found, wrong password?, refused the connection, access point full, no answer).
+- **Says why:** `status/state` tells what the station does or why it doesn't: "off", "no network saved", "waiting for Ethernet", "not needed: Ethernet has a DHCP address", "looking for networks", "joining "Home"", "getting an address from "Home"", "connected on channel 6" ("connected on channel 1, not 6" when a channel lock that only prefers 6 joined elsewhere), or the last failure, `"Home": not found (reason 201); retrying` (from ESP-IDF's reasons: not found, handshake failed, refused the connection, access point full, no answer).
   A round of attempts that fails for a reason not told yet emits `failed`; joining, or a write to `networks`, makes the next failure news again.
   Passwords can't be read back, so this is how a wrong one shows.
-  The platform translates its disconnection codes into a `StaReason` (left, not found, wrong password, refused, full, other), so Network knows none of ESP-IDF's.
-  The platform's own code rides along with the translated reason (`wrong password? (reason 15)`), because one reason covers several codes — a handshake that fails for a wrong key, for memory, or for the access point's stale session of the station's MAC all read "wrong password?" — and the code tells them apart (hil-wifi-auth-on-boot).
+  The platform translates its disconnection codes into a `StaReason` (left, not found, handshake, refused, full, other), so Network knows none of ESP-IDF's.
+  The platform's own code rides along with the translated reason (`handshake failed (reason 15)`), because the handshake reason covers several codes — a handshake that fails for a wrong key, for memory, or for the access point's stale session of the station's MAC all read "handshake failed" — and the code tells them apart (hil-wifi-auth-on-boot).
   A reason without words of its own shows with the code alone (`failed (reason 3)`).
 - `scan` is deferred (TesserAPI §4.2): the reply comes when the scan completes, within TesserAPI's `deferTimeoutMs`.
   The radio can't scan while it associates, so a scan requested then waits for the association or its failure (at most 10 s), and one requested during the join's own scan shares it.

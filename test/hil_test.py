@@ -1485,7 +1485,7 @@ class SerialCapture(unittest.TestCase):
     (report) dir: serial-<board>.log. HIL keeps no console capture, so the
     2026-12-02 restart_back failure could not name its reason code
     afterwards; the board says it on its console when a join fails
-    (`tesserkit: couldn't join "<ssid>": wrong password? (reason N)`,
+    (`tesserkit: couldn't join "<ssid>": handshake failed (reason N)`,
     network.cpp's failed() and joinFailure()). The capture is read-only —
     opening these CH340 ports does not reset the board — and keeps the log
     on passes as well as failures, like task 2026-12-06-2047's
@@ -1504,7 +1504,7 @@ class SerialCapture(unittest.TestCase):
     def test_join_failure_reason_is_kept(self):
         # Scenario: a board whose console says what the firmware prints when
         # a join fails — `W (291380 wifi) tesserkit: couldn't join "LE
-        # SAMPLE": wrong password? (reason 202)`, network.cpp's failed()
+        # SAMPLE": handshake failed (reason 202)`, network.cpp's failed()
         # with joinFailure()'s code (wifi_esp.cpp's "reason N") — while hil
         # captures its port read-only into <work>/serial-<board>.log. The
         # log must hold the line, timestamped (HH:MM:SS per line, lines held
@@ -1512,7 +1512,7 @@ class SerialCapture(unittest.TestCase):
         # so the reason code can be named after the run — the 2026-12-02
         # restart_back failure could not, HIL keeping no console capture.
         port = FakePort()
-        port.feed("tesserkit: couldn't join \"LE SAMPLE\": wrong password? (reason 202)\r\n")
+        port.feed("tesserkit: couldn't join \"LE SAMPLE\": handshake failed (reason 202)\r\n")
         hil.open_console = lambda p, mode='keep': port
         cap = hil.SerialCapture({'name': 'B', 'port': '/dev/fake-b'}, self.tmp.name)
         cap.start()
@@ -1520,7 +1520,7 @@ class SerialCapture(unittest.TestCase):
         cap.stop()
         with open(os.path.join(self.tmp.name, 'serial-B.log')) as f:
             text = f.read()
-        self.assertIn("tesserkit: couldn't join \"LE SAMPLE\": wrong password? (reason 202)", text)
+        self.assertIn("tesserkit: couldn't join \"LE SAMPLE\": handshake failed (reason 202)", text)
         self.assertIn("tesserkit: a later line", text)
         self.assertRegex(text, r"(?m)^\d\d:\d\d:\d\d tesserkit: couldn't join")  # timestamped
         self.assertNotIn('\r', text)  # \r stripped, as serial_log.py does
@@ -1662,7 +1662,7 @@ class ConsoleLogsInMain(unittest.TestCase):
         # the evidence outlives the verdict.
         ports = {'/dev/fake-b': FakePort(), '/dev/fake-c': FakePort()}
         hil.open_console = lambda p, mode='keep': ports[p]
-        ports['/dev/fake-b'].feed("tesserkit: couldn't join \"LE SAMPLE\": wrong password? (reason 202)\r\n")
+        ports['/dev/fake-b'].feed("tesserkit: couldn't join \"LE SAMPLE\": handshake failed (reason 202)\r\n")
         rc, out = self.run_hil(self.cfg())
         self.assertEqual(rc, 0, out)  # a passing run keeps its logs …
         self.assertIn('suite:device', self.calls)
@@ -1672,7 +1672,7 @@ class ConsoleLogsInMain(unittest.TestCase):
         with open(os.path.join(self.tmp.name, 'serial-B.log')) as f:
             text = f.read()
         self.assertRegex(text,
-                         r"(?m)^\d\d:\d\d:\d\d .*couldn't join \"LE SAMPLE\": wrong password\? \(reason 202\)")
+                         r"(?m)^\d\d:\d\d:\d\d .*couldn't join \"LE SAMPLE\": handshake failed \(reason 202\)")
 
         def failing_suite(name, cmd, boards, floors, work):
             self.calls.append('suite:' + name)
@@ -1841,7 +1841,7 @@ class PinYieldsThePort(unittest.TestCase):
         self.assertTrue(moved)
         self.assertTrue(seen)
         self.assertTrue(all(seen), "the capture's reader was on the port during the pin: " + str(seen))
-        port.feed("tesserkit: couldn't join \"LE SAMPLE\": wrong password? (reason 202)\r\n")
+        port.feed("tesserkit: couldn't join \"LE SAMPLE\": handshake failed (reason 202)\r\n")
         cap.stop()
         with open(cap.path) as f:
             text = f.read()

@@ -653,11 +653,11 @@ TEST(network_station_says_why) {
     CHECK_EQ(r.set("/sys/network/wifi/networks", "[{\"ssid\":\"Home\",\"password\":\"wrong-password\"}]").status,
              Status::Ok);
     r.settle();
-    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"\\\"Home\\\": wrong password? (reason 15); retrying\"");
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"\\\"Home\\\": handshake failed (reason 15); retrying\"");
     r.run(10000);  // more rounds, the same failure: told once
     std::vector<std::string> got = ev.take();
     CHECK_EQ(got.size(), size_t(1));
-    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": wrong password? (reason 15)\"");
+    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": handshake failed (reason 15)\"");
 
     // Another failure is news.
     r.fake.wifi.air.clear();
@@ -766,11 +766,11 @@ TEST(network_station_failure_by_the_platforms_code) {
     CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"\\\"Home\\\": failed (reason 3); retrying\"");
 }
 
-// The platform's code rides along with the reason in words: a handshake
-// that fails for the access point's stale session of the station's MAC,
-// for memory, or for a wrong key all read "wrong password?", and the card
-// that asked for the raw code (hil-wifi-auth-on-boot, HIL 2026-12-02)
-// could not find it in the serial line nor in the failed event.
+// The platform's code rides along with the reason in words: the handshake
+// family (a wrong key, the access point's stale session of the station's
+// MAC, memory) reads "handshake failed", and the card that asked for the
+// raw code (hil-wifi-auth-on-boot, HIL 2026-12-02) finds it in the serial
+// line and in the failed event.
 TEST(network_station_failure_keeps_the_platforms_code) {
     NetRig r;
     r.air("Home", "password1");
@@ -779,13 +779,13 @@ TEST(network_station_failure_keeps_the_platforms_code) {
     CHECK(r.dev.begin());
     r.step();  // joining
     rig::Events ev(r, "/sys/network/wifi/failed");
-    r.fake.wifi.disconnected(tesserkit::StaReason::WrongPassword, 15);  // 4-way handshake timeout
+    r.fake.wifi.disconnected(tesserkit::StaReason::Handshake, 15);  // 4-way handshake timeout
     r.step();
     CHECK_EQ(r.value("/sys/network/wifi/status/state"),
-             "\"\\\"Home\\\": wrong password? (reason 15); retrying\"");
+             "\"\\\"Home\\\": handshake failed (reason 15); retrying\"");
     std::vector<std::string> got = ev.take();
     CHECK_EQ(got.size(), size_t(1));
-    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": wrong password? (reason 15)\"");
+    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": handshake failed (reason 15)\"");
 
     // A new reason is news again, with its own code.
     r.run(1200);  // the next attempt, after its 1 s backoff: joining again
@@ -801,6 +801,26 @@ TEST(network_station_failure_keeps_the_platforms_code) {
     got = ev.take();
     CHECK_EQ(got.size(), size_t(1));
     if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": refused the connection (reason 205)\"");
+}
+
+// The handshake family gets its own words (Leo, 2026-12-19): ESP-IDF's
+// {2, 14, 15, 202, 204} read "wrong password?" today — the access point's
+// stale session of the station's MAC after a hard restart, or memory, is
+// not a wrong key, and the state and the failed event should say so.
+TEST(network_handshake_family_has_its_own_words) {
+    NetRig r;
+    r.air("Home", "password1");
+    r.net.defaultNetwork("Home", "password1");
+    r.fake.wifi.connectSilent = true;
+    CHECK(r.dev.begin());
+    r.step();  // joining
+    rig::Events ev(r, "/sys/network/wifi/failed");
+    r.fake.wifi.disconnected(tesserkit::StaReason::Handshake, 202);  // AUTH_FAIL: the stale session
+    r.step();
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"\\\"Home\\\": handshake failed (reason 202); retrying\"");
+    std::vector<std::string> got = ev.take();
+    CHECK_EQ(got.size(), size_t(1));
+    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": handshake failed (reason 202)\"");
 }
 
 // Events are handled after the device's round read the clock, and a busy

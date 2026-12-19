@@ -130,8 +130,8 @@ std::string joinFailure(StaReason reason, const std::string& code) {
         case StaReason::NotFound:
             why = "not found";
             break;
-        case StaReason::WrongPassword:
-            why = "wrong password?";
+        case StaReason::Handshake:
+            why = "handshake failed";
             break;
         case StaReason::Refused:
             why = "refused the connection";
@@ -142,10 +142,11 @@ std::string joinFailure(StaReason reason, const std::string& code) {
         default:
             return code.empty() ? std::string("failed") : "failed (" + code + ")";
     }
-    // The platform's code rides along with the reason in words: one reason
-    // covers several of ESP-IDF's (a handshake that fails for the access
-    // point's stale session of the station's MAC, for memory, or for a
-    // wrong key all read "wrong password?"), and the code tells them apart
+    // The platform's code rides along with the reason in words: the
+    // handshake family (ESP-IDF's AUTH_EXPIRE, MIC_FAILURE,
+    // 4WAY_HANDSHAKE_TIMEOUT, AUTH_FAIL, HANDSHAKE_TIMEOUT) reads
+    // "handshake failed" — a wrong key, the access point's stale session of
+    // the station's MAC, or memory — and the code tells them apart
     // (hil-wifi-auth-on-boot, HIL 2026-12-02).
     return code.empty() ? why : why + " (" + code + ")";
 }
@@ -1047,11 +1048,12 @@ void Network::event(const Event& e) {
             if (sta_ == Sta::Connecting) {
                 if (static_cast<StaReason>(e.value) == StaReason::Full) full_ = true;
                 failed(joinFailure(static_cast<StaReason>(e.value), e.text));
-                // A handshake failure is not a wrong password: retried once
-                // after a short delay, before the ladder escalates. The retry
-                // is a whole round (join() scans again), so a stale session
-                // that has cleared is joined by it.
-                if (static_cast<StaReason>(e.value) == StaReason::WrongPassword && !handshakeRetried_) {
+                // A handshake failure (a wrong key, a stale session, memory:
+                // the platform cannot tell them apart) is retried once after
+                // a short delay, before the ladder escalates. The retry is a
+                // whole round (join() scans again), so a stale session that
+                // has cleared is joined by it.
+                if (static_cast<StaReason>(e.value) == StaReason::Handshake && !handshakeRetried_) {
                     handshakeRetried_ = true;
                     showFailure();
                     sta_ = Sta::Waiting;

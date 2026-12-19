@@ -151,13 +151,11 @@ bool Wifi::connect(const tesserkit::StaConfig& c) {
         }
         if (a.handshakeFails > 0) {
             a.handshakeFails--;
-            // ESP-IDF's AUTH_FAIL: the handshake family rides on WrongPassword
-            // until it gets its own words (a stale session is not a wrong key).
-            disconnected(tesserkit::StaReason::WrongPassword, 202);
+            disconnected(tesserkit::StaReason::Handshake, 202);  // ESP-IDF's AUTH_FAIL: the stale session
             return true;
         }
         if (a.password != c.password) {
-            disconnected(tesserkit::StaReason::WrongPassword, 15);  // 4-way handshake timeout
+            disconnected(tesserkit::StaReason::Handshake, 15);  // 4-way handshake timeout: a wrong key reads the same
             return true;
         }
         link = tesserkit::StaInfo();

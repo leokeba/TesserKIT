@@ -72,7 +72,7 @@ port during the flash — and is kept through the suites, timestamped,
 read-only, in the work dir as serial-<board>.log, on passes as well as
 failures: the 2026-12-02 restart_back failure could not name its reason code
 afterwards with no console capture, and the board names it itself when a join
-fails (`tesserkit: couldn't join "<ssid>": wrong password? (reason 202)`);
+fails (`tesserkit: couldn't join "<ssid>": handshake failed (reason 202)`);
 a log starting later leaves a board that dies during wait_up (never answers)
 with none. A board whose port will not open (no pyserial, the port gone) is
 said with a line and left out: the log is evidence, not a gate. The capture
@@ -329,7 +329,7 @@ class SerialCapture:
     HIL kept no console capture, so the 2026-12-02 restart_back failure
     could not name its reason code afterwards; the board names it itself on
     its console when a join fails (`tesserkit: couldn't join "<ssid>":
-    wrong password? (reason 202)` — network.cpp's failed() and joinFailure(),
+    handshake failed (reason 202)` — network.cpp's failed() and joinFailure(),
     the code wifi_esp.cpp's "reason N") and nothing was listening. The
     pattern is `board monitor`'s and task 2026-12-06-2047's
     repro/serial_log.py: a line is held until its newline arrives (the

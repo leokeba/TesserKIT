@@ -212,7 +212,7 @@ private:
             case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
             case WIFI_REASON_AUTH_FAIL:
             case WIFI_REASON_HANDSHAKE_TIMEOUT:
-                return StaReason::WrongPassword;
+                return StaReason::Handshake;
             case WIFI_REASON_CONNECTION_FAIL:
                 return StaReason::Refused;
             // An association refused because the access point is full: ESP-IDF

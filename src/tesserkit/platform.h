@@ -72,7 +72,7 @@ struct Event {
 enum class StaReason : int32_t {
     Left,           // asked to (Wifi::disconnect()): not a failure
     NotFound,       // no access point of that name (or none that matches)
-    WrongPassword,  // the handshake failed
+    Handshake,      // the handshake failed: a wrong key, the access point's stale session of the station's MAC, or memory
     Refused,        // the access point refused the connection
     Full,           // the access point has as many stations as it takes (a phone's hotspot: about 5)
     Other,          // lost (beacons gone), or anything else: the event's text says which
