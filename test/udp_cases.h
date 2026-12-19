@@ -462,6 +462,23 @@ TEST(udp_restarts_counted) {
     CHECK_EQ(r.value("/sys/udp/status/restarts"), "4");
 }
 
+// A port change restarts the transport the same way (tick() ends and begins
+// it when the port generation changes while running), so it counts too:
+// online, restarts 0; port →8485 rebinds (1, the fake binds that port);
+// port →8486 rebinds (2).
+TEST(udp_port_change_counts_a_restart) {
+    UdpRig r;
+    r.online();
+    CHECK_EQ(r.value("/sys/udp/status/restarts"), "0");
+    CHECK_EQ(r.set("/sys/udp/port", "8485").status, Status::Ok);
+    r.pump();
+    CHECK_EQ(r.value("/sys/udp/status/restarts"), "1");
+    CHECK_EQ(int(r.fake.udpApi.port), 8485);  // the transport really bound the new port
+    CHECK_EQ(r.set("/sys/udp/port", "8486").status, Status::Ok);
+    r.pump();
+    CHECK_EQ(r.value("/sys/udp/status/restarts"), "2");
+}
+
 // A single-interface UDP rebinds when the address of the interface it is
 // bound to changes, and not on another interface's: with the interfaces kept
 // to Wi-Fi and Ethernet's link-local renumbering (AutoIP, a DHCP lease,

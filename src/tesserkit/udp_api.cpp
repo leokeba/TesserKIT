@@ -148,8 +148,8 @@ void UdpApi::describe(tesser::Object& o) {
         .ui("advanced");
     st.value("restarts", static_cast<const uint32_t&>(restarts_))
         .label("Transport restarts")
-        .doc("Times the transport was ended and begun again: an interfaces change, or the bound interface's "
-             "address changing")
+        .doc("Times the transport was ended and begun again: a port or interfaces change, or the bound "
+             "interface's address changing")
         .ui("advanced");
 }
 
@@ -250,6 +250,7 @@ void UdpApi::tick(uint32_t nowMs) {
         if (running_) {
             end();
             begin();
+            restarts_++;
         }
     }
     // Kept to one interface, the socket is bound to it at begin(), if it is
