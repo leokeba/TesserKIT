@@ -436,6 +436,37 @@ TEST(peers_same_tick_two_reasons_told_once) {
     if (!r.lost.empty()) CHECK_EQ(r.lost[0], std::string(1, char(0x7c)) + "goodbye");
 }
 
+// A loss and a restart in one event-processing pass are both told (DESIGN
+// §5.19): the dedup keys on the device for the losses, and a restart is told
+// every time though the device is back at once — it never enters the set.
+TEST(peers_loss_and_restart_in_one_pass_are_both_told) {
+    PeersRig r;  // no grace(): it stays 0, losses are told at once
+    r.start();
+    r.discoverOverNowTp();
+    // The device is gone over both transports, now offline (the cases above).
+    r.link()->endpoint().forgetPeer(r.other, tesser::PeerLoss::Silent);
+    r.now()->forgetPeer(PeersRig::mac(kPeerMac), tesser::PeerLoss::Silent);
+    r.pumpAll(500);
+    r.lost.clear();
+    // Its loss and its restart in one pass: the loss, then the restart's new
+    // boot nonce, posted to the device's queue and drained in one loop().
+    tesserkit::Event e;
+    e.type = tesserkit::Event::Type::DeviceLost;
+    e.text.assign(reinterpret_cast<const char*>(kPeerMac), sizeof(kPeerMac));
+    e.value = static_cast<int32_t>(tesser::PeerLoss::Silent);
+    r.dev.post(e);
+    e.value = static_cast<int32_t>(tesser::PeerLoss::Restarted);
+    r.dev.post(e);
+    r.step(20);
+    // Both told: the loss, then the restart on top of it — the dedup doesn't
+    // swallow the restart though the device is back at once.
+    CHECK_EQ(r.lost.size(), 2u);
+    if (r.lost.size() == 2) {
+        CHECK_EQ(r.lost[0], std::string(1, char(0x7c)) + "silent");
+        CHECK_EQ(r.lost[1], std::string(1, char(0x7c)) + "restarted");
+    }
+}
+
 // Losses while a device waits out its grace: a second loss — another
 // transport reporting the same device in the same tick window — doesn't
 // queue it twice (the first loss's reason stands). A final event ends the
