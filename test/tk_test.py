@@ -308,8 +308,14 @@ def run_syntax(d, cmake_args, files=('a.cpp',)):
     for name in files:
         write_file(os.path.join(repo, 'src', 'tesserkit'), name, b'int main() {}\n')
     log = os.path.join(d, 'argv')
-    saved = {k: os.environ.get(k) for k in ('HOME', 'TK_CMAKE_ARGS', 'STUB_LOG')}
-    os.environ.update(HOME=home, TK_CMAKE_ARGS=cmake_args, STUB_LOG=log)
+    # TesserAPI's checkout is an empty stand-in too: sibling() would otherwise
+    # fall back to the host's ~/Dev/TesserAPI, whose host build keeps an
+    # ArduinoJson in build/_deps on a developer's machine (not on the bench).
+    api = os.path.join(d, 'api-standin')
+    os.makedirs(api)
+    saved = {k: os.environ.get(k) for k in ('HOME', 'TK_CMAKE_ARGS', 'STUB_LOG', 'TESSERAPI_DIR', 'TESSERAPI_PATH')}
+    os.environ.pop('TESSERAPI_PATH', None)
+    os.environ.update(HOME=home, TK_CMAKE_ARGS=cmake_args, STUB_LOG=log, TESSERAPI_DIR=api)
     try:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
