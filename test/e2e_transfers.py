@@ -522,11 +522,15 @@ def test_relay(dev, host, port, peer, image, timeout=15):
     took = time.time() - t0
     # The leg after the transfer, printed with the chunk timings in the check
     # below: a slow chunk against a clean leg is the gateway<->peer leg; loss
-    # or a high RTT here names the host<->gateway one.
-    print(f'  relay: leg {leg_line(before, leg_probe(dev.base))}')
+    # or a high RTT here names the host<->gateway one.  The summary rides in
+    # the check's detail too (card relay-leg-in-fail-line): hil echoes only
+    # FAIL lines, so on a failed run the attribution evidence must be on the
+    # line itself, not only on the printed one beside it.
+    leg = f'relay: leg {leg_line(before, leg_probe(dev.base))}'
+    print(f'  {leg}')
     # The name says what happened: a failed upload moved no bytes, so it names
     # the envelope's status instead of quoting a throughput over the timeout;
-    # the (status, body) evidence follows on the FAIL line.
+    # the (status, body, leg) evidence follows on the FAIL line.
     if status == 'ok':
         name = f'relay: firmware uploaded, {len(data)} bytes in {took:.0f} s ({len(data) / 1024 / took:.1f} KB/s)'
         if times:
@@ -536,7 +540,7 @@ def test_relay(dev, host, port, peer, image, timeout=15):
                      f'last {times[-1][1] * 1000:.0f} ms, {over} over 3 s')
     else:
         name = f'relay: firmware upload failed: {status}'
-    check(name, status == 'ok', (status, body))
+    check(name, status == 'ok', (status, body, leg))
     came_back = wait_boot(dev, base, slot, 120, 'the peer on its new slot')
     check(f'relay: the peer boots the other slot ({dev.value(base + "/sys/firmware/slot")})', came_back)
     reason = wait_reason(dev, base + '/sys/status/resetReason')

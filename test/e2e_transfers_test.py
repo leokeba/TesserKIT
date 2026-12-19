@@ -619,7 +619,14 @@ class Scripts(unittest.TestCase):
         # The drop's proof: the line stayed open and never answered, so the
         # timeout ended each envelope -- no_reply, not partial's (None, None).
         # No load can hide those lines; the bound is the runaway guard.
-        self.assertIn("('no_reply', None)", out)
+        # Card relay-leg-in-fail-line: hil echoes only FAIL lines, so the
+        # attribution evidence rides the line itself, not only the printed one
+        # beside it -- the firmware check's FAIL line names the envelope's
+        # no_reply and carries the 'relay: leg host<->gateway' summary.
+        fail = [l for l in out.splitlines() if l.startswith('FAIL relay: firmware upload failed')]
+        self.assertEqual(len(fail), 1, out)
+        self.assertIn('no_reply', fail[0])
+        self.assertIn('relay: leg host<->gateway', fail[0])
         # The download check fails the same way: the timeout's no_reply in the
         # name, no throughput quoted over the transfer that never answered.
         self.assertIn('FAIL relay: download failed: no_reply', out)
