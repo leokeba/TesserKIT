@@ -321,8 +321,8 @@ class Scripts(unittest.TestCase):
 
     def test_transfers_serial_pty_working(self):
         # The serial line against a device that works like one for the
-        # firmware upload -- the pty twin of WsHandler's 'working' mode's
-        # upload branch (test_transfers_relay_ws_working): the upload's
+        # firmware upload -- the pty twin of WsHandler's 'working' mode
+        # (test_transfers_relay_ws_working): the upload's
         # opening answered with a chunk size and each data chunk with what
         # it has received, so the serial firmware check reaches its success
         # wording -- 'serial: firmware uploaded, 16 bytes in N s (X KB/s)'
@@ -331,9 +331,11 @@ class Scripts(unittest.TestCase):
         # (test_transfers_serial_pty_partial) or stays silent
         # (test_transfers_serial_pty_silent), so only the failure side is
         # covered.  Every other envelope keeps its id-only answer, so the
-        # file round trip's download and delete, the settings backup and the
-        # core dump still fail or skip with lines and the run ends non-zero;
-        # the HTTP side answers the
+        # settings backup and the core dump still fail or skip with lines and
+        # the run ends non-zero (the file round trip's download and delete
+        # pass now, as WsHandler's working mode answers them too --
+        # test_transfers_serial_pty_roundtrip covers them); the HTTP side
+        # answers the
         # boot wait's routes (the slot moves after the first read, the reset
         # reason from 'power-on' to 'software'), so the wait for the other
         # slot ends at its first poll.
@@ -367,6 +369,54 @@ class Scripts(unittest.TestCase):
                                     r'\(\d+\.\d KB/s\)')
         self.assertIn('slowest chunk', passed[0])  # the success name's chunk times
         self.assertNotIn('FAIL serial: firmware', out)
+
+    def test_transfers_serial_pty_roundtrip(self):
+        # The serial file round trip's success side on a working pty (card
+        # serial-roundtrip-success): the line answers the whole round trip
+        # like a device would -- the upload's opening with a chunk size and
+        # each data chunk with what it has received, the bytes kept per
+        # (path, filename) so the download answers with them and 'end', the
+        # delete answered ok -- so the round trip's three checks reach their
+        # success wording ('PASS serial: upload 20000 bytes to Files
+        # (X.X KB/s)', 'PASS serial: download it back (X.X KB/s)',
+        # 'PASS serial: delete it'), which has no host case yet: the pty's
+        # working mode answers the upload only, so download and delete fail
+        # on id-only answers.  The settings backup and the core dump keep
+        # their id-only answers and fail or skip -- not asserted here; the
+        # firmware leg's success wording is
+        # test_transfers_serial_pty_working's, so this run carries no
+        # --image.
+        if importlib.util.find_spec('serial') is None:
+            self.skipTest('pyserial is not installed')
+        line = PtyLine(working=True)
+        s = Server({'/sys/status/state': ONLINE})
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
+                                      '--serial-settle', '0', '--read-gap', '0.05')
+        finally:
+            s.stop()
+            line.stop()
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)  # it went on to the end
+        # The round trip's success wording (card serial-roundtrip-success):
+        # the upload and the download keep their bytes and throughput in the
+        # PASS name (a failed one names the status instead), the delete
+        # passes, and no FAIL line for any of the three.  The settings
+        # backup's download fails and the core dump's check skips on the
+        # id-only answers they keep, so the run ends non-zero for them --
+        # not asserted here.
+        uploaded = [l for l in out.splitlines()
+                    if l.startswith('PASS serial: upload 20000 bytes to Files')]
+        self.assertEqual(len(uploaded), 1, out)
+        self.assertRegex(uploaded[0], r'^PASS serial: upload 20000 bytes to Files '
+                                      r'\(\d+\.\d KB/s\)')
+        downloaded = [l for l in out.splitlines() if l.startswith('PASS serial: download it back')]
+        self.assertEqual(len(downloaded), 1, out)
+        self.assertRegex(downloaded[0], r'^PASS serial: download it back \(\d+\.\d KB/s\)')
+        self.assertIn('PASS serial: delete it', out)
+        self.assertNotIn('FAIL serial: upload', out)
+        self.assertNotIn('FAIL serial: download failed', out)
+        self.assertNotIn('FAIL serial: delete', out)
 
     def test_transfers_serial_shared_fifo(self):
         # The shared console (card hil-transfers-console-fd): hil owns the

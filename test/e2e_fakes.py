@@ -1021,9 +1021,11 @@ class PtyLine:
     the master reads and discards every envelope without answering, so each
     of the script's envelopes waits out its full timeout, as WsHandler's
     ws='drop' does for the relay's line. In working mode the master answers
-    upload envelopes like a device would (the pty twin of WsHandler's
-    'working' mode's upload branch): the opening with a chunk size, each
-    data chunk with what it has received, so a run's upload reaches its
+    the file round trip and the upload like a device would (the pty twin of
+    WsHandler's 'working' mode): the upload's opening with a chunk size and
+    each data chunk with what it has received, the uploaded bytes kept per
+    (path, filename) so a download of the same file answers with them and a
+    delete is answered ok, so a run's round trip and upload reach their
     success wording; every other envelope keeps its id-only answer."""
 
     def __init__(self, silent=False, working=False):
@@ -1033,12 +1035,19 @@ class PtyLine:
         self.master = master
         self.silent = silent
         self.working = working
+        self.files = {}  # 'working' mode: the uploaded bytes, (path, filename) -> bytes
         self.done = threading.Event()
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
 
     def _serve(self):
         buf = b''
+        # The file names of the uploads and downloads this line opened (as
+        # WsHandler keeps them per line): the data chunks and the later
+        # download requests carry the path but not the name, so each
+        # opening's name is remembered per path.
+        open_names = {}
+        dl_names = {}
         while not self.done.is_set():
             try:
                 readable, _, _ = select.select([self.master], [], [], 0.1)
@@ -1074,18 +1083,52 @@ class PtyLine:
                 except ValueError:
                     continue
                 reply = {'id': req.get('id')}
-                if self.working and req.get('op') == 'upload':
-                    # The upload like a device answers it (WsHandler's
-                    # 'working' mode): the opening with a chunk size, each
-                    # data chunk with what it has received, so the last
-                    # chunk ends the upload (e2e_transfers.py's upload()).
-                    if 'offset' in req:
-                        data = base64.b64decode(req.get('data') or '')
+                if self.working:
+                    op = req.get('op')
+                    if op == 'upload':
+                        # The upload like a device answers it (WsHandler's
+                        # 'working' mode): the opening with a chunk size,
+                        # each data chunk with what it has received, so the
+                        # last chunk ends the upload (e2e_transfers.py's
+                        # upload()).  The bytes are kept per (path,
+                        # filename), so a download of the same file can
+                        # answer with them.  One reader thread serves the
+                        # line, so the dict needs no lock (WsServer's does:
+                        # its lines run in server threads).
+                        if 'offset' in req:
+                            data = base64.b64decode(req.get('data') or '')
+                            key = (req.get('path'), open_names.get(req.get('path')))
+                            self.files[key] = self.files.get(key, b'') + data
+                            reply['status'] = 'ok'
+                            reply['body'] = {'received': req['offset'] + len(data)}
+                        else:
+                            open_names[req.get('path')] = req.get('filename')
+                            self.files[(req.get('path'), req.get('filename'))] = b''
+                            reply['status'] = 'ok'
+                            reply['body'] = {'chunk': req.get('size', 0), 'received': 0}
+                    elif op == 'download':
+                        # The download like a device answers it: the file's
+                        # bytes from the offset, base64, the last one ending
+                        # it (e2e_transfers.py's download() reads 'data'
+                        # until 'end').  The whole remainder in one answer:
+                        # the host test's files are small.
+                        if 'filename' in req:
+                            dl_names[req.get('path')] = req['filename']
+                        blob = self.files.get((req.get('path'), dl_names.get(req.get('path'))))
+                        if blob is None:
+                            reply['status'] = 'not_found'
+                        else:
+                            offset = req.get('offset', 0)
+                            reply['status'] = 'ok'
+                            reply['body'] = {'data': base64.b64encode(blob[offset:]).decode(),
+                                             'end': offset >= len(blob)}
+                    elif op == 'set' and (req.get('path') or '').endswith('/sys/files/delete'):
+                        # The delete like a device answers it: ok, and the
+                        # file is gone (the script's delete set carries the
+                        # name as its body).
+                        for key in [k for k in self.files if k[1] == req.get('body')]:
+                            del self.files[key]
                         reply['status'] = 'ok'
-                        reply['body'] = {'received': req['offset'] + len(data)}
-                    else:
-                        reply['status'] = 'ok'
-                        reply['body'] = {'chunk': req.get('size', 0), 'received': 0}
                 try:
                     os.write(self.master, (json.dumps(reply) + '\n').encode())
                 except OSError:
