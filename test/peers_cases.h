@@ -405,6 +405,37 @@ TEST(peers_loss_on_both_endpoints_in_one_tick_is_told_once) {
     if (r.lost.size() == 2) CHECK_EQ(r.lost[1], std::string(1, char(0x7c)) + "restarted");
 }
 
+// The dedup is by device, not by reason (DESIGN §5.19): the losses of one
+// event-processing pass dedup on the device, the first reason standing, as
+// the grace path does. Two losses of the device in one pass with another
+// reason between them are told once, the first loss's reason.
+TEST(peers_same_tick_two_reasons_told_once) {
+    PeersRig r;  // no grace(): it stays 0, losses are told at once
+    r.start();
+    r.discoverOverNowTp();
+    // The device is gone over both transports, now offline, so its losses
+    // aren't failed over (the case above tells them once).
+    r.link()->endpoint().forgetPeer(r.other, tesser::PeerLoss::Silent);
+    r.now()->forgetPeer(PeersRig::mac(kPeerMac), tesser::PeerLoss::Silent);
+    r.pumpAll(500);
+    r.lost.clear();
+    // Two losses of the device in one event-processing pass, another reason
+    // between them — a goodbye and a silent — posted to the device's queue
+    // (the platform's dispatch path) and drained in one loop().
+    tesserkit::Event e;
+    e.type = tesserkit::Event::Type::DeviceLost;
+    e.text.assign(reinterpret_cast<const char*>(kPeerMac), sizeof(kPeerMac));
+    e.value = static_cast<int32_t>(tesser::PeerLoss::Goodbye);
+    r.dev.post(e);
+    e.value = static_cast<int32_t>(tesser::PeerLoss::Silent);
+    r.dev.post(e);
+    r.step(20);
+    // Told once, the first reason standing: the silent doesn't queue a
+    // second tell for the device.
+    CHECK_EQ(r.lost.size(), 1u);
+    if (!r.lost.empty()) CHECK_EQ(r.lost[0], std::string(1, char(0x7c)) + "goodbye");
+}
+
 // Losses while a device waits out its grace: a second loss — another
 // transport reporting the same device in the same tick window — doesn't
 // queue it twice (the first loss's reason stands). A final event ends the
