@@ -37,8 +37,9 @@ def art_sync():
     return b"Art-Net\0" + b"\x00\x52" + b"\x00\x0e" + b"\x00\x00"
 
 
-def sacn_data(universe=1, channels=b"", seq=0, priority=100, cid=1, options=0, sync=0, start_code=0):
-    # test/sacn_cases.h::data()
+def sacn_data(universe=1, channels=b"", seq=0, priority=100, cid=1, options=0, sync=0, start_code=0, count=None):
+    # test/sacn_cases.h::data(); count overrides the number of channels the
+    # packet claims to carry, which need not match the bytes that follow it.
     p = bytearray(126 + len(channels))
     p[1] = 0x10  # preamble size
     p[4:16] = b"ASC-E1.17\0\0\0"
@@ -66,7 +67,8 @@ def sacn_data(universe=1, channels=b"", seq=0, priority=100, cid=1, options=0, s
     p[117] = 0x02  # VECTOR_DMP_SET_PROPERTY
     p[118] = 0xA1
     p[122] = 1  # address increment
-    count = len(channels) + 1
+    if count is None:
+        count = len(channels) + 1
     p[123] = count >> 8
     p[124] = count & 0xFF
     p[125] = start_code
@@ -120,6 +122,11 @@ def main():
     sets["sacn"].add(IP + sacn_data(1, bytes([200] * 8), priority=0))
     sets["sacn"].add(IP + sacn_data(1, bytes([200] * 8), priority=255))
     sets["sacn"].add(IP + sacn_data(1, bytes([200] * 8), sync=63999))
+    # A count past the bytes that arrived: without the clamp in
+    # Sacn::received(), DmxService::take() reads the frame past the
+    # datagram (docs/DESIGN.md section 5.22). Universe 1 because only that
+    # universe's track is mapped (dmx.cpp's `t.mapped = u == universe_`).
+    sets["sacn"].add(IP + sacn_data(1, b"\x42", count=513))
     sets["sacn"].add(IP + sacn_sync(63999))
     sets["sacn"].add(b"ASC-E1.17")  # too short
 
