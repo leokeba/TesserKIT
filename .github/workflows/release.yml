@@ -199,7 +199,7 @@ jobs:
     needs: firmware
     permissions:
       contents: write
-    uses: leokeba/TesserUI/.github/workflows/bridge.yml@f3829893cf9e6adf17896784ef7b9529cb67243c
+    uses: leokeba/TesserUI/.github/workflows/bridge.yml@9dd0d4ae9240b048143e8522db28250fe2d854bf
     with:
       page: pages/index.html
       name: tesserkit-bridge
