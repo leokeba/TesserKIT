@@ -305,6 +305,25 @@ class HilMain(unittest.TestCase):
         self.assertIn('SKIP services/artnet:', out)
         self.assertIn(str(hil.ARTNET_PORT), out)  # the SKIP names the port it probed
 
+    def test_artnet_port_busy_without_broker_skips_services(self):
+        # Scenario: the controlling machine's UDP 6454 is held (a show
+        # machine running TouchDesigner/QLC+), and the boards file has no
+        # broker: without one the services suite is Art-Net only, and it
+        # would fail artnet_port_busy — an environment condition, not a
+        # device one. hil must skip the whole suite with a line saying the
+        # local Art-Net port is busy, mirroring the broker's no-broker skip:
+        # rc 0, no services suite recorded.
+        holder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        holder.bind(('127.0.0.1', hil.ARTNET_PORT))  # a plain holder
+        self.addCleanup(holder.close)
+        rc, out = self.run_hil(None)
+        by_name = {t[0]: t[1] for t in self.suites}
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('services', by_name)  # Art-Net needs the port, MQTT a broker: nothing left
+        self.assertIn('SKIP services:', out)
+        self.assertIn(str(hil.ARTNET_PORT), out)  # the line says the local port is busy
+        self.assertIn('no "broker" in the boards file', out)  # and why MQTT can't go on
+
     def test_ota_gated_by_only(self):
         # Scenario: the boards file holds a gateway and a peer (devkit-2's
         # role here), and hil runs with --only ota. hil must then build
