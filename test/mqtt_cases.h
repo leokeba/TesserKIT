@@ -248,8 +248,38 @@ TEST(mqtt_follows_a_rename) {
     CHECK_EQ(r.fake.mqtt.retained["tesser/kitchen/led/on"].payload, "true");
     CHECK_EQ(r.fake.mqtt.retained[oldConfig].payload, "");  // emptied: removed from Home Assistant
     std::string sw = r.fake.mqtt.retained["homeassistant/switch/kitchen/led_on/config"].payload;
-    CHECK_EQ(at(sw, "unique_id"), "\"kitchen_led_on\"");
+    CHECK_EQ(at(sw, "unique_id"), "\"c8f09ef4a67c_led_on\"");
     CHECK_EQ(at(sw, "command_topic"), "\"tesser/kitchen/led/on/set\"");
+}
+
+TEST(mqtt_rename_keeps_discovery_unique_ids) {
+    // Home Assistant keys its entities by unique_id and groups them under the
+    // device's identifiers. Both come from the hostname today (mqtt.cpp's
+    // discoveryConfig), so a rename gives every entity a new unique_id and
+    // Home Assistant keeps the old ones beside the new (AGENTS.md: "a rename
+    // duplicates entities"). They come from the station MAC instead: after a
+    // rename, the re-announced config carries the same unique_id and the same
+    // device identifiers as before it.
+    // The rig's fake Core gives the device the MAC c8:f0:9e:f4:a6:7c
+    // (test/fake_platform.cpp), so the ids are its hex without separators.
+    struct Renamed : MqttRig {
+        tesserkit::System sys{dev};
+        Renamed() { mqtt.homeAssistant(true); }
+    } r;
+    r.online();
+    r.run(200);
+    std::string oldConfig = "homeassistant/switch/" + r.dev.hostname() + "/led_on/config";
+    std::string before = r.fake.mqtt.retained[oldConfig].payload;
+    CHECK(!before.empty());
+    CHECK_EQ(r.set("/sys/name", "\"Kitchen\"").status, Status::Ok);
+    r.run(1100);  // the settings settle: the session restarts under the new name
+    r.fake.mqtt.connect();
+    r.settle();
+    std::string sw = r.fake.mqtt.retained["homeassistant/switch/kitchen/led_on/config"].payload;
+    CHECK(!sw.empty());
+    CHECK_EQ(at(before, "unique_id"), "\"c8f09ef4a67c_led_on\"");  // the MAC's, not the hostname's
+    CHECK_EQ(at(sw, "unique_id"), at(before, "unique_id"));  // the same entity after the rename
+    CHECK_EQ(at(sw, "device/identifiers/0"), "\"c8f09ef4a67c\"");
 }
 
 TEST(mqtt_follows_a_network_hostname_rename) {
@@ -305,16 +335,18 @@ TEST(mqtt_follows_a_network_hostname_rename) {
     CHECK_EQ(r.fake.mqtt.last("tesser/kitchen/led/on/result"), "{\"status\":\"ok\",\"body\":true}");
     CHECK_EQ(r.fake.mqtt.retained["tesser/kitchen/led/on"].payload, "true");
     // Home Assistant's configs followed the new hostname: the old one is
-    // emptied, the new one carries the new unique id and command topic.
+    // emptied, the new one carries the same unique id (the station MAC's)
+    // and the new command topic.
     CHECK_EQ(r.fake.mqtt.retained[oldConfig].payload, "");  // emptied: removed from Home Assistant
     std::string sw = r.fake.mqtt.retained["homeassistant/switch/kitchen/led_on/config"].payload;
-    CHECK_EQ(at(sw, "unique_id"), "\"kitchen_led_on\"");
+    CHECK_EQ(at(sw, "unique_id"), "\"c8f09ef4a67c_led_on\"");
     CHECK_EQ(at(sw, "command_topic"), "\"tesser/kitchen/led/on/set\"");
 }
 
 TEST(mqtt_rename_with_its_own_prefix) {
     // With a prefix and a client ID of its own, the session stays: only
-    // discovery, whose topics and ids have the hostname, moves.
+    // discovery, whose topics have the hostname, moves; its unique_id and
+    // identifier are the station MAC's, so they stay.
     struct Renamed : MqttRig {
         tesserkit::System sys{dev};
         Renamed() { mqtt.homeAssistant(true).prefix("home/lamp"); }
@@ -367,7 +399,7 @@ TEST(mqtt_rename_with_own_prefix_and_default_client_id) {
     CHECK_EQ(r.fake.mqtt.retained["home/lamp/led/on"].payload, "true");
     CHECK_EQ(r.fake.mqtt.retained[oldConfig].payload, "");  // emptied: removed from Home Assistant
     std::string sw = r.fake.mqtt.retained["homeassistant/switch/kitchen/led_on/config"].payload;
-    CHECK_EQ(at(sw, "unique_id"), "\"kitchen_led_on\"");
+    CHECK_EQ(at(sw, "unique_id"), "\"c8f09ef4a67c_led_on\"");
     CHECK_EQ(at(sw, "command_topic"), "\"home/lamp/led/on/set\"");
 }
 
@@ -408,7 +440,7 @@ TEST(mqtt_rename_with_its_own_client_id) {
     CHECK_EQ(r.fake.mqtt.retained["tesser/kitchen/led/on"].payload, "true");
     CHECK_EQ(r.fake.mqtt.retained[oldConfig].payload, "");  // emptied: removed from Home Assistant
     std::string sw = r.fake.mqtt.retained["homeassistant/switch/kitchen/led_on/config"].payload;
-    CHECK_EQ(at(sw, "unique_id"), "\"kitchen_led_on\"");
+    CHECK_EQ(at(sw, "unique_id"), "\"c8f09ef4a67c_led_on\"");
     CHECK_EQ(at(sw, "command_topic"), "\"tesser/kitchen/led/on/set\"");
 }
 
@@ -503,12 +535,12 @@ TEST(mqtt_discovery_announces_published_leaves) {
     r.run(200);  // a few per period
     std::string sw = r.config("switch", "led_on");
     CHECK_EQ(at(sw, "name"), "\"LED on\"");
-    CHECK_EQ(at(sw, "unique_id"), "\"" + r.dev.hostname() + "_led_on\"");
+    CHECK_EQ(at(sw, "unique_id"), "\"c8f09ef4a67c_led_on\"");  // the station MAC's, not the hostname's
     CHECK_EQ(at(sw, "state_topic"), "\"" + r.pre() + "/led/on\"");
     CHECK_EQ(at(sw, "command_topic"), "\"" + r.pre() + "/led/on/set\"");
     CHECK_EQ(at(sw, "payload_on"), "\"true\"");
     CHECK_EQ(at(sw, "availability_topic"), "\"" + r.pre() + "/status\"");
-    CHECK_EQ(at(sw, "device/identifiers/0"), "\"" + r.dev.hostname() + "\"");
+    CHECK_EQ(at(sw, "device/identifiers/0"), "\"c8f09ef4a67c\"");  // the station MAC's, not the hostname's
     CHECK_EQ(at(sw, "device/name"), "\"Test Device a67c\"");
     std::string num = r.config("number", "led_brightness");
     CHECK_EQ(at(num, "min"), "0");

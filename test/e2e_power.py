@@ -152,6 +152,7 @@ def test_log(dev):
 
 def test_discovery(dev, host, port):
     hostname = dev.value('/sys/network/host') or dev.value('/sys/network/hostname')
+    mac = (dev.value('/sys/status/mac') or '').replace(':', '')  # the device's identifier: the MAC's hex, no separators
     b = Broker(host, port)
     b.subscribe('homeassistant/#')
     pre = f'tesser/{hostname}'
@@ -176,7 +177,7 @@ def test_discovery(dev, host, port):
     check('discovery_switch', field(sw, 'command_topic') == pre + '/led/on/set' and
           field(sw, 'state_topic') == pre + '/led/on' and field(sw, 'payload_on') == 'true', sw)
     sw_device = field(sw, 'device')
-    check('discovery_device', isinstance(sw_device, dict) and sw_device.get('identifiers') == [hostname] and
+    check('discovery_device', isinstance(sw_device, dict) and sw_device.get('identifiers') == [mac] and
           str(sw_device.get('configuration_url', '')).startswith('http://'), sw and sw_device)
     num = config('number', 'led_brightness')
     check('discovery_number', field(num, 'min') == 0 and field(num, 'max') == 255 and field(num, 'step') == 5, num)

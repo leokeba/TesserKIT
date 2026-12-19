@@ -82,6 +82,7 @@ private:
     std::string discoveryTopic(const std::string& path, const tesser::Node& n, tesser::Access write) const;
     std::string discoveryConfig(const std::string& path, const tesser::Node& n, tesser::Access write,
                                 const tesser::Node* parent) const;
+    std::string discoveryMac() const;
     const tesser::Node* resolve(const std::string& path, tesser::Access& write, const tesser::Node** parent) const;
     void announce();
 

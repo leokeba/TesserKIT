@@ -565,6 +565,17 @@ std::string Mqtt::discoveryTopic(const std::string& path, const tesser::Node& n,
            objectId(path) + "/config";
 }
 
+// The station MAC in hex without separators: the discovery's unique_id and
+// the device's identifier, the same across a rename (docs/DESIGN.md section
+// 5.8). The topics keep the hostname: a rename moves the configs to the new
+// name's topics and empties the old ones, and Home Assistant keeps the
+// entities because their unique_ids do not change.
+std::string Mqtt::discoveryMac() const {
+    char s[13];
+    for (int i = 0; i < 6; i++) snprintf(s + 2 * i, 3, "%02x", dev_.info().mac[i]);
+    return s;
+}
+
 std::string Mqtt::discoveryConfig(const std::string& path, const tesser::Node& n, Access write,
                                   const tesser::Node* parent) const {
     bool writable = write <= Access::User;
@@ -574,7 +585,7 @@ std::string Mqtt::discoveryConfig(const std::string& path, const tesser::Node& n
     std::string name = labelOf(n);
     if (parent && parent != &dev_.api()) name = std::string(labelOf(*parent)) + " " + name;
     doc["name"] = name;
-    doc["unique_id"] = dev_.hostname() + "_" + objectId(path);
+    doc["unique_id"] = discoveryMac() + "_" + objectId(path);
     if (component != "button") doc["state_topic"] = topic(path);
     if (writable) doc["command_topic"] = topic(path) + "/set";
     doc["availability_topic"] = topicPrefix() + "/status";
@@ -582,7 +593,7 @@ std::string Mqtt::discoveryConfig(const std::string& path, const tesser::Node& n
     doc["payload_not_available"] = "offline";
     if (startsWith(path, "/sys/")) doc["entity_category"] = writable ? "config" : "diagnostic";
     JsonObject device = doc["device"].to<JsonObject>();
-    device["identifiers"].to<JsonArray>().add(dev_.hostname());
+    device["identifiers"].to<JsonArray>().add(discoveryMac());
     device["name"] = dev_.name();
     device["manufacturer"] = "TesserKIT";
     if (!dev_.info().chip.empty()) device["model"] = dev_.info().chip;
