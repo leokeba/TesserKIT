@@ -9,6 +9,7 @@
 
 #include "tesserkit/limits.h"
 #include "tesserkit/peers.h"
+#include "tesser/datagram.h"
 
 namespace tesserkit {
 
@@ -574,6 +575,32 @@ void NowTp::describe(tesser::Object& o) {
     s.value("sent", [this] { return status_.sent; }).label("Messages sent").ui("advanced");
     s.value("received", [this] { return status_.received; }).label("Messages received").ui("advanced");
     s.value("failed", [this] { return status_.failed; }).label("Messages failed").ui("advanced");
+    // The link's endpoint call table (TesserAPI's DatagramEndpoint): the calls
+    // in flight, the ones refused because the table was full (maxCalls), and the
+    // most in flight at once. The refusals are silent, so these are the only view
+    // a running board has of the relay table's fullness. Read when asked: they
+    // move with the traffic, and are not part of the refresh()'s change check.
+    s.value("calls", [this] {
+            tesser::DatagramEndpoint* ep = radio_ ? radio_->endpoint() : nullptr;
+            return ep ? static_cast<uint32_t>(ep->pendingCalls()) : 0u;
+        })
+        .label("Calls in flight")
+        .doc("The endpoint's calls in flight to the nodes nearby")
+        .ui("advanced");
+    s.value("callsFull", [this] {
+            tesser::DatagramEndpoint* ep = radio_ ? radio_->endpoint() : nullptr;
+            return ep ? ep->stats().callsFull : 0u;
+        })
+        .label("Calls refused")
+        .doc("Calls refused because the call table was full (maxCalls)")
+        .ui("advanced");
+    s.value("callsPeak", [this] {
+            tesser::DatagramEndpoint* ep = radio_ ? radio_->endpoint() : nullptr;
+            return ep ? ep->stats().callsPeak : 0u;
+        })
+        .label("Peak calls in flight")
+        .doc("The most calls the endpoint has had in flight at once")
+        .ui("advanced");
 }
 
 uint32_t NowTp::restartGen() const {

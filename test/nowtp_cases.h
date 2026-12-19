@@ -892,4 +892,37 @@ TEST(nowtp_a_diagnosis_delays_stopping_the_radio) {
     CHECK_EQ(r.value("/sys/nowtp/status/started"), "false");
 }
 
+// The endpoint's call table counts its own fullness (TesserAPI's datagram
+// endpoint): the calls it refused because the table was full, and the most it
+// ever held. The refusals are silent, so the status object is the only view a
+// running gateway has of the relay table's fullness. The three values read from
+// the link's endpoint: calls in flight now, refused calls, and the peak.
+TEST(nowtp_status_counts_endpoint_calls) {
+    NowTpRig r;
+    // The endpoint's call table holds two calls (maxCalls).
+    r.nowtp.maxCalls(2);
+    CHECK(r.dev.begin());
+    r.settle();
+    // The fake radio's endpoint is a real DatagramEndpoint at maxCalls.
+    CHECK(r.fake.nowtp.ep != nullptr);
+    const uint8_t mac[] = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01};
+    tesser::PeerAddress peer = tesser::PeerAddress::fromBytes(mac, 6);
+    auto noReply = [](Status, JsonVariantConst) {};
+    // Two requests to a silent peer stay in flight (the fake link keeps the
+    // messages; nothing answers them).
+    CHECK(r.fake.nowtp.ep->request(peer, tesser::Op::Get, "/sys/status/heap", "", noReply));
+    CHECK(r.fake.nowtp.ep->request(peer, tesser::Op::Get, "/sys/status/heap", "", noReply));
+    // The table is full: the next call is refused without taking a slot,
+    // and counted.
+    CHECK(!r.fake.nowtp.ep->request(peer, tesser::Op::Get, "/sys/status/heap", "", noReply));
+    // The status object shows the endpoint's counters through the tree: the two
+    // in flight, the refusal (callsFull, one here), and the peak (= maxCalls, 2).
+    CHECK_EQ(r.value("/sys/nowtp/status/calls"), "2");
+    CHECK_EQ(r.value("/sys/nowtp/status/callsPeak"), "2");
+    const std::string full = r.value("/sys/nowtp/status/callsFull");
+    if (CHECK(!full.empty() && full[0] >= '0' && full[0] <= '9')) {  // the value exists
+        CHECK(std::stoi(full) >= 1);
+    }
+}
+
 }  // namespace nowtp_cases
