@@ -99,8 +99,7 @@ def test_artnet(dev):
     check('artnet_channel_to_brightness', field(led, 'brightness') == 100, led)
     check('artnet_gate_on', field(led, 'on') is True, led)
 
-    sock.sendto(art_dmx(0, [37, 10]), target)
-    led = wait_for(lambda: (lambda v: v if v and not field(v, 'on') else None)(dev.value('/led')))
+    led = send_until([37, 10], lambda v: v and not field(v, 'on'))
     check('artnet_gate_off', field(led, 'on') is False and field(led, 'brightness') == 37, led)
 
     sock.sendto(art_dmx(5, [250, 250]), target)  # another universe
