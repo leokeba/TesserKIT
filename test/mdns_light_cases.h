@@ -300,6 +300,52 @@ TEST(mdns_light_tiebreak_lower_renames) {
     expectPacket("announcement of myhost-2", sock.out.back().data, a.bytes());
 }
 
+TEST(mdns_light_reprobe_rearms_on_each_loss) {
+    // RFC 6762 section 8.2, TesserKIT's policy (Leo, 2026-12-19): while still
+    // probing, every losing probe from a higher address restarts the one-second
+    // wait -- two losing probes 250 ms apart re-probe at last loss + 1000 ms
+    // (1500), not at first loss + 1000 (1250), and under the same name: only a
+    // defending response renames.
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);  // 192.168.1.100: the lower address
+
+    mdns.tick(0);
+    CHECK_EQ(sock.out.size(), size_t(1));  // probe 1 of myhost
+
+    // A probe for myhost from a higher address (192.168.1.101): they keep the
+    // name; we do not rename at once, and the round restarts a second later.
+    Message p;
+    CHECK(probe(hostOf("myhost", kOther, "9.9.9", "", 80), p));
+    hear(sock, NetIf::Station, kOther, 5353, p);
+    mdns.tick(250);
+    CHECK_EQ(sock.out.size(), size_t(1));  // the restart cancels probe 2
+
+    // A second losing probe 250 ms later: the wait restarts from here.
+    hear(sock, NetIf::Station, kOther, 5353, p);
+    mdns.tick(500);
+    CHECK_EQ(sock.out.size(), size_t(1));
+
+    // First loss + 1000 ms (1250) is not due: the second losing probe moved
+    // the wait.
+    mdns.tick(1250);
+    CHECK_EQ(sock.out.size(), size_t(1));
+    mdns.tick(1499);
+    CHECK_EQ(sock.out.size(), size_t(1));
+
+    // The re-probe goes out at last loss + kReprobeDelayMs (1500 ms): the
+    // same name, byte for byte the first probe -- no rename happened.
+    mdns.tick(1500);
+    CHECK_EQ(sock.out.size(), size_t(2));
+    CHECK_EQ(sock.out.back().iface, NetIf::Station);
+    CHECK_EQ(sock.out.back().toIp, kGroup);
+    CHECK_EQ(sock.out.back().toPort, uint16_t(5353));
+    Message p2;
+    CHECK(probe(hostOf("myhost", kIp1, "1.2.3", "", 80), p2));
+    expectPacket("re-probe of myhost", sock.out.back().data, p2.bytes());
+}
+
 TEST(mdns_light_answers_queries) {
     fake::MdnsSocket sock;
     MdnsLight mdns(&sock);
