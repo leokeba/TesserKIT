@@ -350,15 +350,22 @@ def test_auth(d):
 
 
 def test_timers(d):
-    # Due at the next minute, local time.
-    now = d.value('/sys/time/now')  # "2026-10-10T20:11:57+02:00"
+    # Due at the next minute, local time.  The reads miss on a bench drop --
+    # a dropped reply, a captive portal's error page -- and e2e's value()
+    # answers None for them: one read read that for "no local time to aim
+    # at", FAILed 'timer_set' and skipped the rest of the test (2026-12-17
+    # run 3: 57 checks instead of 59; runs 1/2/4 passed).  The bounded
+    # retry (three reads, 2 s apart) rides the miss out, as it does for the
+    # coredump and restartAfter reads; after the tries the value is unknown
+    # and the check FAILs with what it saw, as before.
+    now = get_tries(d, '/sys/time/now', gap=2)  # "2026-10-10T20:11:57+02:00"
     if not isinstance(now, str) or len(now) < 19:
         check('timer_set', False, f'no local time to aim at: {now!r}')
         return
     h, m, sec = int(now[11:13]), int(now[14:16]), int(now[17:19])
     if sec > 50:  # too close: aim for the one after
         time.sleep(61 - sec)
-        now = d.value('/sys/time/now')
+        now = get_tries(d, '/sys/time/now', gap=2)
         h, m = int(now[11:13]), int(now[14:16])
     m += 1
     h, m = (h + m // 60) % 24, m % 60

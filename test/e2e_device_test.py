@@ -116,6 +116,47 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('SKIP coredump', out)
         self.assertEqual(rc, 0, out)
 
+    def test_device_timer_time_miss_recovers(self):
+        # The timer checks when the /sys/time/now read misses: test_timers
+        # reads it once and takes None -- a bench miss, a dropped reply or a
+        # captive portal's error page, which e2e's value() answers None for
+        # -- for "no local time to aim at": check('timer_set') FAILs the run
+        # and the test returns, skipping timer_bad_path and timer_ran
+        # (2026-12-17 run 3: 57 checks instead of 59; runs 1/2/4 passed).
+        # The fake serves GARBAGE (a 200 with a JSON content type and an
+        # HTML body, like the captive portal of 2026-12-06-2200) twice, then
+        # an ISO string, and repeats the last: the bounded retry (three
+        # reads, 2 s apart, get_tries) must ride the two misses out and the
+        # checks PASS.  /sys/timers answers the set with 200 and the bad
+        # path with 404, /sys/timers/e2e/last is 'ok' at once (no 75 s
+        # wait), /led/on is false then true (target True, the final read
+        # agrees).  The copy: test_device_coredump_miss_recovers above, the
+        # same first-read-misses-then-answers shape.
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/time/now': [GARBAGE, GARBAGE,
+                                      (200, 'application/json', b'"2026-12-18T12:00:00+01:00"')],
+                    '/sys/timers': [(200, 'application/json', b'null'),
+                                    (404, 'application/json', b'{"error": "not_found"}')],
+                    '/sys/timers/e2e/last': (200, 'application/json', b'"ok"'),
+                    '/led/on': [(200, 'application/json', b'false'),
+                                (200, 'application/json', b'true')]})
+        try:
+            rc, out = self.run_script('e2e_device.py', s.url, '--only', 'test_timers')
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The bounded retry rides the two leading misses out and reads the
+        # ISO string on the third: 'timer_set' PASSes where a single read
+        # FAILed the run on the miss (the 2026-12-17 run 3 shape), and the
+        # checks it used to skip run too: the fake answers the set with 200,
+        # the bad path with 404, and the timer's last run and the target
+        # agree.  The copy: test_device_coredump_miss_recovers above.
+        self.assertIn('PASS timer_set', out)
+        self.assertNotIn('FAIL timer_set', out)
+        self.assertIn('PASS timer_bad_path', out)
+        self.assertIn('PASS timer_ran', out)
+        self.assertEqual(rc, 0, out)
+
     def test_device_persistence_miss_skips(self):
         # The persistence checks when the reads after the restart miss: the
         # fake restarts (the uptime sequence drops, so wait_restart sees the
