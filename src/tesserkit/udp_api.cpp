@@ -146,6 +146,11 @@ void UdpApi::describe(tesser::Object& o) {
         .label("Requests served")
         .doc("Framed requests answered, however many datagrams each took")
         .ui("advanced");
+    st.value("restarts", static_cast<const uint32_t&>(restarts_))
+        .label("Transport restarts")
+        .doc("Times the transport was ended and begun again: an interfaces change, or the bound interface's "
+             "address changing")
+        .ui("advanced");
 }
 
 void UdpApi::start() {
@@ -258,6 +263,7 @@ void UdpApi::tick(uint32_t nowMs) {
         if (running_) {
             end();
             begin();
+            restarts_++;
         }
     }
     gen = accessNode_->generation();

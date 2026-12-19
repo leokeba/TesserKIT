@@ -1145,7 +1145,8 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
   mountPeers *(p)       boolean (default true): the nodes found on the networks under /peers (at the next restart)
   restartNeeded         hidden; restartWarning, a warning callout while it is true
   send                  action {path, value, to}: a write to every node of the networks at once, or to one
-  status/               running; sent, received, retransmits, failed, dropped, requests (advanced): dropped counts the datagrams that arrived but were dropped — malformed or headerless, or a new node with no room — which received does not count, and requests the framed requests served
+  status/               running; sent, received, retransmits, failed, dropped, requests, restarts (advanced): dropped counts the datagrams that arrived but were dropped — malformed or headerless, or a new node with no room — which received does not count, and requests the framed requests served
+  restarts              the transport restarts since the boot: an interfaces change, or the bound interface's address changing, ends and begins the transport again (the first start and an enabled change are not restarts)
 ```
 
 - **Transport:** TesserAPI's `UdpTransport` (TesserAPI §10.7) on the local networks the device is on, Ethernet, the station and the access point: the API's envelopes in datagrams, delivered reliably, so remote nodes, forwarding, subscriptions, file transfers and the `*` fan-out work as over NowTP (§5.11).

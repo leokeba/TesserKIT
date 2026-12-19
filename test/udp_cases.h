@@ -418,6 +418,50 @@ TEST(udp_interfaces) {
     CHECK_EQ(int(f.fake.udpApi.interfaces), 5);
 }
 
+// /sys/udp/status/restarts counts the transport restarts (udp_api.cpp's
+// tick(): an interfaces change or the bound interface's address change ends
+// and begins the transport again, as does a port change).
+// The scenario, as in udp_interfaces and the single-interface test below:
+// online, restarts is 0; interfaces 7→1 rebinds (1); the bound Ethernet's
+// address change rebinds (2), once; interfaces →2 (Wi-Fi) rebinds (3); then
+// Ethernet is another interface's: its address changes rebind nothing (3);
+// the bound Wi-Fi's own address change rebinds (4).
+TEST(udp_restarts_counted) {
+    UdpRig r;
+    r.online();
+    CHECK_EQ(r.value("/sys/udp/status/restarts"), "0");
+    // An interfaces change rebinds the transport: counted.
+    CHECK_EQ(r.set("/sys/udp/interfaces", "1").status, Status::Ok);
+    r.pump();
+    CHECK_EQ(r.value("/sys/udp/status/restarts"), "1");
+    // The bound interface's (now Ethernet's) address change rebinds: counted,
+    // and only once for it.
+    const uint8_t mac[6] = {0xc8, 0xf0, 0x9e, 0xf4, 0xa6, 0x7c};
+    r.dev.address(tesserkit::NetIf::Ethernet, 0xC0A8013C);
+    r.dev.address(0xC0A8013C, mac);
+    r.pump();
+    CHECK_EQ(r.value("/sys/udp/status/restarts"), "2");
+    r.pump(500);
+    CHECK_EQ(r.value("/sys/udp/status/restarts"), "2");
+    // Kept to Wi-Fi: Ethernet is another interface's now.
+    CHECK_EQ(r.set("/sys/udp/interfaces", "2").status, Status::Ok);
+    r.pump();
+    CHECK_EQ(r.value("/sys/udp/status/restarts"), "3");
+    // Another interface's address changes rebind nothing: not counted.
+    r.dev.address(tesserkit::NetIf::Ethernet, 0xA9FE0102);
+    r.dev.address(0xA9FE0102, mac);
+    r.pump();
+    CHECK_EQ(r.value("/sys/udp/status/restarts"), "3");
+    r.dev.address(tesserkit::NetIf::Ethernet, 0xA9FE0103);
+    r.dev.address(0xA9FE0103, mac);
+    r.pump();
+    CHECK_EQ(r.value("/sys/udp/status/restarts"), "3");
+    // The bound interface's own address change rebinds: counted.
+    r.dev.address(tesserkit::NetIf::Station, 0xC0A80164);
+    r.pump();
+    CHECK_EQ(r.value("/sys/udp/status/restarts"), "4");
+}
+
 // A single-interface UDP rebinds when the address of the interface it is
 // bound to changes, and not on another interface's: with the interfaces kept
 // to Wi-Fi and Ethernet's link-local renumbering (AutoIP, a DHCP lease,

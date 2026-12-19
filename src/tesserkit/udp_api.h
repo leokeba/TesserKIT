@@ -99,6 +99,7 @@ private:
     uint32_t startMs_ = 0;
     uint32_t polledAtMs_ = 0;
     uint32_t sent_ = 0, received_ = 0, retransmits_ = 0, failed_ = 0, dropped_ = 0, requests_ = 0;
+    uint32_t restarts_ = 0;  // transport restarts counted in tick() (not the restartNeeded flag above)
 
     tesser::Node* enabledNode_ = nullptr;
     tesser::Node* portNode_ = nullptr;
