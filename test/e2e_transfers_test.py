@@ -718,21 +718,40 @@ class Scripts(unittest.TestCase):
     def test_transfers_relay_leg_probe_loss(self):
         # The gateway's own HTTP stops answering while the peer route (under
         # /peers) still does: the relay checks run (the peer is online) and
-        # every probe sample loses, so the printed line says so for both
+        # every probe sample loses, so the leg summary says so for both
         # probes -- the attribution the relay checks lacked: with this leg
         # lost, a relay envelope's no_reply is the host<->gateway leg, not
-        # the gateway<->peer one.
-        s = WsServer({'/peers/x/sys/status/state': JSON, '/sys/status/state': 'close'})
-        try:
-            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x')
-        finally:
-            s.stop()
+        # the gateway<->peer one.  Card relay-leg-in-fail-line: the summary
+        # rides the firmware check's FAIL detail, so the case runs with
+        # --image to reach that check; the slot and reason routes answer
+        # like the drop case's, so the boot wait ends at once (the ws line
+        # is partial here, so every envelope half-answers at once).
+        slot = [(200, 'application/json', b'"1"'), (200, 'application/json', b'"2"')]
+        reason = [(200, 'application/json', b'"power-on"'), (200, 'application/json', b'"software"')]
+        s = WsServer({'/peers/x/sys/status/state': JSON, '/sys/status/state': 'close',
+                      '/peers/x/sys/firmware/slot': slot, '/peers/x/sys/status/resetReason': reason})
+        with tempfile.TemporaryDirectory(prefix='e2e-transfers-') as tmp:
+            image = os.path.join(tmp, 'fw.bin')
+            with open(image, 'wb') as f:
+                f.write(b'\x00' * 16)
+            try:
+                # The bound is the drop case's runaway guard: a loaded
+                # machine's missed reads could ride the boot wait out.
+                rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x',
+                                          '--image', image, timeout=400)
+            finally:
+                s.stop()
         self.assertNotEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
         # The partial line's half-answer: the Files upload check names the
         # missing status (card files-roundtrip-wording), like the firmware one.
         self.assertIn('FAIL relay: upload failed: None', out)
-        self.assertIn('relay: leg host<->gateway before: 4 of 4 lost; after: 4 of 4 lost', out)
+        # The leg summary inside the firmware check's FAIL detail: hil echoes
+        # only FAIL lines, so the attribution reaches the summary from the
+        # line itself, not only from the printed one beside it.
+        fail = [l for l in out.splitlines() if l.startswith('FAIL relay: firmware upload failed')]
+        self.assertEqual(len(fail), 1, out)
+        self.assertIn('relay: leg host<->gateway before: 4 of 4 lost; after: 4 of 4 lost', fail[0])
 
 
 class SlotWait(unittest.TestCase):
