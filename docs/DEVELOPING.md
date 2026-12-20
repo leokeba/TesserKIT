@@ -181,7 +181,7 @@ Each e2e script takes the device's URL and answers `--help`.
 
 tk lives in this repository, but works on all four.
 It finds a repository by its sources (`src/tesser`, `src/tesserui`, `src/nowtp`, `src/tesserkit`), not its directory's name, so it works in worktrees too.
-Its siblings come from the variables the builds read (`TESSERAPI_DIR`/`TESSERAPI_PATH`, `TESSERUI_DIR`/`TESSERUI_PATH`, `NOWTP_PATH`), else from beside the repository you are in, else from beside TesserKIT.
+Its siblings come from the variables the builds read (`<NAME>_DIR` for CMake, `<NAME>_PATH` for ESP-IDF: `TESSERAPI_PATH`, `NOWTP_PATH`), else from beside the repository you are in, else from beside TesserKIT.
 
 ```sh
 cd ~/Dev/NowTP
@@ -190,6 +190,19 @@ tk check --install-hook                   # NowTP's own pre-push hook
 cd ~/Dev/TesserAPI
 tk build hardware --example test/hardware # its test firmware, with the siblings beside it
 tk flash devkit-2 ~/.cache/tesserkit/build/build-hardware-esp32
+```
+
+### In an application
+
+An application built on these libraries works the same way, and tk knows none by name: a repository with a `deps.lock` and an ESP-IDF project in `firmware/` is one.
+Its `deps.lock` names its libraries (any of them, TesserMotion included), found by the same variables (`TESSERMOTION_PATH`) or beside it.
+
+```sh
+cd ~/Dev/ballet-motophonique
+tk check --quick                          # its lint and host tests
+tk check                                  # and GCC 14, and its firmware for each chip its workflows' targets: list
+tk build                                  # firmware/, with the checkouts beside it
+tk build --pinned                         # firmware/ at its deps.lock's commits, as its release builds it
 ```
 
 The boards file and the board commands are the same whichever repository you are in.

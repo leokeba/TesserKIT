@@ -38,10 +38,18 @@ works too.
   tk coredump --file DUMP [--search DIR]   decode a dump already fetched, with no board
   tk find [--seconds N]              TesserKIT devices on the network (mDNS)
   tk build PROFILE [--pinned] [--flash BOARD]  an example's firmware (full, classic,
-                                     classic-gledopto, psram, minimal), its room printed
-  tk test [REPO] [--gcc] [FILTER]    host tests (REPO: TesserKIT, TesserAPI, NowTP, TesserUI)
+                                     classic-gledopto, psram, minimal), its room printed;
+                                     in an application, its firmware/ with no PROFILE
+  tk test [REPO] [--gcc] [FILTER]    host tests (REPO: TesserKIT, TesserAPI, NowTP, TesserUI,
+                                     an application's directory name, or a path)
   tk lint [REPO]                     pyflakes, shellcheck, actionlint, and the docs checks
   tk check [REPO] [--quick]          before pushing: lint, tests, GCC 14, the Xtensa syntax check
+                                     (an application: its firmware for each released chip)
+
+An application is any repository with a deps.lock and an ESP-IDF project in
+firmware/: its deps.lock names the libraries it builds on, found beside it or
+through <NAME>_PATH / <NAME>_DIR (TESSERMOTION_PATH), and --pinned builds its
+deps.lock's commits.
   tk check --install-hook            run `tk check --quick` before each git push
 
 Every command that writes a board's flash reads its MAC first and refuses a
@@ -85,9 +93,6 @@ REPOS = ('TesserKIT', 'TesserAPI', 'TesserUI', 'NowTP')
 # A repository is known by its sources, not its directory's name: worktrees
 # and the bench's task directories name checkouts otherwise.
 MARKERS = {'TesserKIT': 'src/tesserkit', 'TesserAPI': 'src/tesser', 'TesserUI': 'src/tesserui', 'NowTP': 'src/nowtp'}
-# The variables the builds read for a sibling's checkout (CMake's *_DIR, ESP-IDF's *_PATH).
-SIBLING_VARS = {'TesserAPI': ('TESSERAPI_DIR', 'TESSERAPI_PATH'), 'TesserUI': ('TESSERUI_DIR', 'TESSERUI_PATH'),
-                'NowTP': ('NOWTP_PATH',), 'TesserKIT': ('TESSERKIT_PATH',)}
 GITHUB = 'https://github.com/leokeba/TesserKIT/releases'
 CACHE = os.path.join(os.path.expanduser('~'), '.cache', 'tesserkit')
 
@@ -710,6 +715,29 @@ def repo_kind(path):
     return next((k for k, m in MARKERS.items() if os.path.isdir(os.path.join(path, m))), None)
 
 
+def app_firmware(path):
+    """An application's ESP-IDF project, or None. An application is known by
+    its layout, not its name: a deps.lock naming the libraries it builds on,
+    and its firmware in firmware/ (tk knows no application by name)."""
+    fw = os.path.join(path, 'firmware')
+    if repo_kind(path) or not os.path.exists(os.path.join(path, 'deps.lock')):
+        return None
+    return fw if os.path.exists(os.path.join(fw, 'CMakeLists.txt')) else None
+
+
+def repo_label(path):
+    """A repository's name for messages: its kind, else its directory's name."""
+    return repo_kind(path) or os.path.basename(os.path.abspath(path))
+
+
+def dep_vars(name):
+    """The variables a build reads for a dependency's checkout, by convention
+    in every repository built on these libraries: CMake's <NAME>_DIR and
+    ESP-IDF's <NAME>_PATH (NowTP -> NOWTP_PATH, TesserMotion ->
+    TESSERMOTION_PATH)."""
+    return (name.upper() + '_DIR', name.upper() + '_PATH')
+
+
 def toplevel(path='.'):
     p = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=path, capture_output=True, text=True)
     return p.stdout.strip() if p.returncode == 0 else None
@@ -718,31 +746,38 @@ def toplevel(path='.'):
 def sibling(name, near=None):
     """A sibling's checkout: the build's variable for it, else beside `near`
     (the repository being worked on), else beside TesserKIT."""
-    for var in SIBLING_VARS.get(name, ()):
+    for var in dep_vars(name):
         if os.environ.get(var) and os.path.isdir(os.environ[var]):
             return os.path.abspath(os.environ[var])
     for base in ([os.path.dirname(near)] if near else []) + [DEV]:
-        if os.path.isdir(os.path.join(base, name)) and repo_kind(os.path.join(base, name)) == name:
-            return os.path.join(base, name)
+        d = os.path.join(base, name)
+        # A library tk knows must have its sources (a directory can be named
+        # otherwise); any other (TesserMotion) is taken by its name.
+        if os.path.isdir(d) and (repo_kind(d) == name or (name not in MARKERS and not repo_kind(d))):
+            return d
     return os.path.join(DEV, name)
 
 
 def repo_dir(name):
     """A repository: a path, a name (a sibling), or by default the one the
-    current directory is in, else TesserKIT."""
+    current directory is in (a library or an application), else TesserKIT."""
+    known = lambda p: repo_kind(p) or app_firmware(p)  # noqa: E731
     if not name:
         top = toplevel()
-        path = top if top and repo_kind(top) else KIT
+        path = top if top and known(top) else KIT
     elif os.path.isdir(name) and (os.path.sep in name or name in ('.', '..')):
         path = toplevel(name) or name
     else:
         match = next((r for r in REPOS if r.lower() == name.lower()), None)
-        if not match:
-            die(f'{name}: no such repository ({", ".join(REPOS)}, or a path)')
         here = toplevel()
-        path = sibling(match, here if here and repo_kind(here) else None)
-    if not os.path.isdir(path) or not repo_kind(path):
-        die(f'{path}: not one of {", ".join(REPOS)}')
+        if match:
+            path = sibling(match, here if here and known(here) else None)
+        else:
+            # An application beside the current repository or TesserKIT.
+            bases = ([os.path.dirname(here)] if here else []) + [DEV]
+            path = next((os.path.join(b, name) for b in bases if os.path.isdir(os.path.join(b, name))), name)
+    if not os.path.isdir(path) or not known(path):
+        die(f'{path}: not one of {", ".join(REPOS)}, nor an application (a deps.lock and firmware/)')
     return os.path.abspath(path)
 
 
@@ -787,7 +822,7 @@ def cmake_mounts():
 
 def test_repo(repo, filt=None, gcc=False):
     path = repo_dir(repo)
-    name = repo_kind(path)
+    name = repo_label(path)
     if gcc:
         if not shutil.which('docker'):
             die('--gcc needs Docker')
@@ -836,7 +871,7 @@ def cmd_lint(a):
 
 def lint_repo(repo):
     path = repo_dir(repo)
-    name = repo_kind(path)
+    name = repo_label(path)
     failed = []
     py = [f for f in tracked(path, '*.py') if not f.startswith(('managed_components/', 'examples/'))]
     if py and run(['uvx', '--quiet', 'pyflakes', *py], path, f'pyflakes ({len(py)} files)'):
@@ -866,6 +901,9 @@ def syntax_check(repo):
     warnings: CI's GCC is stricter than Apple clang about -Wconversion."""
     path = repo_dir(repo)
     name = repo_kind(path)
+    if not name:
+        say(f'--- Xtensa syntax check: not for {repo_label(path)} (its firmware builds check it)')
+        return 0
     gxx = sorted(glob.glob(os.path.expanduser(
         '~/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32-elf-g++')))
     if not gxx:
@@ -910,6 +948,27 @@ def syntax_check(repo):
     return 1 if bad else 0
 
 
+def app_targets(path):
+    """The chips an application releases for: the `targets:` its workflows
+    give TesserKIT's firmware.yml, else firmware.yml's default (esp32)."""
+    found = []
+    for wf in glob.glob(os.path.join(path, '.github', 'workflows', '*.y*ml')):
+        for m in re.finditer(r'^\s*targets:\s*[\'"]?(\[[^\]]*\])', open(wf, errors='replace').read(), re.M):
+            try:
+                found += [t for t in json.loads(m.group(1)) if t not in found]
+            except ValueError:
+                pass
+    return found or ['esp32']
+
+
+def app_build(path, target):
+    """An application's firmware for one chip, through `tk build` (its own
+    deps.lock's libraries, as the checkouts beside it)."""
+    say(f'--- {repo_label(path)} firmware for {target}')
+    return subprocess.run([sys.executable, os.path.realpath(__file__), 'build', '--example', app_firmware(path),
+                           '--target', target], cwd=path).returncode
+
+
 def cmd_check(a):
     path = repo_dir(a.repo)
     if a.install_hook:
@@ -926,10 +985,15 @@ def cmd_check(a):
         return
     steps = [('lint', lambda: lint_repo(path)), ('host tests', lambda: test_repo(path))]
     if not a.quick:
-        steps += [('host tests, gcc:14', lambda: test_repo(path, gcc=True)),
-                  ('Xtensa syntax check', lambda: syntax_check(path))]
+        steps += [('host tests, gcc:14', lambda: test_repo(path, gcc=True))]
+        if app_firmware(path):
+            # An application: its firmware for each chip it releases for (the
+            # libraries' Xtensa check is theirs).
+            steps += [(f'firmware {t}', lambda t=t: app_build(path, t)) for t in app_targets(path)]
+        else:
+            steps += [('Xtensa syntax check', lambda: syntax_check(path))]
     failed = [n for n, fn in steps if fn()]
-    say(f'check {repo_kind(path)}: ' + ('failed: ' + ', '.join(failed) if failed else 'all passed'))
+    say(f'check {repo_label(path)}: ' + ('failed: ' + ', '.join(failed) if failed else 'all passed'))
     sys.exit(1 if failed else 0)
 
 
@@ -1730,7 +1794,6 @@ PROFILES = {
     'psram': ('examples/idf/full', ['-DPROFILE=psram'], 'esp32s3'),
     'minimal': ('examples/idf/minimal', [], 'esp32'),
 }
-SIBLING_ENV = {'TesserAPI': 'TESSERAPI_PATH', 'TesserUI': 'TESSERUI_PATH', 'NowTP': 'NOWTP_PATH'}
 
 
 def idf_shell(command, cwd=None):
@@ -1776,9 +1839,10 @@ def kit_here():
     return top if top and repo_kind(top) == 'TesserKIT' else KIT
 
 
-def pins():
+def pins(repo=None):
+    """deps.lock's {repository: commit}: `repo`'s (an application's), else TesserKIT's."""
     out = {}
-    for line in open(os.path.join(kit_here(), 'deps.lock')):
+    for line in open(os.path.join(repo or kit_here(), 'deps.lock')):
         line = line.split('#')[0].strip()
         if '@' in line:
             repo, sha = line.split('@', 1)
@@ -1786,15 +1850,15 @@ def pins():
     return out
 
 
-def pinned_sources():
-    """deps.lock's commits as clean trees under ~/.cache/tesserkit/src: a
+def pinned_sources(owner):
+    """`owner`'s deps.lock commits as clean trees under ~/.cache/tesserkit/src: a
     directory named after the repository (NowTP's transport is built only
     for a component named NowTP)."""
     env = {}
-    for repo, sha in pins().items():
+    for repo, sha in pins(owner).items():
         dest = os.path.join(CACHE, 'src', sha[:12], repo)
         if not os.path.isdir(dest):
-            src = sibling(repo, kit_here())
+            src = sibling(repo, owner)
             if subprocess.run(['git', 'cat-file', '-e', sha + '^{commit}'], cwd=src,
                               capture_output=True).returncode:
                 run(['git', 'fetch', '-q', 'origin'], src, f'{repo}: fetching {sha[:7]}')
@@ -1803,7 +1867,7 @@ def pinned_sources():
             if tar.returncode:
                 die(f'{repo}: no commit {sha} (is {src} a clone of it?)')
             os.replace(dest + '.part', dest)
-        env[SIBLING_ENV[repo]] = dest
+        env[dep_vars(repo)[1]] = dest
     return env
 
 
@@ -1833,6 +1897,9 @@ def set_sdkconfig(path, configs):
 def cmd_build(a):
     kit = kit_here()
     top = None
+    here = toplevel()
+    if not a.example and not a.profile and here and app_firmware(here):
+        a.example = app_firmware(here)  # in an application: its firmware
     if a.example:
         # Any ESP-IDF project: a sibling's test firmware, an application.
         example = os.path.abspath(a.example)
@@ -1842,29 +1909,37 @@ def cmd_build(a):
         a.profile = a.profile or (repo_kind(top) or os.path.basename(top)) + '-' + \
             os.path.relpath(example, top).replace(os.sep, '-').replace('.', 'root')
         defs, target = [], 'esp32'
+    elif not a.profile:
+        die(f'a profile ({", ".join(PROFILES)}), or --example DIR, or run it in an application')
     elif a.profile not in PROFILES:
         die(f'no profile {a.profile!r}: {", ".join(PROFILES)} (or --example DIR for another ESP-IDF project)')
     else:
         example, defs, target = PROFILES[a.profile]
         example = os.path.join(kit, example)
     target = a.target or target
+    # The project's dependencies are its repository's deps.lock (an
+    # application's), else TesserKIT's (its examples, a sibling's test firmware).
+    owner = top if top and os.path.exists(os.path.join(top, 'deps.lock')) else kit
+    locked = pins(owner)
     if a.pinned:
-        env = pinned_sources()
-        say('siblings: deps.lock\'s commits (' + ', '.join(f'{r} {s[:7]}' for r, s in pins().items()) + ')')
+        env = pinned_sources(owner)
+        say('dependencies: deps.lock\'s commits (' + ', '.join(f'{r} {s[:7]}' for r, s in locked.items()) + ')')
     else:
         env, notes = {}, []
-        for repo, var in SIBLING_ENV.items():
-            path = sibling(repo, kit)
-            env[var] = path
+        for repo, pin in locked.items():
+            path = sibling(repo, owner)
+            if not os.path.isdir(path):
+                die(f'{repo}: no checkout at {path} (clone it beside {repo_label(owner)}, set {dep_vars(repo)[1]}, '
+                    'or build --pinned)')
+            env[dep_vars(repo)[1]] = path
             head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=path, capture_output=True, text=True).stdout.strip()
             dirty = subprocess.run(['git', 'status', '--porcelain'], cwd=path, capture_output=True, text=True).stdout.strip()
-            pin = pins().get(repo, '')
             notes.append(f"{repo} {head[:7]}{' +changes' if dirty else ''}"
                          + ('' if head == pin else f' (deps.lock: {pin[:7]})'))
-        say('siblings: your checkouts: ' + ', '.join(notes) + ('' if all('deps.lock' not in n for n in notes)
-                                                             else '; --pinned builds what CI releases'))
-    if a.example and repo_kind(top) in SIBLING_ENV:
-        env[SIBLING_ENV[repo_kind(top)]] = top  # the example's own repository is the checkout it is in
+        say('dependencies: your checkouts: ' + ', '.join(notes) + ('' if all('deps.lock' not in n for n in notes)
+                                                                 else '; --pinned builds what CI releases'))
+    if a.example and repo_label(top) in locked:
+        env[dep_vars(repo_label(top))[1]] = top  # the example's own repository is the checkout it is in
     root = os.environ.get('TK_BUILD_ROOT') or os.path.join(CACHE, 'build')
     bdir = os.path.abspath(a.dir or os.path.join(root, f"build-{a.profile}-{target}{'-pinned' if a.pinned else ''}"))
     os.makedirs(bdir, exist_ok=True)
