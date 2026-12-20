@@ -5,6 +5,7 @@
 #include "network_wifi_cases.h"
 #include "mdns_wire_cases.h"
 #include "mdns_light_cases.h"
+#include "mdns_cabled_light_cases.h"
 #include "time_cases.h"
 #include "firmware_cases.h"
 #include "backup_cases.h"

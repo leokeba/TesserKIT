@@ -50,6 +50,14 @@ if(DEFINED ETHERNET_BOARD)
     math(EXPR i "${i} + 1")
     list(GET boards ${i} symbol)
     list(APPEND TESSERKIT_FULL_ARGS "CONFIG_FULL_ETHERNET_${symbol}=y")
+    # The light mDNS responder on the cable (DESIGN.md 5.2): espressif's mdns
+    # component carries the other interface's address in an A answer while
+    # either interface's PCB is in its duplicate state (caught 2026-12-14 over
+    # Wi-Fi on a cabled Gledopto, test/mdns_boot_loop.py), and nothing in it
+    # or TesserKIT's wrapper suppresses that; the light one answers each
+    # interface with its own. The Wi-Fi-only profiles keep the component
+    # until their own cards switch them.
+    list(APPEND TESSERKIT_FULL_ARGS "CONFIG_TESSERKIT_MDNS_LIGHT=y")
 endif()
 # -DETHERNET_W5500="sck,miso,mosi,cs[,irq[,reset]]": a W5500 module on SPI,
 # wired to these GPIOs (tesserkit::boards::w5500()).

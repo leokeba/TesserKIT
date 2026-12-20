@@ -215,6 +215,9 @@ if(TESSERKIT_BUILD_TESTS)
         set_target_properties(${t} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
         target_compile_options(${t} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
     endforeach()
+    # The host tests read the repository's build files (the cabled profiles'
+    # mDNS selection, test/mdns_cabled_light_cases.h).
+    target_compile_definitions(tesserkit_tests PRIVATE TESSERKIT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     if(TESSERKIT_SANITIZE)
         # tesser_core too, so the whole binary is instrumented alike.
         foreach(t tesser_core nowtp_core tesserkit_core tesserkit_fake tesserkit_tests tesserkit_fixtures tesserkit_demo)
