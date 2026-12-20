@@ -657,6 +657,125 @@ def test_relay_saturation(dev, host, port, peer, peer2, timeout=15):
         check(f'relay saturation: delete {name}', status == 200, status)
 
 
+def test_relay_fallback_counter(dev, host, port, peer, peer2, timeout=15):
+    # Card relay-fallback-counter: the gateway's HTTP relay fallback
+    # (relayAsync, http_async.cpp, taken from serve() when dispatchRemote finds
+    # both tesser_remote workers busy) has no log line and no counter, so
+    # test_relay_saturation can only assert the timing it ordered itself.  The
+    # card adds a counter to HttpServer, incremented where relayAsync is reached
+    # and exposed through a stats route, which makes the fallback directly
+    # observable: this case reads the gateway's counter around the attempt that
+    # takes the fallback, and it must read +1.  The timing numbers print as in
+    # test_relay_saturation and stay the explanation of the attempt.
+    # The scenario is test_relay_saturation's (the second peer is structural:
+    # the relay keeps one transfer per node, remote_relay.cpp:73, so the PUT
+    # cannot target the holders' peer):
+    #   1. upload a 64 KB file to the peer (the holders' peer) through the
+    #      gateway, while the workers are free;
+    #   2. start a 64 KB download of it: it takes one tesser_remote worker for
+    #      the download's whole duration (~3 s measured);
+    #   3. 0.15 s later, a status GET of the same peer: it takes the other
+    #      worker for its duration (0.27-0.74 s measured);
+    #   4. 0.15 s after that, PUT a 1 KB file to the second peer: with both
+    #      workers held, its dispatchRemote falls through to relayAsync, the
+    #      fallback, and the gateway's counter must move +1;
+    #   5. the PUT gets 200 and the file reads back byte-identical.
+    # Bounded retry as before: an attempt whose PUT did not move the counter
+    # is tried again, up to 7; the counter is read around each attempt's PUT,
+    # so the attempt that took the fallback is the one that shows +1, and the
+    # loop stops there.  The timing numbers print as the attempt's explanation
+    # (as in test_relay_saturation) but are not a check any more: the counter
+    # moved or it didn't.
+    base = '/peers/' + peer
+    other = '/peers/' + peer2
+    holder, target = '/e2e-sat-holder.bin', '/e2e-sat-target.bin'
+    blob = os.urandom(65536)  # the holders' file
+    small = os.urandom(1024)  # the third file op's file
+    gateway = e2e.Device(dev.base, timeout=60)
+    gap = 0.15  # between the two holders, and the GET and the PUT
+    counter = '/sys/nowtp/status/relayFallbacks'  # TesserKIT exposes TesserAPI's counter here
+    count0 = dev.value(counter)
+    check('relay fallback counter: the gateway exposes relayFallbacks', count0 is not None, count0)
+    if count0 is None:
+        return
+
+    def call(method, path, body=None, node=base, timeout=60):
+        """(status, payload); (None, b'') after a FAIL line, as request()."""
+        try:
+            status, _, payload = gateway.exchange(method, node + path, body, timeout)
+            return status, payload
+        except (e2e.Unreachable, e2e.BadReply) as e:
+            e2e.failed(method, path, e)
+            return None, b''
+
+    # The holders' file, on the holders' peer, while the workers are free.
+    status, _ = call('PUT', '/sys/files/file?filename=' + holder, blob)
+    check('relay fallback counter: holder file on the peer', status == 200, status)
+    if status != 200:
+        return
+
+    done = {}
+
+    def timed(method, path, what, node=base):
+        d = e2e.Device(dev.base, timeout=60)
+        t0 = time.time()
+        try:
+            st, _, payload = d.exchange(method, node + path, timeout=60)
+            done[what] = (time.time() - t0, st, len(payload or b''))
+        except (e2e.Unreachable, e2e.BadReply) as e:
+            done[what] = (time.time() - t0, None, e2e.describe(e))
+
+    attempts, took, detail = 0, False, ''
+    for attempt in range(1, 8):
+        attempts = attempt
+        done = {}
+        # The download (d1, ~3 s) holds worker 1, the GET -- issued `gap`
+        # before the PUT and measured to outlast it (d2) -- holds worker 2, so
+        # dispatchRemote finds both busy when the PUT runs and the PUT takes
+        # the fallback: the counter read around it moves +1.
+        download = threading.Thread(target=timed, args=('GET', '/sys/files/file?filename=' + holder, 'a'),
+                                    daemon=True)
+        download.start()
+        time.sleep(gap)
+        getter = threading.Thread(target=timed, args=('GET', '/sys/status/state', 'b'), daemon=True)
+        getter.start()
+        time.sleep(gap)
+        # The third file op, to the second peer, while both holders run; the
+        # counter around its PUT is the observable, the timings the explanation.
+        c_pre = dev.value(counter)
+        t_put = time.time()
+        status, _ = call('PUT', '/sys/files/file?filename=' + target, small, node=other)
+        t_end = time.time() - t_put
+        c_post = dev.value(counter)
+        download.join(timeout=30)
+        getter.join(timeout=30)
+        d1, d2 = done.get('a'), done.get('b')
+        delta = None if c_pre is None or c_post is None else c_post - c_pre
+        took = delta == 1 and status == 200
+        detail = (f'attempt {attempts}: PUT {status} in {t_end:.2f} s, download '
+                  f'{d1[0]:.2f} s/{d1[1]}/{d1[2]} B, GET {d2[0]:.2f} s/{d2[1]}, '
+                  f'counter {c_pre}->{c_post}')
+        if took:
+            break
+    print(f'  relay fallback counter: {detail}')
+
+    # The third file op's result: the file landed on the second peer.
+    status, payload = call('GET', '/sys/files/file?filename=' + target, node=other)
+    check('relay fallback counter: the file landed on the second peer, bytes identical',
+          status == 200 and payload == small, f'{status}, {len(payload or b"")} bytes')
+
+    for node, name in ((base, holder), (other, target)):
+        status, _ = call('POST', '/sys/files/delete', name, node=node)
+        check(f'relay fallback counter: delete {name}', status == 200, status)
+
+    # The counter is the observable: the attempt that took the fallback showed
+    # +1 around its PUT (above), and the loop stopped there. The timings print
+    # as the attempt's explanation; they are not a check any more -- the
+    # counter moved or it didn't.
+    check('relay fallback counter: +1 on the gateway after one saturation attempt',
+          took, detail)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--http', required=True)
@@ -678,6 +797,8 @@ def main():
     ap.add_argument('--relay-saturation', action='store_true',
                     help='also run the worker-saturation relay case after the relay checks (needs --peer and --peer2)')
     ap.add_argument('--peer2', help='the second peer for --relay-saturation, the PUT target')
+    ap.add_argument('--relay-fallback-counter', action='store_true',
+                    help='run the fallback-counter case alone (needs --peer and --peer2)')
     ap.add_argument('--envelope-timeout', type=float, default=15,
                     help='seconds to wait for an envelope reply; host tests lower it, '
                          'since a line that stays open but never answers would cost this '
@@ -709,6 +830,22 @@ def main():
             return 1
         line.drain()
         test_serial(line, dev, None if args.no_serial_firmware else args.image, read_gap=args.read_gap)
+    if args.relay_fallback_counter:
+        if not args.peer or not args.peer2:
+            print('--relay-fallback-counter needs --peer and --peer2')
+            return 2
+        state = f'/peers/{args.peer}/sys/status/state'
+        if not check('peer online', wait_event(dev, state, lambda: dev.value(state) is not None, 90,
+                                               'the peer under /peers')):
+            return 1
+        state2 = f'/peers/{args.peer2}/sys/status/state'
+        if not check('second peer online', wait_event(dev, state2,
+                                                      lambda: dev.value(state2) is not None, 90,
+                                                      'the second peer under /peers')):
+            return 1
+        test_relay_fallback_counter(dev, host, port, args.peer, args.peer2, args.envelope_timeout)
+        print(f'E2E pass={e2e.PASS} fail={e2e.FAIL}')
+        return 1 if e2e.FAIL else 0
     if args.relay_saturation and (not args.peer or not args.peer2):
         print('--relay-saturation needs --peer and --peer2')
         return 2
