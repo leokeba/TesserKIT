@@ -681,11 +681,11 @@ def test_relay_fallback_counter(dev, host, port, peer, peer2, timeout=15):
     #      fallback, and the gateway's counter must move +1;
     #   5. the PUT gets 200 and the file reads back byte-identical.
     # Bounded retry as before: an attempt whose PUT did not move the counter
-    # is tried again, up to 7; the counter is read around each attempt's PUT,
-    # so the attempt that took the fallback is the one that shows +1, and the
-    # loop stops there.  The timing numbers print as the attempt's explanation
-    # (as in test_relay_saturation) but are not a check any more: the counter
-    # moved or it didn't.
+    # is tried again, up to 7; the counter is read before the attempt's
+    # holders start and after its PUT, so the attempt that took the fallback
+    # is the one that shows +1, and the loop stops there.  The timing numbers
+    # print as the attempt's explanation (as in test_relay_saturation) but are
+    # not a check any more: the counter moved or it didn't.
     base = '/peers/' + peer
     other = '/peers/' + peer2
     holder, target = '/e2e-sat-holder.bin', '/e2e-sat-target.bin'
@@ -729,10 +729,18 @@ def test_relay_fallback_counter(dev, host, port, peer, peer2, timeout=15):
     for attempt in range(1, 8):
         attempts = attempt
         done = {}
-        # The download (d1, ~3 s) holds worker 1, the GET -- issued `gap`
-        # before the PUT and measured to outlast it (d2) -- holds worker 2, so
-        # dispatchRemote finds both busy when the PUT runs and the PUT takes
-        # the fallback: the counter read around it moves +1.
+        # The download (d1, ~3 s) holds worker 1; the GET -- issued `gap`
+        # after it, measured to last 0.25-0.9 s -- holds worker 2 while the
+        # PUT, issued `gap` after the GET, finds both busy and takes the
+        # fallback.  The counter is read BEFORE the holders, not around the
+        # PUT: reading it inside the window cost a request round trip, and
+        # the PUT then a fresh connection, together outlasting the GET's
+        # short hold (the bench console showed the PUT dispatching ~0.5 s
+        # after the GET's worker had already gone, every attempt).  The
+        # window below covers the whole attempt, and only the PUT's file op
+        # can move the counter in it: the GET is not a file op, and the
+        # download dispatches to a worker while the workers are free.
+        c_pre = dev.value(counter)
         download = threading.Thread(target=timed, args=('GET', '/sys/files/file?filename=' + holder, 'a'),
                                     daemon=True)
         download.start()
@@ -740,12 +748,12 @@ def test_relay_fallback_counter(dev, host, port, peer, peer2, timeout=15):
         getter = threading.Thread(target=timed, args=('GET', '/sys/status/state', 'b'), daemon=True)
         getter.start()
         time.sleep(gap)
-        # The third file op, to the second peer, while both holders run; the
-        # counter around its PUT is the observable, the timings the explanation.
-        c_pre = dev.value(counter)
+        # The third file op, to the second peer, while both holders run.
         t_put = time.time()
         status, _ = call('PUT', '/sys/files/file?filename=' + target, small, node=other)
         t_end = time.time() - t_put
+        # The increment happens at dispatch, before the 200 goes out, so the
+        # read after the PUT already sees it.
         c_post = dev.value(counter)
         download.join(timeout=30)
         getter.join(timeout=30)
