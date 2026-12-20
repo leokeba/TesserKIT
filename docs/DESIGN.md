@@ -906,6 +906,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
   status/               started, channel, txPower (dBm); txPowerLimit (dBm), broadcastRate, sent, received, failed   advanced
                         + learnedTxCeilingDbm (dBm, 0: none), interface ("station" or "soft-AP"), stationConnected, softApActive, wifiStartedByNowTP   advanced
                         + calls, callsFull, callsPeak: the endpoint's call table (in flight, refused when full, the peak)   advanced
+                        + relayFallbacks: file ops below a remote node that ran on a tesser_relay task because both tesser_remote workers were busy (TesserAPI's HttpServer counter; the path logs nothing)   advanced
 ```
 
 - **Transport:** NowTP on ESP-NOW (discovery, channel following, pairing, network time) with TesserAPI's `NowTpTransport` serving the tree to the nodes nearby, and advertising it in discovery, so they mount this device too.

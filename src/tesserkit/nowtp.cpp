@@ -601,6 +601,18 @@ void NowTp::describe(tesser::Object& o) {
         .label("Peak calls in flight")
         .doc("The most calls the endpoint has had in flight at once")
         .ui("advanced");
+#if defined(ESP_PLATFORM)
+    // TesserAPI's HTTP server relay fallback counter: a file op below a remote
+    // node whose dispatch found both tesser_remote workers busy runs on a
+    // tesser_relay task instead of a worker (relayAsync), and that path logs
+    // nothing, so -- like the call stats above -- this is the only view a
+    // running board has of how often it happened. The counter lives on the
+    // HttpServer, which only exists on ESP (Device::http() below).
+    s.value("relayFallbacks", [this] { return dev_.http().relayFallbacks(); })
+        .label("Relay fallbacks")
+        .doc("File ops below a remote node that ran on a tesser_relay task because both tesser_remote workers were busy")
+        .ui("advanced");
+#endif
 }
 
 uint32_t NowTp::restartGen() const {
