@@ -181,5 +181,20 @@ class SizeDeltaStep(unittest.TestCase):
             self.assertIn('## Image sizes vs v0.3.9', summary)
 
 
+    def test_no_previous_release_notices_and_exits_zero(self):
+        # Scenario: `gh api .../releases` lists no full semver tag below
+        # TAG (only a nightly and a two-part version). The step must print
+        # the ::notice:: and exit 0, never reading any assets or running
+        # size_delta.py -- the release itself is not failed.
+        with tempfile.TemporaryDirectory() as d:
+            r, summary, gh_log = run_step(
+                d, 'v0.4.0', ['nightly', 'v1.0'],
+                {'a-esp32.bin': 100000}, {'a-esp32.bin': 105000})
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn('::notice::no previous release: no size delta', r.stdout)
+            self.assertNotIn('release view', gh_log)
+            self.assertEqual(summary, '')
+
+
 if __name__ == '__main__':
     unittest.main()
