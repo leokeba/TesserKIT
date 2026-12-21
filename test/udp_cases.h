@@ -287,6 +287,32 @@ TEST(udp_send_reports_the_peers_refusal) {
     CHECK_EQ(at(refused.body, "message"), "\"expected object\"");
 }
 
+// A unicast send to an address nobody answers times out: the endpoint's
+// timeout body carries a stand-in path ("/" when the link gave a reason,
+// none on a bare deadline), so UdpApi::send's done lambda keeps the action's
+// own path in the forwarded error, not the stand-in. r.call's loop advances
+// only ~1 s of fake time, so pump past the endpoint's 3 s timeout by hand.
+TEST(udp_send_timeout_keeps_the_actions_path) {
+    UdpRig r;
+    r.online();
+    auto timedOut = std::make_shared<rig::Reply>();
+    r.admin.request(Op::Set, "/sys/udp/send",
+                    R"({"path":"/lamp/on","value":"true","to":"192.168.1.200"})",
+                    [timedOut](Status s, JsonVariantConst b) {
+                        timedOut->status = s;
+                        serializeJson(b, timedOut->body);
+                        timedOut->done = true;
+                    });
+    for (int i = 0; i < 200 && !timedOut->done; i++) {  // up to 4 s of fake time
+        r.admin.process();
+        r.pump(20);
+    }
+    r.admin.process();
+    CHECK_EQ(timedOut->done, true);
+    CHECK_EQ(timedOut->status, Status::Timeout);
+    CHECK_EQ(at(timedOut->body, "path"), "\"/sys/udp/send\"");
+}
+
 TEST(udp_send_is_checked) {
     UdpRig r;
     r.online();
