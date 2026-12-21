@@ -366,6 +366,9 @@ def test_timers(d):
     if sec > 50:  # too close: aim for the one after
         time.sleep(61 - sec)
         now = get_tries(d, '/sys/time/now', gap=2)
+        if not isinstance(now, str) or len(now) < 19:
+            check('timer_set', False, f'no local time to aim at: {now!r}')
+            return
         h, m = int(now[11:13]), int(now[14:16])
     m += 1
     h, m = (h + m // 60) % 24, m % 60

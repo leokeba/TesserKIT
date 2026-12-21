@@ -157,6 +157,33 @@ class Scripts(unittest.TestCase):
         self.assertIn('PASS timer_ran', out)
         self.assertEqual(rc, 0, out)
 
+    def test_device_timer_reread_miss_fails(self):
+        # The timer re-read when /sys/time/now is too close to the minute:
+        # the leading read answers an ISO string with sec > 50, so
+        # test_timers sleeps (61 - sec) seconds and re-reads, but that
+        # re-read misses every try.  The fake serves the ISO string
+        # "2026-12-18T12:00:55+01:00" first (sleep 61 - 55 = 6 s), then
+        # GARBAGE three times, so get_tries' three re-reads all miss and
+        # the value is None.  The copy:
+        # test_device_timer_time_miss_recovers above, the same
+        # /sys/time/now miss shape, one read later.
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/time/now': [(200, 'application/json', b'"2026-12-18T12:00:55+01:00"'),
+                                      GARBAGE, GARBAGE, GARBAGE]})
+        try:
+            rc, out = self.run_script('e2e_device.py', s.url, '--only', 'test_timers')
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The re-read missed every try, so the value is unknown: the
+        # check FAILs with what it saw, as the leading read does, and
+        # the test returns -- no timer is set yet, so timer_set is the
+        # check that fails -- and the script goes on to its DONE line.
+        self.assertIn('FAIL timer_set', out)
+        self.assertNotIn('PASS timer_set', out)
+        self.assertIn('DONE pass=', out)
+        self.assertNotEqual(rc, 0, out)
+
     def test_device_persistence_miss_skips(self):
         # The persistence checks when the reads after the restart miss: the
         # fake restarts (the uptime sequence drops, so wait_restart sees the
