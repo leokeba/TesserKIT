@@ -16,8 +16,7 @@
 #pragma once
 
 #include <cstdint>
-#include <fstream>
-#include <sstream>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -47,11 +46,17 @@ namespace {
 // A file of the repository under test, read whole; empty when it is not
 // there (the caller's CHECK on it then names the path).
 std::string readText(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return std::string();
-    std::ostringstream s;
-    s << f.rdbuf();
-    return s.str();
+    // stdio, not <fstream>/<sstream>: libc++'s streams declare std::quoted,
+    // which then wins record_cases.h's quoted(std::string) by ADL in the one
+    // translation unit test_main.cpp makes of every case header.
+    std::string text;
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return text;
+    char buf[512];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+    std::fclose(f);
+    return text;
 }
 
 std::string sourceFile(const char* relative) {
