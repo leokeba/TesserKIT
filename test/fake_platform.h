@@ -995,6 +995,87 @@ struct UdpApi : tesserkit::UdpApiTransport {
     void onSide(SideFn fn) override { side = std::move(fn); }
 };
 
+// A tunnel interface: what the device hands in (input()), and a way for the
+// test to route packets out of it (send()).
+struct Tunnel : tesserkit::Tunnel {
+    bool isUp = false;
+    uint32_t ip = 0;
+    uint8_t prefix = 0;
+    uint16_t mtu = 0;
+    tesserkit::TunnelOutput out;
+    std::vector<std::string> injected;  // input()'s packets, in order
+    bool fails = false;                 // up() refuses
+    int ups = 0;
+    bool up(uint32_t ip_, uint8_t prefix_, uint16_t mtu_, tesserkit::TunnelOutput out_) override {
+        if (fails) return false;
+        ups++;
+        isUp = true;
+        ip = ip_;
+        prefix = prefix_;
+        mtu = mtu_;
+        out = std::move(out_);
+        return true;
+    }
+    void down() override {
+        isUp = false;
+        out = nullptr;
+    }
+    bool input(const uint8_t* packet, size_t len) override {
+        if (!isUp || len > mtu) return false;
+        injected.emplace_back(reinterpret_cast<const char*>(packet), len);
+        return true;
+    }
+    // A packet the IP stack routes to the tunnel, as its task would hand it.
+    bool send(const std::string& packet) {
+        if (!isUp || !out || packet.size() > mtu) return false;
+        out(reinterpret_cast<const uint8_t*>(packet.data()), packet.size());
+        return true;
+    }
+};
+
+// One TcpClient connection, as the test sees it: it opens or fails it, gives
+// it bytes to read, and reads what was written.
+struct TcpConnection {
+    std::string host;
+    uint16_t port = 0;
+    bool tls = false;
+    uint32_t timeoutMs = 0;
+    size_t memory = 0;  // the reservation's bytes
+    tesserkit::TcpStream::State state = tesserkit::TcpStream::State::Connecting;
+    std::string error;
+    std::string incoming;  // what read() returns next
+    std::string written;
+    bool writeFails = false;
+    size_t room = SIZE_MAX;  // bytes write() still takes; 0: it has no room
+    bool streamGone = false;  // its stream was destroyed
+    void open() { state = tesserkit::TcpStream::State::Open; }
+    void close(const std::string& why) {
+        state = tesserkit::TcpStream::State::Closed;
+        error = why;
+    }
+};
+
+struct TcpClient : tesserkit::TcpClient {
+    std::vector<std::shared_ptr<TcpConnection>> connections;  // every connect(), in order
+    bool fails = false;  // connect() returns null
+    int waits = 0, wakes = 0;
+    uint32_t lastWaitMs = 0;
+    tesserkit::UdpSocket* lastWaitUdp = nullptr;
+    // Runs in wait(), where the device's task would sleep: the test's moment
+    // to open connections or bring bytes.
+    std::function<void(uint32_t timeoutMs)> onWait;
+    std::unique_ptr<tesserkit::TcpStream> connect(const char* host, uint16_t port, bool tls, uint32_t timeoutMs,
+                                                  tesser::Reservation memory) override;
+    void wait(uint32_t timeoutMs, tesserkit::UdpSocket* udp) override {
+        waits++;
+        lastWaitMs = timeoutMs;
+        lastWaitUdp = udp;
+        if (onWait) onWait(timeoutMs);
+    }
+    void wake() override { wakes++; }
+    TcpConnection& last() { return *connections.back(); }
+};
+
 // The NVS the settings go to without a filesystem: the test can make it
 // refuse one key's saves, as a full or worn NVS does.
 struct Nvs : tesser::MemoryStorage {
@@ -1025,8 +1106,11 @@ struct Platform {
     Power power;
     Pins pins;
     UdpApi udpApi;
+    Tunnel tunnel;
+    TcpClient tcp;
     Chaos chaos;
     Nvs nvs;  // NVS, where the settings go without a filesystem
+    tesser::MemoryStorage secrets;  // Platform::secrets
     void install(tesserkit::Device& dev, bool withCoredump = true) {
         tesserkit::Platform& p = dev.platform();
         p.core = &core;
@@ -1053,7 +1137,10 @@ struct Platform {
         wifi.chaos = ethernet.chaos = ipStack.chaos = clock.chaos = mqtt.chaos = nowtp.chaos = &chaos;
         nowtp.clock = &core.now;
         p.udpApi = &udpApi;
+        p.tunnel = &tunnel;
+        p.tcp = &tcp;
         p.nvs = &nvs;
+        p.secrets = &secrets;
     }
 };
 

@@ -178,6 +178,20 @@ tesser::Storage* Device::nvsStorage() {
     return &storage;
 }
 
+tesser::Storage* Device::secretStorage() {
+    if (platform_.secrets) return platform_.secrets;
+    esp_err_t err = esp::nvsInit();
+    if (err != ESP_OK) {
+        tesser::logError("tesserkit: NVS unavailable for secrets (%s)", esp_err_to_name(err));
+        return nullptr;
+    }
+    // Its own namespace: a backup is the settings' records, and erasing
+    // the settings (moved to the filesystem) leaves this one alone.
+    static tesser::NvsStorage storage("tk-secrets");
+    platform_.secrets = &storage;
+    return &storage;
+}
+
 }  // namespace tesserkit
 
 #endif

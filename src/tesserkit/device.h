@@ -248,6 +248,10 @@ public:
     // begin(); on ESP, what is left empty is the ESP implementation.
     Platform& platform() { return platform_; }
     Core& core() { return *platform_.core; }
+    // Where services keep their secrets (Platform::secrets, which the ESP
+    // side fills: docs/DESIGN.md section 6.4), or null. Erased by a factory
+    // reset.
+    tesser::Storage* secretStorage();
     // The Files service, if the application has one (docs/DESIGN.md
     // section 5.12): other services keep their files there.
     Files* files() const { return files_; }

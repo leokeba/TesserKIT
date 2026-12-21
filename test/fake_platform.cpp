@@ -430,6 +430,54 @@ bool UdpGroups::set(tesserkit::UdpSocket& socket, const std::vector<uint32_t>& l
     return true;
 }
 
+namespace {
+
+class TcpStream : public tesserkit::TcpStream {
+public:
+    explicit TcpStream(std::shared_ptr<TcpConnection> c) : c_(std::move(c)) {}
+    ~TcpStream() override { c_->streamGone = true; }
+    State state() override { return c_->state; }
+    std::string error() override { return c_->state == State::Closed ? c_->error : std::string(); }
+    int read(uint8_t* buf, size_t cap) override {
+        if (c_->state == State::Closed) return -1;
+        if (c_->state != State::Open || c_->incoming.empty()) return 0;
+        size_t n = std::min(cap, c_->incoming.size());
+        memcpy(buf, c_->incoming.data(), n);
+        c_->incoming.erase(0, n);
+        return static_cast<int>(n);
+    }
+    int write(const uint8_t* data, size_t len) override {
+        if (c_->state == State::Closed) return -1;
+        if (c_->state != State::Open) return 0;
+        if (c_->writeFails) {
+            c_->close("send failed");
+            return -1;
+        }
+        size_t n = std::min(len, c_->room);
+        c_->room -= n;
+        c_->written.append(reinterpret_cast<const char*>(data), n);
+        return static_cast<int>(n);
+    }
+
+private:
+    std::shared_ptr<TcpConnection> c_;
+};
+
+}  // namespace
+
+std::unique_ptr<tesserkit::TcpStream> TcpClient::connect(const char* host, uint16_t port, bool tls, uint32_t timeoutMs,
+                                                         tesser::Reservation memory) {
+    if (fails) return nullptr;
+    auto c = std::make_shared<TcpConnection>();
+    c->host = host;
+    c->port = port;
+    c->tls = tls;
+    c->timeoutMs = timeoutMs;
+    c->memory = memory.bytes();
+    connections.push_back(c);
+    return std::unique_ptr<tesserkit::TcpStream>(new TcpStream(std::move(c)));
+}
+
 std::unique_ptr<tesserkit::UdpSocket> Udp::open(uint16_t port) {
     opens++;
     if (fails || open_[port]) return nullptr;

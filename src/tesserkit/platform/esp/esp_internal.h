@@ -52,6 +52,10 @@ void attachAdc(Adc* adc);
 extern std::atomic<int> multicastSockets;
 extern void (*multicastChanged)(bool on);
 
+// The socket of one of espUdp()'s UdpSockets for select(), or -1 while it
+// listen()s (udp_esp.cpp): TcpClient::wait()'s.
+int udpWaitFd(UdpSocket& socket);
+
 // a.b.c.d as (a << 24) | ... to and from lwIP's network byte order.
 inline uint32_t toNetwork(uint32_t ip) { return __builtin_bswap32(ip); }
 inline uint32_t fromNetwork(uint32_t addr) { return __builtin_bswap32(addr); }

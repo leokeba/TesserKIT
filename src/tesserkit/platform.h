@@ -475,6 +475,77 @@ public:
     virtual bool set(UdpSocket& socket, const std::vector<uint32_t>& groups) = 0;
 };
 
+// What the IP stack routes to a Tunnel: one IPv4 packet, whole. Called from
+// the IP stack's task: copy what is kept, and return soon, without calling
+// the Tunnel (up() and down() wait for that task).
+using TunnelOutput = std::function<void(const uint8_t* packet, size_t len)>;
+
+// An IP interface with no link layer: packets in and out as bytes (a VPN's
+// tunnel, Tailscale's). It never takes the default route: the IP stack sends
+// it what its subnet holds, and nothing else. No mDNS, no DHCP.
+class Tunnel {
+public:
+    virtual ~Tunnel() = default;
+    // Brings the interface up at `ip` with a /`prefix` subnet (Tailscale:
+    // 100.64.0.0/10) and packets of up to `mtu` bytes, handing what the IP
+    // stack routes to it to `out`; again with other values, it moves. False
+    // if it couldn't (no memory).
+    virtual bool up(uint32_t ip, uint8_t prefix, uint16_t mtu, TunnelOutput out) = 0;
+    // Takes the interface away; `out` isn't called after it returns.
+    virtual void down() = 0;
+    // Hands one IPv4 packet to the IP stack as if it had arrived on the
+    // interface, from any task: false if it was dropped (down, no memory).
+    virtual bool input(const uint8_t* packet, size_t len) = 0;
+};
+
+// A TCP connection, plain or with TLS, that stays open (Tailscale's control
+// channel and relays). Read and written without blocking from one task,
+// which sleeps in TcpClient::wait() between.
+class TcpStream {
+public:
+    enum class State : uint8_t { Connecting, Open, Closed };
+    // Closes it; one still connecting ends in the client's task, unseen.
+    virtual ~TcpStream() = default;
+    virtual State state() = 0;
+    // Why it closed, or never opened: empty until then.
+    virtual std::string error() = 0;
+    // The bytes received, up to `cap`, without blocking: their count, 0 if
+    // none are waiting, -1 once closed. Read until 0 before waiting:
+    // wait() only sees what the connection hasn't received yet.
+    virtual int read(uint8_t* buf, size_t cap) = 0;
+    // Takes what the connection has room for now, without blocking: the
+    // count of bytes taken from the front of `data` (perhaps fewer than
+    // `len`; 0 when it has no room), -1 once closed. Offer the rest again
+    // later. Bytes taken go out in order; with TLS some may wait inside the
+    // stream for the socket (a record it hasn't taken whole): any read() or
+    // write() pushes them on, and wait() ends when the socket has room.
+    virtual int write(const uint8_t* data, size_t len) = 0;
+};
+
+// Opens TcpStreams, and puts the task using them to sleep until one has
+// something for it.
+class TcpClient {
+public:
+    virtual ~TcpClient() = default;
+    // A connection to `host`:`port`: with TLS, the server's certificate
+    // checked against the certificate bundle for `host`, when `tls`; plain
+    // TCP otherwise. The name lookup, connection and handshake run in a task
+    // of the client's, for at most `timeoutMs`; the stream is Connecting
+    // until they end, which wakes wait(). `memory`: the connection's bytes
+    // from TesserAPI's byte budget (kTlsBytes with TLS, or reserveTls()),
+    // settled once its buffers exist and held until it is destroyed. Null if
+    // it couldn't start (no task).
+    virtual std::unique_ptr<TcpStream> connect(const char* host, uint16_t port, bool tls, uint32_t timeoutMs,
+                                               tesser::Reservation memory) = 0;
+    // Blocks the calling task until one of this client's streams has bytes
+    // or closed, one holding bytes write() took has room to send them, a
+    // connection's attempt ended, `udp` (read with receive()) has a datagram,
+    // wake() was called, or `timeoutMs` passed. One task waits at a time.
+    virtual void wait(uint32_t timeoutMs, UdpSocket* udp = nullptr) = 0;
+    // Ends the wait under way, or else the next one, from any task.
+    virtual void wake() = 0;
+};
+
 struct MqttConfig {
     std::string uri;  // "mqtt://host:1883", "mqtts://...", "ws://...", "wss://..."
     std::string user, password, clientId;
@@ -898,10 +969,17 @@ struct Platform {
     Pins* pins = nullptr;
     UdpApiTransport* udpApi = nullptr;
     Alarm* alarm = nullptr;
+    Tunnel* tunnel = nullptr;
+    TcpClient* tcp = nullptr;
     // NVS, where the settings are kept without a filesystem (docs/DESIGN.md
     // section 6.1): on ESP, TesserAPI's NvsStorage in the "tesserkit"
     // namespace; on the host, none unless a test gives one.
     tesser::Storage* nvs = nullptr;
+    // A service's secrets: keys that are the device's identity, never in
+    // the tree, its settings or a backup (docs/DESIGN.md section 6.4). On
+    // ESP, an NvsStorage in the "tk-secrets" namespace, which a factory
+    // reset erases; on the host, none unless a test gives one.
+    tesser::Storage* secrets = nullptr;
 };
 
 // The ESP implementations (null on the host).
@@ -930,5 +1008,7 @@ Pins* espPins();
 Pins* espDigitalPins();
 UdpApiTransport* espUdpApi();
 Alarm* espAlarm();
+Tunnel* espTunnel();
+TcpClient* espTcpClient();
 
 }  // namespace tesserkit

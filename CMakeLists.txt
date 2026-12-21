@@ -104,9 +104,11 @@ if(ESP_PLATFORM)
              src/tesserkit/platform/esp/pulses_esp.cpp
              src/tesserkit/platform/esp/udp_api_esp.cpp
              src/tesserkit/platform/esp/alarm_esp.cpp
+             src/tesserkit/platform/esp/tunnel_esp.cpp
+             src/tesserkit/platform/esp/tcp_client_esp.cpp
         INCLUDE_DIRS "src"
         REQUIRES esp_http_server esp_wifi esp_netif nvs_flash
-        PRIV_REQUIRES esp_event esp_timer app_update esp_http_client mbedtls lwip ${TESSERKIT_MDNS_REQ} mqtt espcoredump joltwallet__littlefs
+        PRIV_REQUIRES esp_event esp_timer app_update esp_http_client esp-tls vfs mbedtls lwip ${TESSERKIT_MDNS_REQ} mqtt espcoredump joltwallet__littlefs
                       esp_partition spi_flash efuse esp_app_format esp_eth esp_adc bt ${TESSERKIT_DRIVER_REQS})
     if(CONFIG_TESSERKIT_MDNS_NONE)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE TESSERKIT_NO_MDNS=1)

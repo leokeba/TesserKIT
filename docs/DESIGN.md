@@ -126,7 +126,7 @@ void loop() {}                           // nothing to do: TesserKIT runs in its
 ### 3.3 Platform layer
 
 Services never call ESP-IDF directly.
-They call `tesserkit::Platform`, a set of narrow interfaces: `Core` (chip information, heap, restart, tasks), `Wifi` (station, access point, captive portal), `Ethernet` (the internal MAC and its PHY, or a W5500 on SPI), `IpStack` (the IP stack's one list of DNS servers, which Network refills), `Mdns`, `Clock` (the clock, the time zone, SNTP), `Ota` (the OTA slots), `HttpClient` (downloads and release checks), `Coredump`, `Udp` (Art-Net and sACN: sockets and a receiving task), `UdpGroups` (sACN's multicast groups, apart so that a build without sACN doesn't link IGMP), `MqttClient`, `Ble` (Bluetooth LE), `NowTpRadio` (ESP-NOW), `Filesystem` (LittleFS: mounting, usage, formatting; the files themselves through stdio and `dirent`, the same on the host), `LogOutput` (the log's lines and level), `Power` (deep sleep and its wake-up), `Pins` (ADC and digital inputs, pulled up, down or not, and digital outputs; `espDigitalPins()` leaves the ADC driver out of the link, `espPins()` adds it), `UdpApiTransport` (TesserAPI's UDP transport) and, for applications rather than services, `Pwm` (the LEDC, §5.20):
+They call `tesserkit::Platform`, a set of narrow interfaces: `Core` (chip information, heap, restart, tasks), `Wifi` (station, access point, captive portal), `Ethernet` (the internal MAC and its PHY, or a W5500 on SPI), `IpStack` (the IP stack's one list of DNS servers, which Network refills), `Mdns`, `Clock` (the clock, the time zone, SNTP), `Ota` (the OTA slots), `HttpClient` (downloads and release checks), `Coredump`, `Udp` (Art-Net and sACN: sockets and a receiving task), `UdpGroups` (sACN's multicast groups, apart so that a build without sACN doesn't link IGMP), `MqttClient`, `Ble` (Bluetooth LE), `NowTpRadio` (ESP-NOW), `Filesystem` (LittleFS: mounting, usage, formatting; the files themselves through stdio and `dirent`, the same on the host), `LogOutput` (the log's lines and level), `Power` (deep sleep and its wake-up), `Pins` (ADC and digital inputs, pulled up, down or not, and digital outputs; `espDigitalPins()` leaves the ADC driver out of the link, `espPins()` adds it), `UdpApiTransport` (TesserAPI's UDP transport), `Tunnel` (an IP interface for packets a service carries itself, such as Tailscale's: never the default route, no DHCP or mDNS on it), `TcpClient` (long-lived TCP or TLS connections that one task reads and writes without blocking, sleeping in `wait()` beside a UDP socket), the secrets' `Storage` (§6.4) and, for applications rather than services, `Pwm` (the LEDC, §5.20):
 
 - `src/tesserkit/platform/esp/` implements them on ESP-IDF APIs, which Arduino-ESP32 3.x also ships, so one implementation serves both.
 - `test/fake_platform.*` implements them in memory for host tests: a Wi-Fi radio whose scans and connections the test scripts, a clock the test advances, an OTA partition that's a byte vector.
@@ -1569,6 +1569,7 @@ A node's own part, played on network time (2026-11-13, ballet-photophonique's DE
 - **Factory reset:** `Storage::erase()` removes every record (with the filesystem, the records and the marker in `/.settings`, and whatever NVS held of them, its marker included; with the settings in NVS for the boot, the records left in `/.settings` too), then the device restarts.
   The application's persisted values return to their defaults too.
 - **Backups** (§5.5) go through `api.persistedState()` and `api.restore()`, the same on either storage.
+- **Secrets** are kept apart (§6.4).
 
 ### 6.2 Factory defaults
 
@@ -1618,6 +1619,22 @@ Versions tell those values apart from a user's choice:
 - **Stored:** one number, `(application << 16) | TesserKIT's`, TesserAPI's `@version` record, also in backups (`"@version"`).
   A backup without it (from before versions) is migrated from 0 as it is restored (§5.5).
 
+### 6.4 Secrets
+
+Some keys are a device's identity on another system, such as a Tailscale node's private keys and registration.
+Copied to a second device, they would make the two the same node; restored over a newer registration, they would bring back one the control server has replaced.
+So they stay out of the tree, the settings and backups.
+
+- **Where:** `Device::secretStorage()`, a TesserAPI `Storage` of its own: on ESP, an `NvsStorage` in the NVS namespace `tk-secrets`, made on first use, so a device without a service that keeps secrets never creates it.
+  It stays in NVS when the settings move to the filesystem (§6.1): its records are small (a few hundred bytes each) and rarely written.
+  On the host it is null unless a test gives one (`Platform::secrets`).
+- **Records:** one per service, named after it, written only when it changes.
+  Opaque to TesserKIT.
+- **Factory reset** erases them all, before the services' own `factoryReset()` and the restart (§3.3), so the device leaves every system it had joined as a new one.
+- **Not erased** by a restore, an update, a settings migration or a rollback: the identity outlives them.
+- **Never shown:** no node of the tree reads one; a service shows only what they lead to (an address, a name, a state).
+  Flash isn't encrypted, so anyone holding the board can read them (§7).
+
 ## 7. Security
 
 - **Access levels** come from TesserAPI (§13 there): every client has one (`public`, `user`, `admin`), every node may require one to read and to write, inherited by its subtree.
@@ -1654,7 +1671,7 @@ Versions tell those values apart from a user's choice:
   - **NowTP's discovery** without a key: goodbyes, move notices and announcements are unauthenticated, so a stranger in radio range can make nodes lose each other or leave their channel *(later)*.
   - **Cross-site requests in open mode:** any page a user visits on the same network can POST to an open device; secure mode refuses them.
   - **Backups** carry the accounts' password hashes, which an attacker holding one can test offline (the token key and this device's own secrets stay out).
-  - **Physical access:** the serial console is Admin (the launcher's USB way), the board's button can open the access point and reset the device (§5.24), and flash isn't encrypted.
+  - **Physical access:** the serial console is Admin (the launcher's USB way), the board's button can open the access point and reset the device (§5.24), and flash isn't encrypted: the secrets of §6.4 can be read from it.
 
 ## 8. User interface
 

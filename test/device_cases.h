@@ -401,6 +401,24 @@ TEST(device_factory_reset) {
     CHECK_EQ(r.fake.core.restarts, 1);
 }
 
+// A factory reset erases the secrets (a tailnet's node key): a reset device
+// must not keep its identity. They are never in the settings' storage, so a
+// backup doesn't carry them either.
+TEST(device_factory_reset_erases_the_secrets) {
+    TimeRig r;
+    CHECK(r.dev.begin());
+    tesser::Storage* secrets = r.dev.secretStorage();
+    CHECK(secrets == &r.fake.secrets);
+    CHECK(secrets->save("tailscale", "node key"));
+    r.set("/sys/time/tz", "\"EST5EDT\"");
+    r.run(2500);
+    CHECK(r.storage.records.find("tailscale") == r.storage.records.end());
+    CHECK_EQ(r.set("/sys/factoryReset").status, Status::Ok);
+    CHECK_EQ(r.fake.secrets.records.size(), 1u);  // the device's task erases, at its next loop
+    r.step();
+    CHECK(r.fake.secrets.records.empty());
+}
+
 // Services hear of a factory reset in the device's task, whichever task the
 // action came in on (an HTTP or NowTP one), and only then is the storage
 // swapped: NowTp's forgetKey() then never races NowTP's own task.

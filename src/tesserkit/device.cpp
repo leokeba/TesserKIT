@@ -598,6 +598,10 @@ void Device::resetNow() {
     if (settingsOnFiles_ && platform_.nvs && !platform_.nvs->erase()) {
         tesser::logError("tesserkit: factory reset: the settings in NVS couldn't be erased");
     }
+    // The secrets go too: they are the device's identity (a tailnet's node
+    // key), which a reset device must not keep.
+    tesser::Storage* secrets = secretStorage();
+    if (secrets && !secrets->erase()) tesser::logError("tesserkit: factory reset: the secrets couldn't be erased");
     for (Service* sv = services_; sv; sv = sv->next_) sv->factoryReset();
     // Nothing is saved any more: the running state would be written back.
     if (!erased_) erased_ = new tesser::MemoryStorage();
@@ -698,6 +702,7 @@ bool Device::startTask() {
 }
 void Device::wake() {}
 tesser::Storage* Device::nvsStorage() { return platform_.nvs; }
+tesser::Storage* Device::secretStorage() { return platform_.secrets; }
 Core* espCore() { return nullptr; }
 Wifi* espWifi() { return nullptr; }
 Ethernet* espEthernet() { return nullptr; }
@@ -721,6 +726,8 @@ Pins* espPins() { return nullptr; }
 Pins* espDigitalPins() { return nullptr; }
 UdpApiTransport* espUdpApi() { return nullptr; }
 Alarm* espAlarm() { return nullptr; }
+Tunnel* espTunnel() { return nullptr; }
+TcpClient* espTcpClient() { return nullptr; }
 #endif
 
 }  // namespace tesserkit

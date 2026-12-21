@@ -85,6 +85,10 @@ public:
         return true;
     }
 
+    // The socket for select() (TcpClient::wait()), or -1 while a task of
+    // its own reads it.
+    int waitableFd() const { return task_ ? -1 : fd_; }
+
     bool listen(const char* name, uint8_t priority, int8_t core, uint32_t stackBytes, UdpReceiver fn) override {
         if (task_) return false;
         buf_ = static_cast<uint8_t*>(malloc(kListenBuffer));
@@ -158,6 +162,11 @@ public:
 };
 
 }  // namespace
+
+int esp::udpWaitFd(UdpSocket& socket) {
+    // Every UdpSocket here is espUdp()'s.
+    return static_cast<EspUdpSocket&>(socket).waitableFd();
+}
 
 Udp* espUdp() {
     static EspUdp udp;
