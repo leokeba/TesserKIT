@@ -12,6 +12,7 @@
 
 #if __has_include("mqtt_client.h")
 
+#include <cstdio>
 #include <errno.h>
 #include <string.h>
 
@@ -117,7 +118,14 @@ std::string describe(const esp_mqtt_error_codes_t* e) {
             case ESP_OK: break;
             case ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME: return "can't resolve the broker's name";
             case ESP_ERR_ESP_TLS_CONNECTION_TIMEOUT: return "the broker didn't answer";
-            default: return std::string("can't reach the broker: ") + esp_err_to_name(e->esp_tls_last_esp_err);
+            default: {
+                // The name is a lookup table (CONFIG_ESP_ERR_TO_NAME_LOOKUP)
+                // that a build may leave out, leaving "UNKNOWN ERROR": carry
+                // the code in hex too, so the message stays useful either way.
+                char hex[16];
+                std::snprintf(hex, sizeof hex, " (0x%04X)", static_cast<unsigned>(e->esp_tls_last_esp_err));
+                return std::string("can't reach the broker: ") + esp_err_to_name(e->esp_tls_last_esp_err) + hex;
+            }
         }
         return "can't reach the broker";
     }
