@@ -92,5 +92,41 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('SKIP mounted', out)
         self.assertIn('DONE pass=', out)  # it went on to the end
 
+    def test_files_before_restore_miss_recovers(self):
+        # The stored-backup check when the /sys/backup/stored read after the
+        # restore misses: test_backups reads it once and takes None -- a bench
+        # miss, a dropped reply or a captive portal's error page, which e2e's
+        # value() answers None for -- as "no before-restore backup", so
+        # check('before-restore kept', ...) FAILs the run exactly like
+        # e2e_device's coredump check did (2026-12-06-2200).  The fake serves
+        # GARBAGE (a 200 with a JSON content type and an HTML body, like the
+        # captive portal) on the read after the restore and repeats the last
+        # answer, so that read misses and the reads around it answer: the
+        # listing before the restore holds the saved name, the one after the
+        # retry holds 'before-restore'.  The bounded retry (get_tries, in the
+        # shared test/e2e_http.py) must ride the miss out and the check
+        # PASSes.  The copy: test_device_coredump_miss_recovers in
+        # test/e2e_device_test.py, the same first-read-misses-then-answers
+        # shape.
+        s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"'),
+                    '/sys/backup/stored': [(200, 'application/json', b'[{"name": "2026-11-27.json"}]'),
+                                           GARBAGE,
+                                           (200, 'application/json', b'[{"name": "before-restore"}]')]},
+                   default=GARBAGE)
+        try:
+            rc, out = self.run_script('e2e_files.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The bounded retry rides the miss out and reads the listing with
+        # 'before-restore' on the retry: the check PASSes where a single read
+        # FAILed the run on the miss (the 2026-12-06-2200 shape, 'FAIL
+        # before-restore kept:'), and no SKIP line is printed -- the value is
+        # known.
+        self.assertIn('PASS before-restore kept', out)
+        self.assertNotIn('FAIL before-restore kept', out)
+        self.assertNotIn('SKIP before-restore', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+
 if __name__ == '__main__':
     unittest.main()

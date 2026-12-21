@@ -197,7 +197,17 @@ def test_backups(dev):
     check('stored name', name + '.json"' in headers.get('Content-Disposition', ''), headers)
     status, body = dev.call('/sys/backup/stored/' + name + '/restore')
     check('restore stored', status == 200 and body == {'skipped': [], 'restart': False}, (status, body))
-    check('before-restore kept', 'before-restore' in names(dev.value('/sys/backup/stored')))
+    # A bench miss answers None and reads as absence: a single read here
+    # FAILed the run on it exactly like the coredump check did
+    # (2026-12-06-2200).  The bounded retry rides the miss out; None after
+    # the tries is unknown, not absent: SKIP the check with a line (hil logs
+    # SKIP lines, does not fail the run on them) rather than FAIL on it.
+    kept = get_tries(dev, '/sys/backup/stored')
+    if kept is None:
+        print('SKIP before-restore: the stored listing read missed after the '
+              'restore, unknown whether before-restore was kept')
+    else:
+        check('before-restore kept', 'before-restore' in names(kept))
     check('delete stored', dev.call('/sys/backup/stored/' + name + '/delete')[0] == 200)
     stored = dev.value('/sys/backup/stored')
     check('gone', stored is not None and name not in names(stored), stored)
