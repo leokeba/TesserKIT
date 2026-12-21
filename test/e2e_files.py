@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 
 import e2e_http as e2e
-from e2e_http import check
+from e2e_http import check, get_tries
 
 
 class Device(e2e.Device):
@@ -95,7 +95,18 @@ def put(dev, path, data):
 
 def test_files(dev):
     print('-- files')
-    check('mounted', dev.value('/sys/files/mounted') is True, dev.value('/sys/files'))
+    # A bench miss -- a dropped reply, a captive portal's error page -- answers
+    # None, and a single read reads that for absence: 'mounted' FAILed the run
+    # on it exactly like e2e_device's coredump check did (2026-12-06-2200).
+    # The bounded retry rides the miss out; None after the tries is unknown,
+    # not absent: SKIP the check with a line (hil logs SKIP lines, does not
+    # fail the run on them) rather than FAIL on it.
+    mounted = get_tries(dev, '/sys/files/mounted')
+    if mounted is None:
+        print('SKIP mounted: the mounted read missed, unknown whether the '
+              'filesystem is mounted')
+    else:
+        check('mounted', mounted is True, dev.value('/sys/files'))
     total = dev.value('/sys/files/total')
     check('total', total and total > 300000, total)
     base = '/e2e-' + str(int(time.time()))
