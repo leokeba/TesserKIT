@@ -11,6 +11,7 @@ socket, the Art-Net probe a UDP bind.
   python3 test/hil_test.py [-v]
 """
 import contextlib
+import errno
 import http.server
 import io
 import json
@@ -276,6 +277,22 @@ class HilMain(unittest.TestCase):
         self.assertNotIn('--broker', by_name['services'])
         self.assertIn('no "broker" in the boards file', out)
 
+    def hold_artnet_port(self):
+        """Holds UDP 6454 on every address, as a show tool does. The wildcard
+        address, not 127.0.0.1: on macOS (BSD sockets) the probe's
+        SO_REUSEADDR wildcard bind succeeds beside a holder of one address,
+        while Linux refuses it. A port another program already holds
+        (TouchDesigner on Leo's Mac) is busy already: nothing to hold then."""
+        holder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            holder.bind(('', hil.ARTNET_PORT))
+        except OSError as e:
+            holder.close()
+            if e.errno != errno.EADDRINUSE:
+                raise
+            return
+        self.addCleanup(holder.close)
+
     def test_artnet_port_busy_with_broker_narrows_services(self):
         # Scenario: the controlling machine's UDP 6454 is held (a show
         # machine running TouchDesigner/QLC+), and the boards file has a
@@ -284,12 +301,10 @@ class HilMain(unittest.TestCase):
         # not a device one. hil must probe 6454 before the suite and, busy,
         # run e2e_services with --only mqtt (the broker is there) and a
         # SKIP services/artnet line, mirroring the broker skip: rc 0.
-        holder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         # A plain holder, as a show machine's Art-Net tool is: the probe's
         # SO_REUSEADDR bind against it fails (measured 2026-12-07 in
         # e2e_services.py), which is what "busy" means there.
-        holder.bind(('127.0.0.1', hil.ARTNET_PORT))
-        self.addCleanup(holder.close)
+        self.hold_artnet_port()
         b = MqttBroker()
         self.servers = [b]
         try:
@@ -313,9 +328,7 @@ class HilMain(unittest.TestCase):
         # device one. hil must skip the whole suite with a line saying the
         # local Art-Net port is busy, mirroring the broker's no-broker skip:
         # rc 0, no services suite recorded.
-        holder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        holder.bind(('127.0.0.1', hil.ARTNET_PORT))  # a plain holder
-        self.addCleanup(holder.close)
+        self.hold_artnet_port()  # a plain holder
         rc, out = self.run_hil(None)
         by_name = {t[0]: t[1] for t in self.suites}
         self.assertEqual(rc, 0, out)
