@@ -16,8 +16,9 @@
 # TESSERUI_DIR or TESSERUI_PATH and NOWTP_PATH or NOWTP_DIR, defaulting to
 # the directories next to this repository. Their HEADs are printed and
 # compared with deps.lock's pins; a mismatch is a warning, not a failure.
-# PIO=/path/to/pio overrides PlatformIO's location; without one on the PATH
-# it runs through `uvx platformio`. Linux and macOS (bash 3.2).
+# PIO overrides PlatformIO's location, as a path or as a bare name on the
+# PATH (PIO=pio); without one on the PATH it runs through `uvx platformio`.
+# Linux and macOS (bash 3.2).
 #
 # The generated projects carry no build_flags, build_unflags or
 # lib_ldf_mode: lib_ldf_mode = deep+ makes the BLE transport fail with
@@ -39,12 +40,13 @@ case $BUILD_DIR in
 esac
 
 # --- PlatformIO ------------------------------------------------------------
-# PIO_CMD holds a path, never the bare word pio: the wrapper below is itself
-# named pio, so a bare word there resolves to the wrapper and recurses until
-# bash's stack overflows (SIGSEGV in the build subshell, an empty build log,
-# the check exits 1 before PlatformIO runs). Any word containing a slash skips
-# function lookup, so resolve the binary's path once here: `command -v pio`
-# prints it (the PIO= and ~/.local/bin/pio branches are already paths).
+# The wrapper below is named pio_cmd, not pio: a bare word in PIO_CMD (PIO=pio,
+# or the uvx fallback) must resolve through PATH to the binary, not to a
+# function of the same name. A wrapper named pio recursed to itself until
+# bash's stack overflowed (SIGSEGV in the build subshell, an empty build log,
+# the check exits 1 before PlatformIO runs), even with pio installed, because
+# functions shadow PATH. The PATH branch still resolves the binary's path once
+# here (`command -v pio`), so a PIO-unset lookup cannot change underneath it.
 if [ -n "${PIO:-}" ]; then
     PIO_CMD=("$PIO")
 elif command -v pio >/dev/null 2>&1; then
@@ -56,7 +58,7 @@ elif command -v uvx >/dev/null 2>&1; then
 else
     die "PlatformIO not found (set PIO=/path/to/pio, or install uv)"
 fi
-pio() { "${PIO_CMD[@]}" "$@"; }
+pio_cmd() { "${PIO_CMD[@]}" "$@"; }
 
 # pioarduino's platform for the Arduino-ESP32 core the arduino job builds
 # with: its release names carry ESP-IDF's version too (55.03.37 is core
@@ -163,7 +165,7 @@ build_env() { # $1: project dir, $2: env
     # From clean objects (libraries stay installed), or a rerun compiles
     # nothing and the syntax pass has no commands to check.
     rm -rf -- "$proj/.pio/build/$env"
-    if (cd "$proj" && pio run -e "$env" -v) >"$vlog" 2>&1; then
+    if (cd "$proj" && pio_cmd run -e "$env" -v) >"$vlog" 2>&1; then
         return 0
     fi
     if ! grep -qF "$PIO_TYPEERROR" "$vlog"; then
@@ -173,7 +175,7 @@ build_env() { # $1: project dir, $2: env
     fi
     while [ "$attempt" -le 2 ]; do
         echo "note: known TypeError in the verbose run; plain run (attempt $attempt/2)"
-        if (cd "$proj" && pio run -e "$env") >"$plog" 2>&1; then
+        if (cd "$proj" && pio_cmd run -e "$env") >"$plog" 2>&1; then
             return 0
         fi
         if ! grep -qF "$PIO_TYPEERROR" "$plog"; then
@@ -312,7 +314,7 @@ run_cmd_line() { # run one command line in the cwd
 # other toolchains with the same names in ~/.platformio/packages: the syntax
 # pass puts the env's own toolchain, as PlatformIO reports it, first.
 toolchain_bin() { # $1: project dir, $2: env
-    (cd "$1" && pio project metadata -e "$2" --json-output 2>/dev/null) | python3 -c '
+    (cd "$1" && pio_cmd project metadata -e "$2" --json-output 2>/dev/null) | python3 -c '
 import json, os, sys
 for line in sys.stdin:
     if line.startswith("{"):
@@ -378,7 +380,7 @@ echo "Negative control: the same harness with -include /nonexistent.h fails, as 
 cc="$(toolchain_bin "$BUILD_DIR/minimal" esp32dev)/$(awk '{ if ($NF ~ /\.cpp$/) { print $1; exit } }' \
     "$BUILD_DIR/minimal/build-esp32dev.verbose.log")"
 echo
-echo "Built with: $(pio --version 2>/dev/null | head -n 1), $("$cc" --version 2>/dev/null | head -n 1)"
+echo "Built with: $(pio_cmd --version 2>/dev/null | head -n 1), $("$cc" --version 2>/dev/null | head -n 1)"
 echo "Logs and projects: $BUILD_DIR/{minimal,bluetooth}/"
 
 if [ "$FAIL" -ne 0 ]; then

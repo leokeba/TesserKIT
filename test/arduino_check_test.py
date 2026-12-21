@@ -89,13 +89,16 @@ DEPRECATION_WARNING = ("{src}:93:33: warning: 'BLE2902::BLE2902()' is "
 PLAIN_WARNING = "{src}:57:9: warning: unused variable 'tx' [-Wunused-variable]"
 
 
-def run_arduino_check(warning, pio_on_path=False):
+def run_arduino_check(warning, pio_on_path=False, pio_bare=False):
     """Run scripts/arduino_check.sh in a temporary build directory against a
     fake PlatformIO whose every build prints `warning` ({src} filled in)
     beside one library compile line. Returns the completed process.
 
     With pio_on_path the fake PlatformIO is named `pio` in a directory placed
-    first on PATH and PIO is left unset, so the script must find it on PATH;
+    first on PATH and PIO is left unset, so the script must find it on PATH.
+    With pio_bare the fake PlatformIO is likewise named `pio` first on PATH,
+    but PIO is set to the bare word 'pio', so the script must resolve the
+    bare override to that binary rather than recursing on its own wrapper;
     warning None prints no warning line (a clean, warning-free build)."""
     tmp = tempfile.mkdtemp(prefix='arduino-check-')
     try:
@@ -126,7 +129,7 @@ def run_arduino_check(warning, pio_on_path=False):
         exe(os.path.join(tcbin, 'xtensa-esp32-elf-g++'), FAKE_COMPILER)
         bindir = os.path.join(tmp, 'bin')
         os.makedirs(bindir)
-        pio_name = 'pio' if pio_on_path else 'fake-pio'
+        pio_name = 'pio' if (pio_on_path or pio_bare) else 'fake-pio'
         exe(os.path.join(bindir, pio_name), FAKE_PIO)
 
         env = dict(os.environ,
@@ -138,6 +141,11 @@ def run_arduino_check(warning, pio_on_path=False):
             # The script must find PlatformIO on PATH: PIO unset (pop it in
             # case the environment carries one) and the fake `pio` first on PATH.
             env.pop('PIO', None)
+            env['PATH'] = bindir + os.pathsep + env['PATH']
+        elif pio_bare:
+            # The bare-word override: PIO holds just 'pio', no slash, and the
+            # fake `pio` is first on PATH, so a correct resolution runs it.
+            env['PIO'] = 'pio'
             env['PATH'] = bindir + os.pathsep + env['PATH']
         else:
             env['PIO'] = os.path.join(bindir, pio_name)
@@ -201,6 +209,31 @@ class PioOnPath(unittest.TestCase):
         self.assertIn('| Minimal | esp32dev |', result.stdout)
         # The summary names the fake PlatformIO's own --version answer, so it
         # was the `pio` on PATH that ran, not a real one or the uvx fallback.
+        self.assertIn('Built with: Fake PlatformIO', result.stdout)
+
+
+class BareWordPio(unittest.TestCase):
+    def test_bare_word_pio_clean_build(self):
+        # The PIO= override branch (scripts/arduino_check.sh:48-49) stores
+        # whatever PIO holds verbatim. With PIO=pio, a bare word, PIO_CMD
+        # becomes (pio) and the wrapper pio() at :59 recurses to itself:
+        # functions shadow PATH, so it segfaults even with pio installed,
+        # the same failure b2c2faa fixed for the PIO-unset PATH case.
+        # This case runs the script with PIO=pio (the bare word) and a
+        # directory holding the fake `pio` prepended to PATH. Before the fix
+        # the wrapper recursed and segfaulted the first build, so the script
+        # exited 1 with an empty build log; with the bare word resolved (or
+        # the wrapper renamed so it cannot shadow PATH) the run completes.
+        result = run_arduino_check(None, pio_bare=True)
+        self.assertEqual(result.returncode, 0,
+                         'the check failed with PIO=pio (bare word):\n'
+                         + result.stdout + result.stderr)
+        # The whole pipeline ran: every build and syntax pass finished, and the
+        # size table's rows exist only for firmwares the fake pio wrote.
+        self.assertIn('arduino_check: OK', result.stdout)
+        self.assertIn('| Minimal | esp32dev |', result.stdout)
+        # The summary names the fake PlatformIO's own --version answer, so it
+        # was the bare-word `pio` on PATH that ran, not a real one or uvx.
         self.assertIn('Built with: Fake PlatformIO', result.stdout)
 
 
