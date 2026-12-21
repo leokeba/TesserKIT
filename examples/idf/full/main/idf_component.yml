@@ -6,9 +6,12 @@
 # it out of an esp32 build), and CI builds the examples for esp32, esp32s3 and
 # esp32c3 (2026-12-18 measurement, docs/DEVELOPING.md).
 # Upgrading a pin here is a commit whose message states the image size change.
+# espressif/mdns is not declared: every profile of this example uses
+# TesserKIT's light responder (sdkconfig.defaults), so the component -- and
+# TesserAPI's HttpServer::advertise(), which needs it -- is out of the
+# build. Selecting CONFIG_TESSERKIT_MDNS_EXPRESSIF requires re-adding it
+# here (DESIGN.md 5.2).
 dependencies:
-  espressif/mdns:
-    version: "1.16.1"
   # Part of ESP-IDF until 6.0, as in the library's manifest.
   espressif/mqtt:
     version: "1.2.0"

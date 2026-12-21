@@ -14,8 +14,10 @@ license: "MIT"
 dependencies:
   idf:
     version: ">=5.1"
-  espressif/mdns:
-    version: "^1.4.0"
+  # espressif/mdns is not listed: Kconfig's default is TesserKIT's light
+  # responder, which needs no component. An application selecting
+  # CONFIG_TESSERKIT_MDNS_EXPRESSIF, or using HttpServer::advertise() or
+  # mdns.h itself, declares espressif/mdns in its own manifest.
   # Part of ESP-IDF until 6.0. Linked only by applications using Mqtt.
   espressif/mqtt:
     version: "^1.0.0"

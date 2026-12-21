@@ -2,15 +2,17 @@ menu "TesserKIT"
 
 choice TESSERKIT_MDNS
     prompt "mDNS (<hostname>.local)"
-    default TESSERKIT_MDNS_EXPRESSIF
+    default TESSERKIT_MDNS_LIGHT
     help
         Network answers <hostname>.local and advertises its HTTP service, on
-        ESP-IDF's mdns component (39.7 KB of flash with its browse
-        client, 27.5 KB without it) or TesserKIT's own
-        light responder (about 10.6 KB, which serves every interface: station,
-        Ethernet and the access point). Cabled builds (an Ethernet board
-        selected, -DETHERNET_BOARD) choose the light one. Off: the same as
-        building with -DTESSERKIT_NO_MDNS.
+        TesserKIT's own light responder (about 10.6 KB, which serves every
+        interface: station, Ethernet and the access point) or ESP-IDF's mdns
+        component (39.7 KB of flash with its browse client, 27.5 KB without
+        it), which also brings browsing and multiple instances and
+        TesserAPI's HttpServer::advertise(). Selecting the component requires
+        declaring espressif/mdns in the project's manifest (the library's
+        no longer does, so the light responder is the default build). Off:
+        the same as building with -DTESSERKIT_NO_MDNS.
 
 config TESSERKIT_MDNS_EXPRESSIF
     bool "ESP-IDF's mdns component"

@@ -10,9 +10,10 @@
 // TesserKIT's Expressif wrapper has no per-interface control, so the card
 // switches the cabled builds to TesserKIT's light responder, which answers
 // each interface with its own address (MdnsLight::respond, mdns_light.cpp:
-// ifaces_[n].ip). The switch is the build selection: the cabled profiles'
-// sdkconfig defaults set CONFIG_TESSERKIT_MDNS_LIGHT in Kconfig's
-// TESSERKIT_MDNS choice (default TESSERKIT_MDNS_EXPRESSIF).
+// ifaces_[n].ip). The switch is the build selection: examples/idf/full's
+// sdkconfig.defaults sets CONFIG_TESSERKIT_MDNS_LIGHT in Kconfig's
+// TESSERKIT_MDNS choice (whose default, for other examples, is
+// TESSERKIT_MDNS_EXPRESSIF).
 #pragma once
 
 #include <cstdint>
@@ -159,10 +160,32 @@ TEST(mdns_cabled_uses_light_responder) {
     const std::string component = readText(sourceFile("CMakeLists.txt"));
     CHECK(component.find("elseif(CONFIG_TESSERKIT_MDNS_LIGHT)") != std::string::npos);
     CHECK(component.find("mdns_light_esp.cpp") != std::string::npos);
-    // The switch stays cabled: no Wi-Fi-only profile's defaults select the
-    // choice; those keep espressif's component until their own cards.
-    for (const char* f : {"examples/idf/full/sdkconfig.defaults",
-                          "examples/idf/full/profiles/classic.defaults",
+    // The switch is the full example's default (Leo, 2026-12-19): its base
+    // sdkconfig.defaults selects the light responder, so every profile
+    // (full, classic and psram, which read it first) takes it, and no
+    // profile overrides the choice. The minimal and bluetooth examples keep
+    // Kconfig's espressif default.
+    const std::string base = readText(sourceFile("examples/idf/full/sdkconfig.defaults"));
+    CHECK(!base.empty());
+    CHECK(base.find("CONFIG_TESSERKIT_MDNS_LIGHT=y") != std::string::npos);
+    // The component stays out of the build, not just out of TesserKIT's
+    // wrapper: TesserAPI links espressif/mdns whenever a component named
+    // mdns is in the build, so the example's manifest must not declare it
+    // (and no CONFIG_MDNS_* line may survive in the defaults).
+    const std::string manifest = readText(sourceFile("examples/idf/full/main/idf_component.yml"));
+    CHECK(!manifest.empty());
+    CHECK(manifest.find("  espressif/mdns:") == std::string::npos);  // no dependency entry
+    CHECK(base.find("CONFIG_MDNS_") == std::string::npos);
+    // The light responder is the default everywhere (Kconfig), and the
+    // library's manifest no longer fetches the component for it: an
+    // application that wants the espressif API declares it itself.
+    const std::string kconfig = readText(sourceFile("Kconfig"));
+    CHECK(!kconfig.empty());
+    CHECK(kconfig.find("default TESSERKIT_MDNS_LIGHT") != std::string::npos);
+    const std::string library = readText(sourceFile("idf_component.yml"));
+    CHECK(!library.empty());
+    CHECK(library.find("espressif/mdns:") == std::string::npos);
+    for (const char* f : {"examples/idf/full/profiles/classic.defaults",
                           "examples/idf/full/profiles/psram.defaults"}) {
         const std::string text = readText(sourceFile(f));
         CHECK(!text.empty());
