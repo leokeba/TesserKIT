@@ -159,5 +159,32 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('SKIP still up', out)
         self.assertIn('DONE pass=', out)  # it went on to the end
 
+    def test_files_mounted_miss_skips(self):
+        # The files check when the /sys/files/mounted read misses every try:
+        # the route list serves GARBAGE (a 200 with a JSON content type and
+        # an HTML body, like the captive portal of 2026-12-06-2200) and
+        # repeats it, so every read of the bounded retry (get_tries, in the
+        # shared test/e2e_http.py) answers None.  The value is unknown, not
+        # absent: the check SKIPs with a line (hil logs SKIP lines, does not
+        # fail the run on them) rather than FAILing 'mounted' on the miss --
+        # before 6bf12ab the single read FAILed it.  The copy:
+        # test_device_coredump_miss_skips in test/e2e_device_test.py, the
+        # same every-read-misses shape.
+        s = Server({'/sys/files/mounted': [GARBAGE]}, default=GARBAGE)
+        try:
+            rc, out = self.run_script('e2e_files.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # A read that misses every retry is unknown, not absent: the check
+        # SKIPs with a line (hil logs SKIP lines, does not fail the run on
+        # them) instead of FAILing 'mounted' on the miss (before 6bf12ab the
+        # single read did, 'FAIL mounted: None'), and no PASS line is printed
+        # -- the value is not known -- and the run goes on to the end.
+        self.assertIn('SKIP mounted: the mounted read missed', out)
+        self.assertNotIn('FAIL mounted', out)
+        self.assertNotIn('PASS mounted', out)
+        self.assertIn('DONE pass=', out)
+
 if __name__ == '__main__':
     unittest.main()
