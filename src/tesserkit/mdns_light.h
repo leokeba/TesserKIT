@@ -20,6 +20,7 @@ public:
 
     void set(bool on, const char* hostname, const char* version, uint16_t port) override;
     void group(const char* groups) override;
+    std::string announced() const override;  // name_: hostname_, or hostname_-N after a conflict
     void address(NetIf n, uint32_t ip) override;
     void tick(uint32_t nowMs) override;
 

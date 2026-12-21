@@ -118,12 +118,16 @@ void Device::applyStrict() {
     // A page on another site can't send JSON without a preflight, nor an
     // Origin it doesn't have; a name that isn't the device's is DNS
     // rebinding. Addresses can't be rebound, so any IP literal passes. The
-    // hostname is copied here: the check runs in the HTTP task, without the
-    // API lock (docs/DESIGN.md section 7). hostAllowed(), in the portable
-    // device.cpp, compares the "<hostname>.local" form in two pieces, so
-    // only the hostname itself is copied.
+    // hostname and the name mDNS actually announces are copied here: the
+    // check runs in the HTTP task, without the API lock
+    // (docs/DESIGN.md section 7). hostAllowed(), in the portable
+    // device.cpp, compares the "<name>.local" form in two pieces, so only
+    // the two names themselves are copied.
+    const std::string announced = platform_.mdns ? platform_.mdns->announced() : std::string();
     tesser::HttpServer::StrictOptions o;
-    o.allowHost = [name = hostname_](std::string_view host) { return hostAllowed(name, host); };
+    o.allowHost = [name = hostname_, announced](std::string_view host) {
+        return hostAllowed(name, host, announced);
+    };
     http_.strict(std::move(o));
 }
 

@@ -1635,7 +1635,7 @@ Versions tell those values apart from a user's choice:
     A show that drives every node by broadcast (`/sys/udp/send`) sets `peerAccess` user, and accepts that anyone on that network can;
   - tokens made without a clock end with the boot (§5.7); a client failing to sign in is locked out alone (§5.7);
   - the HTTP server's strict mode (TesserAPI's `HttpServer::strict()`): sets and actions take JSON bodies only, so another site's page can't post to the device without a preflight; a request or WebSocket handshake with an `Origin` must come from the device's own page or its CORS origin (the launcher); and the `Host` must be the device's name, `<name>.local` or an IP address, against DNS rebinding (421 otherwise).
-    It follows the hostname.
+    It follows the hostname and the name mDNS actually announces, so a conflict rename to `<name>-2` is accepted as well.
     The captive portal pays for it: in secure mode a phone joining the access point gets no portal page by itself (its check asks another name, refused), and the device is at 192.168.4.1;
   - sessions are checked again when tokens change (§5.7).
 - **What secure mode protects against:** a stranger on the same network (Wi-Fi, Ethernet, the access point) reading settings or changing anything without an account; joining the fallback access point; spoofing a UDP node's level; keeping the admin out by failing sign-ins; reusing a token issued without a clock in a later boot.

@@ -63,14 +63,16 @@ bool resolves(const tesser::Object& root, std::string_view path) {
     return opaque || (node && node != &root);
 }
 
-bool hostAllowed(std::string_view hostname, std::string_view host) {
+bool hostAllowed(std::string_view hostname, std::string_view host, std::string_view announced) {
     // What the strict mode's allowHost check was, kept to the letter: an
     // empty Host (TesserAPI passes hostName(), which is empty for a Host of
     // just a port) or anything starting with '[' passes, an IPv4 or IPv6
     // literal passes (an address can't be rebound), else the hostname or
-    // "<hostname>.local", case-insensitively. The .local form is compared
-    // in two pieces, so the check allocates nothing: it runs in the HTTP
-    // task, per request (docs/DESIGN.md section 7).
+    // "<hostname>.local", case-insensitively -- and the name mDNS actually
+    // announces (`announced`, a `-N` rename after a conflict) and its
+    // ".local" form, the same way. The .local form is compared in two
+    // pieces, so the check allocates nothing: it runs in the HTTP task, per
+    // request (docs/DESIGN.md section 7).
     if (host.empty() || host.front() == '[') return true;
     bool address = true;
     for (char c : host) address = address && ((c >= '0' && c <= '9') || c == '.');
@@ -82,10 +84,13 @@ bool hostAllowed(std::string_view hostname, std::string_view host) {
         }
         return true;
     };
-    if (same(host, hostname)) return true;
     constexpr std::string_view kLocal = ".local";
-    return host.size() == hostname.size() + kLocal.size() && same(host.substr(0, hostname.size()), hostname) &&
-           same(host.substr(hostname.size()), kLocal);
+    auto names = [&](std::string_view name) {
+        return same(host, name) ||
+               (host.size() == name.size() + kLocal.size() && same(host.substr(0, name.size()), name) &&
+                same(host.substr(name.size()), kLocal));
+    };
+    return names(hostname) || (!announced.empty() && names(announced));
 }
 
 namespace {
@@ -468,9 +473,15 @@ void Device::loop() {
         // Under the lock: the hostname and secure mode change in setters and
         // ticks that hold it, and applyStrict() copies the hostname for the
         // HTTP task (HttpServer::strict() takes only a leaf lock of its own).
-        if (secureGen_ != strictSecureGen_ || hostnameGeneration_ != strictHostGen_) {
+        // The announced name moves with the mDNS responder's own conflicts,
+        // so it is compared by value: a rename re-applies strict mode too.
+        const std::string announced = platform_.mdns ? platform_.mdns->announced() : std::string();
+        if (secureGen_ != strictSecureGen_ || hostnameGeneration_ != strictHostGen_ ||
+            !strictAnnouncedSet_ || announced != strictAnnounced_) {
             strictSecureGen_ = secureGen_;
             strictHostGen_ = hostnameGeneration_;
+            strictAnnounced_ = announced;
+            strictAnnouncedSet_ = true;
             if (httpPort_) applyStrict();
         }
     }

@@ -75,6 +75,8 @@ void MdnsLight::set(bool on, const char* hostname, const char* version, uint16_t
     }
 }
 
+std::string MdnsLight::announced() const { return name_; }
+
 void MdnsLight::group(const char* groups) {
     const std::string g = groups ? groups : "";
     if (g == group_) return;

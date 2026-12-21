@@ -176,6 +176,52 @@ TEST(mdns_light_conflict_renames) {
     expectPacket("announcement of myhost-3", sock.out.back().data, a.bytes());
 }
 
+TEST(mdns_light_conflict_host_allowed) {
+    // A name conflict renames the responder to myhost-2 (see
+    // mdns_light_conflict_renames): secure mode's Host check, which knows
+    // only the configured hostname, then refuses http://myhost-2.local/
+    // with 421. The announced name must be accepted as well.
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+
+    mdns.tick(0);
+    mdns.tick(250);
+    CHECK_EQ(sock.out.size(), size_t(2));
+
+    // An answer holding our name at another address: the name is taken.
+    Message c;
+    c.answer();
+    const uint8_t other[4] = {192, 168, 1, 101};
+    CHECK(c.addA(Message::Section::Answer, "myhost.local", other, kHostTtl, true));
+    hear(sock, NetIf::Station, kOther, 5353, c);
+
+    mdns.tick(500);
+    // No goodbye: "myhost" was never announced (the round was still
+    // probing), and a rename during probing sends none. The first probe
+    // of myhost-2 goes out.
+    CHECK_EQ(sock.out.size(), size_t(3));
+    Message p;
+    CHECK(probe(hostOf("myhost-2", kIp1, "1.2.3", "", 80), p));
+    expectPacket("first probe of myhost-2", sock.out[2].data, p.bytes());
+
+    // The responder now announces myhost-2, and secure mode's Host check
+    // must accept it (and its .local form) -- and still the hostname, and
+    // still refuse everything else.
+    CHECK_EQ(mdns.announced(), "myhost-2");
+    CHECK(tesserkit::hostAllowed("myhost", "myhost-2", mdns.announced()));
+    CHECK(tesserkit::hostAllowed("myhost", "MYHOST-2.local", mdns.announced()));
+    CHECK(tesserkit::hostAllowed("myhost", "myhost", mdns.announced()));
+    CHECK(tesserkit::hostAllowed("myhost", "myhost.local", mdns.announced()));
+    CHECK(tesserkit::hostAllowed("myhost", "192.168.1.100", mdns.announced()));
+    CHECK(!tesserkit::hostAllowed("myhost", "myhost-3.local", mdns.announced()));
+    CHECK(!tesserkit::hostAllowed("myhost", "myhost-2.evil.com", mdns.announced()));
+    // Without the announced name, the renamed form is still refused: the
+    // announced name is what carries it.
+    CHECK(!tesserkit::hostAllowed("myhost", "myhost-2.local"));
+}
+
 TEST(mdns_light_tiebreak_higher_keeps) {
     fake::MdnsSocket sock;
     MdnsLight mdns(&sock);

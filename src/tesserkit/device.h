@@ -40,10 +40,12 @@ bool resolves(const tesser::Object& root, std::string_view path);
 
 // Whether the HTTP `Host` names the device with `hostname`: an IPv4 or IPv6
 // literal (an address can't be rebound), the hostname itself or
-// `<hostname>.local`, compared case-insensitively. Anything else is DNS
+// `<hostname>.local`, compared case-insensitively. `announced` is the name
+// mDNS actually announces (Mdns::announced(), a `-N` rename after a
+// conflict): it and its `.local` form count too. Anything else is DNS
 // rebinding (docs/DESIGN.md section 7); the strict mode's allowHost check
 // (Device::applyStrict()) is this.
-bool hostAllowed(std::string_view hostname, std::string_view host);
+bool hostAllowed(std::string_view hostname, std::string_view host, std::string_view announced = {});
 
 // What a TLS session (HTTPS, MQTT over TLS) takes from the heap at its peak,
 // its task included, with a margin. Measured on a classic ESP32 checking
@@ -428,6 +430,8 @@ private:
     bool secure_ = false;
     uint32_t secureGen_ = 0;
     uint32_t strictSecureGen_ = 0xFFFFFFFF, strictHostGen_ = 0xFFFFFFFF;  // what applyStrict() last saw
+    std::string strictAnnounced_;  // Mdns::announced() applyStrict() last saw
+    bool strictAnnouncedSet_ = false;
     std::string name_;             // nameSetting_, else defaultName_
     std::string defaultName_;
     std::string nameSetting_;

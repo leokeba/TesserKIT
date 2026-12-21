@@ -320,6 +320,11 @@ public:
     // The discovery groups in the services' TXT records (`group=`), from
     // now on; empty: none (Peers, docs/DESIGN.md section 5.19).
     virtual void group(const char* groups) = 0;
+    // The name actually announced now: the hostname, or a `-N` rename after
+    // a conflict (the light responder); empty when the responder keeps the
+    // configured hostname (the ESP-IDF component, and the host's fake).
+    // The strict mode's Host check accepts it too (docs/DESIGN.md section 7).
+    virtual std::string announced() const { return std::string(); }
     // Interface `n` has address `ip` now (0 when it went down): the light
     // responder re-probes and re-announces there, or says goodbye; the
     // ESP-IDF component manages its interfaces itself.
