@@ -546,6 +546,134 @@ public:
     virtual void wake() = 0;
 };
 
+// A Tailscale node (docs/DESIGN.md section 5.28): tsesp's engine (ts_node),
+// which owns no task, socket or clock. It calls its TailscaleHost for them,
+// from inside its own calls, on the caller's task; every call to it comes
+// from one task at a time.
+struct TailscaleLimits {
+    uint16_t maxPeers = 32;          // peer records kept from the netmap (~150 B each)
+    uint16_t maxSessions = 8;        // peers with a WireGuard session (~1 KB each)
+    uint16_t maxFilterEntries = 64;  // packet filter entries that apply to this node
+    uint16_t maxFlows = 16;          // connections this node opened, whose replies pass the filter
+    uint8_t maxRelays = 1;           // DERP relays at once: a TLS session each (kTlsBytes)
+    uint8_t stagedPackets = 4;       // outbound packets held per handshake in progress
+};
+
+struct TailscaleConfig {
+    std::string hostname;
+    std::string authKey;  // empty: interactive login (TailscaleEvent::LoginUrl)
+    bool ephemeral = false;
+    uint16_t udpPort = 41641;
+    TailscaleLimits limits;
+};
+
+enum class TailscaleState : uint8_t {
+    Stopped,
+    NoLink,       // setLink() said the network is down
+    Connecting,   // to the control server
+    Registering,
+    NeedsLogin,   // no auth key: waiting for someone at the login URL
+    Running,      // in the tailnet, with an address
+    Backoff,      // waiting to try again after a failure
+    KeyExpired,   // registering again
+    LoggedOut,
+    Failed,       // trying again won't help: the status's error says why
+};
+
+struct TailscaleEvent {
+    enum class Kind : uint8_t {
+        State,      // `state`
+        Address,    // the node's tailnet address (`ip`, `prefix`), or 0 when it lost it
+        LoginUrl,   // a login URL is waiting (TailscaleNode::loginUrl())
+        Peers,      // the peer table changed
+        Relay,      // a relay connected (`region`), or none (0)
+        KeyExpiry,  // `keyExpiry` changed
+        LoggedOut,  // logout() finished; the stored state is erased
+    };
+    Kind kind = Kind::State;
+    TailscaleState state = TailscaleState::Stopped;
+    uint32_t ip = 0;  // a.b.c.d as (a << 24) | ...
+    uint8_t prefix = 0;
+    uint16_t region = 0;
+    int64_t keyExpiry = 0;  // Unix seconds; 0: never
+};
+
+struct TailscaleStatus {
+    TailscaleState state = TailscaleState::Stopped;
+    std::string error;    // the last error, in words; empty: none
+    uint32_t ip = 0;      // the node's tailnet address, 0 without one
+    std::string name;     // its MagicDNS name, "host.tailnet.ts.net"
+    std::string relay;    // the relay's region code ("fra"), empty without one
+    int64_t keyExpiry = 0;
+    uint16_t peers = 0, online = 0, dropped = 0, direct = 0, relayed = 0;
+    uint32_t txPackets = 0, rxPackets = 0, filtered = 0;
+};
+
+enum class TailscaleTx : uint8_t { Sent, Staged, NoRoute, NoPath, Dropped };
+
+// What a TailscaleNode asks of its integrator, from inside its own calls.
+// Streams: a handle >= 0 per connection; reads and writes return a count,
+// 0 for a stream's clean end (reads only), kWouldBlock or kError.
+class TailscaleHost {
+public:
+    static constexpr int kError = -1;
+    static constexpr int kWouldBlock = -2;
+    virtual ~TailscaleHost() = default;
+    // Starts a connection and returns at once: a handle, or kError if none
+    // can start now. `relay`: TLS, checked against `host`; plain TCP else.
+    virtual int streamOpen(bool relay, const char* host, uint16_t port) = 0;
+    virtual int streamRead(int handle, uint8_t* buf, size_t cap) = 0;
+    virtual int streamWrite(int handle, const uint8_t* data, size_t len) = 0;
+    virtual void streamClose(int handle) = 0;
+    virtual void udpSend(uint32_t ip, uint16_t port, const uint8_t* data, size_t len) = 0;
+    // A packet from the tailnet that passed the filter, for the IP stack.
+    virtual void tunnelOutput(const uint8_t* packet, size_t len) = 0;
+    virtual void onEvent(const TailscaleEvent& e) = 0;
+    // The node's stored state, an opaque blob of at most 256 bytes: its
+    // length, 0 if none, -1 on error. Saving an empty one erases it.
+    virtual int stateLoad(uint8_t* buf, size_t cap) = 0;
+    virtual bool stateSave(const uint8_t* data, size_t len) = 0;
+    virtual void random(uint8_t* out, size_t len) = 0;
+    // Unix seconds, 0 while the clock isn't set.
+    virtual int64_t unixTime() = 0;
+    // Never holds a key or a login URL.
+    virtual void log(int level, const char* message) = 0;  // 0 error, 1 warning, 2 info, 3 debug
+};
+
+class TailscaleNode {
+public:
+    virtual ~TailscaleNode() = default;
+    // Builds the node for `config` (its memory, from PSRAM when there is
+    // some): false if there wasn't enough. Makes no callback. Again after
+    // release(), to change the configuration.
+    virtual bool init(const TailscaleConfig& config, TailscaleHost& host) = 0;
+    // Gives its memory back, after stop().
+    virtual void release() = 0;
+    // The bytes it holds: 0 before init() and after release().
+    virtual size_t memoryBytes() const = 0;
+    virtual void start(uint32_t nowMs) = 0;
+    // Closes every stream; keeps the identity and registration.
+    virtual void stop() = 0;
+    // The local network's address and prefix, or 0 when it went down.
+    virtual void setLink(uint32_t nowMs, uint32_t ip, uint8_t prefix) = 0;
+    // Leaves the tailnet, then erases the stored state (Event LoggedOut).
+    virtual void logout(uint32_t nowMs) = 0;
+    // Does what is due: the time of the next deadline, in the same clock
+    // (wrap-safe: wait int32_t(next - now) ms, now if that's <= 0).
+    virtual uint32_t tick(uint32_t nowMs) = 0;
+    // A datagram from the UDP socket; `buf` may be decrypted in place.
+    virtual void udpInput(uint32_t nowMs, uint32_t ip, uint16_t port, uint8_t* buf, size_t len) = 0;
+    // A packet from the IP stack for a tailnet address.
+    virtual TailscaleTx tunnelInput(uint32_t nowMs, const uint8_t* packet, size_t len) = 0;
+    // A peer's address by name ("host", "host.tailnet.ts.net"): false if
+    // no such peer is known. Makes no callback, changes nothing.
+    virtual bool resolve(const char* name, uint32_t& ip) = 0;
+    virtual void status(TailscaleStatus& out) = 0;
+    // The interactive login's URL, or empty: it grants a login, so it
+    // never goes to a log.
+    virtual std::string loginUrl() = 0;
+};
+
 struct MqttConfig {
     std::string uri;  // "mqtt://host:1883", "mqtts://...", "ws://...", "wss://..."
     std::string user, password, clientId;
@@ -971,6 +1099,7 @@ struct Platform {
     Alarm* alarm = nullptr;
     Tunnel* tunnel = nullptr;
     TcpClient* tcp = nullptr;
+    TailscaleNode* tailscale = nullptr;
     // NVS, where the settings are kept without a filesystem (docs/DESIGN.md
     // section 6.1): on ESP, TesserAPI's NvsStorage in the "tesserkit"
     // namespace; on the host, none unless a test gives one.
@@ -1010,5 +1139,6 @@ UdpApiTransport* espUdpApi();
 Alarm* espAlarm();
 Tunnel* espTunnel();
 TcpClient* espTcpClient();
+TailscaleNode* espTailscale();  // null if the build has no tsesp (CONFIG_TESSERKIT_TAILSCALE)
 
 }  // namespace tesserkit

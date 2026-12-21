@@ -728,6 +728,7 @@ UdpApiTransport* espUdpApi() { return nullptr; }
 Alarm* espAlarm() { return nullptr; }
 Tunnel* espTunnel() { return nullptr; }
 TcpClient* espTcpClient() { return nullptr; }
+TailscaleNode* espTailscale() { return nullptr; }
 #endif
 
 }  // namespace tesserkit

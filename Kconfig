@@ -30,4 +30,12 @@ config TESSERKIT_HOME_ASSISTANT
         flash with Mqtt). Off: the same as building with
         -DTESSERKIT_NO_HOME_ASSISTANT; the settings aren't in the tree.
 
+config TESSERKIT_TAILSCALE
+    bool "Tailscale (tsesp's engine)"
+    default n
+    help
+        Builds the Tailscale service's engine, from tsesp (leokeba/tsesp, a
+        component of the build named tsesp, in EXTRA_COMPONENT_DIRS). Without
+        it, a Tailscale service says "not in this firmware".
+
 endmenu

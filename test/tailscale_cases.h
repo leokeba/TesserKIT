@@ -1,0 +1,409 @@
+// Tailscale (docs/DESIGN.md section 5.28), against a fake engine.
+#pragma once
+
+#include "rig.h"
+
+namespace tailscale_cases {
+
+using rig::Status;
+using tesserkit::TailscaleEvent;
+using tesserkit::TailscaleHost;
+using tesserkit::TailscaleState;
+
+constexpr uint32_t kStop = UINT32_MAX;
+constexpr uint32_t kLan = 0xC0A80132;      // 192.168.1.50
+constexpr uint32_t kTailnet = 0x64400A05;  // 100.64.10.5
+
+struct TsRig : rig::Rig {
+    tesserkit::Tailscale ts{dev};
+    fake::Tailscale& node = fake.tailscale;
+    TsRig() { ts.authKey("tskey-auth-default"); }
+    // Started and online on the LAN, the engine task spawned.
+    void up() {
+        ts.enable(true);
+        CHECK(dev.begin());
+        static const uint8_t mac[6] = {1, 2, 3, 4, 5, 6};
+        dev.address(kLan, mac);
+        settle();
+    }
+    // One pass of the engine task.
+    uint32_t pass() { return ts.step(static_cast<uint32_t>(fake.core.now)); }
+    // A pass, then the device's periods that show what it reported.
+    void sync() {
+        pass();
+        run(40);
+    }
+};
+
+TEST(tailscale_stays_off_until_enabled) {
+    TsRig r;
+    CHECK(r.dev.begin());
+    r.settle();
+    CHECK(r.fake.core.tasks.empty());  // no task
+    CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"off\"");
+    CHECK_EQ(r.pass(), kStop);
+    CHECK_EQ(r.node.inits, 0);
+}
+
+TEST(tailscale_starts_the_engine_with_its_settings) {
+    TsRig r;
+    r.up();
+    CHECK_EQ(r.fake.core.tasks.size(), size_t(1));
+    r.sync();
+    CHECK_EQ(r.node.inits, 1);
+    CHECK(r.node.started);
+    CHECK_EQ(r.node.config.hostname, r.dev.hostname());
+    CHECK_EQ(r.node.config.authKey, "tskey-auth-default");
+    CHECK(!r.node.config.ephemeral);
+    CHECK_EQ(r.node.config.udpPort, 41641);
+    CHECK(r.fake.udp.open_.count(41641));
+    // The link: the device's address, online.
+    CHECK_EQ(r.node.linkIp, kLan);
+    CHECK_EQ(r.node.linkPrefix, 24);
+    CHECK_EQ(r.node.ticks, 1);
+    CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"connecting\"");
+    CHECK_EQ(r.value("/sys/tailscale/status/memory"), std::to_string(48 * 1024));
+}
+
+TEST(tailscale_sleeps_until_the_engine_deadline) {
+    TsRig r;
+    r.up();
+    r.node.nextInMs = 300;
+    CHECK_EQ(r.pass(), 300u);
+    r.node.nextInMs = 5000;
+    CHECK_EQ(r.pass(), tesserkit::Tailscale::kMaxWaitMs);  // it looks at the settings every second
+    r.node.nextInMs = 0;
+    CHECK_EQ(r.pass(), 0u);  // more work waiting
+}
+
+TEST(tailscale_address_brings_the_tunnel_up) {
+    TsRig r;
+    r.up();
+    r.node.onTick = [&](uint32_t) {
+        if (r.node.st.state == TailscaleState::Running) return;
+        r.node.st.name = "lamp.tail1234.ts.net";
+        r.node.st.peers = 3;
+        r.node.st.online = 2;
+        r.node.state(TailscaleState::Running);
+        r.node.address(kTailnet);
+    };
+    r.sync();
+    CHECK(r.fake.tunnel.isUp);
+    CHECK_EQ(r.fake.tunnel.ip, kTailnet);
+    CHECK_EQ(r.fake.tunnel.prefix, 10);  // the tailnet's whole range, though the node's address is a /32
+    CHECK_EQ(r.fake.tunnel.mtu, 1280);
+    CHECK_EQ(r.ts.address(), kTailnet);
+    CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"connected\"");
+    CHECK_EQ(r.value("/sys/tailscale/status/address"), "\"100.64.10.5\"");
+    CHECK_EQ(r.value("/sys/tailscale/status/name"), "\"lamp.tail1234.ts.net\"");
+    CHECK_EQ(r.value("/sys/tailscale/status/peers"), "3");
+    CHECK_EQ(r.value("/sys/tailscale/status/online"), "2");
+}
+
+TEST(tailscale_carries_packets_both_ways) {
+    TsRig r;
+    r.up();
+    r.node.onTick = [&](uint32_t) {
+        if (!r.node.st.ip) r.node.address(kTailnet);
+    };
+    r.pass();
+    CHECK(r.fake.tunnel.isUp);
+    // The IP stack routes a packet to the tunnel: queued, woken, handed in.
+    int wakes = r.fake.tcp.wakes;
+    r.fake.tunnel.out(reinterpret_cast<const uint8_t*>("ping"), 4);
+    CHECK_EQ(r.fake.tcp.wakes, wakes + 1);
+    r.pass();
+    CHECK_EQ(r.node.packets.size(), size_t(1));
+    CHECK_EQ(r.node.packets[0], "ping");
+    // A datagram from a peer goes to the engine.
+    r.fake.udp.deliver(41641, "wg-data", 0x0A000002, 41641);
+    r.pass();
+    CHECK_EQ(r.node.datagrams.size(), size_t(1));
+    CHECK_EQ(r.node.datagrams[0], "wg-data");
+    CHECK_EQ(r.node.datagramFrom[0], 0x0A000002u);
+    // What the engine decrypted goes to the IP stack; what it sends, out.
+    r.node.onTick = [&](uint32_t) {
+        r.node.host->tunnelOutput(reinterpret_cast<const uint8_t*>("pong"), 4);
+        r.node.host->udpSend(0x0A000002, 41641, reinterpret_cast<const uint8_t*>("wg"), 2);
+        r.node.onTick = nullptr;
+    };
+    r.pass();
+    CHECK_EQ(r.fake.tunnel.injected.size(), size_t(1));
+    CHECK_EQ(r.fake.tunnel.injected[0], "pong");
+    CHECK_EQ(r.fake.udp.sent.size(), size_t(1));
+    CHECK_EQ(r.fake.udp.sent[0].data, "wg");
+}
+
+TEST(tailscale_tunnel_queue_is_bounded) {
+    TsRig r;
+    r.up();
+    r.node.onTick = [&](uint32_t) {
+        if (!r.node.st.ip) r.node.address(kTailnet);
+    };
+    r.pass();
+    for (size_t i = 0; i < tesserkit::Tailscale::kQueuedPackets + 3; i++) {
+        r.fake.tunnel.out(reinterpret_cast<const uint8_t*>("p"), 1);
+    }
+    r.pass();
+    CHECK_EQ(r.node.packets.size(), tesserkit::Tailscale::kQueuedPackets);
+}
+
+TEST(tailscale_streams_map_onto_tcp) {
+    TsRig r;
+    r.up();
+    int control = -9, relay = -9;
+    r.node.onTick = [&](uint32_t) {
+        if (control != -9) return;
+        control = r.node.host->streamOpen(false, "controlplane.tailscale.com", 80);
+        relay = r.node.host->streamOpen(true, "derp1.tailscale.com", 443);
+    };
+    r.pass();
+    CHECK_EQ(control, 0);
+    CHECK_EQ(relay, 1);
+    CHECK_EQ(r.fake.tcp.connections.size(), size_t(2));
+    fake::TcpConnection& c = *r.fake.tcp.connections[0];
+    fake::TcpConnection& d = *r.fake.tcp.connections[1];
+    CHECK(!c.tls);
+    CHECK_EQ(c.host, "controlplane.tailscale.com");
+    CHECK_EQ(c.memory, tesserkit::Tailscale::kPlainBytes);
+    CHECK(d.tls);
+    CHECK_EQ(d.port, 443);
+    CHECK_EQ(d.memory, tesserkit::kTlsBytes);
+    TailscaleHost& h = *r.node.host;
+    uint8_t buf[16];
+    // Connecting: nothing yet, either way.
+    CHECK_EQ(h.streamRead(control, buf, sizeof(buf)), TailscaleHost::kWouldBlock);
+    CHECK_EQ(h.streamWrite(control, buf, 4), TailscaleHost::kWouldBlock);
+    c.open();
+    c.incoming = "HTTP/1.1 101";
+    CHECK_EQ(h.streamRead(control, buf, sizeof(buf)), 12);
+    CHECK_EQ(h.streamRead(control, buf, sizeof(buf)), TailscaleHost::kWouldBlock);
+    // A socket with room for part of a write takes part of it.
+    c.room = 3;
+    CHECK_EQ(h.streamWrite(control, reinterpret_cast<const uint8_t*>("hello"), 5), 3);
+    CHECK_EQ(h.streamWrite(control, reinterpret_cast<const uint8_t*>("lo"), 2), TailscaleHost::kWouldBlock);
+    CHECK_EQ(c.written, "hel");
+    c.close("closed by the server");
+    CHECK_EQ(h.streamRead(control, buf, sizeof(buf)), TailscaleHost::kError);
+    // Closed by the engine: the slot is free for the next one.
+    h.streamClose(control);
+    CHECK(c.streamGone);
+    CHECK_EQ(h.streamRead(control, buf, sizeof(buf)), TailscaleHost::kError);
+    CHECK_EQ(h.streamOpen(false, "controlplane.tailscale.com", 80), 0);
+    // No more than the control connection and maxRelays (1) relays.
+    CHECK_EQ(h.streamOpen(true, "derp2.tailscale.com", 443), TailscaleHost::kError);
+}
+
+TEST(tailscale_auth_key_goes_to_the_secrets) {
+    TsRig r;
+    r.up();
+    r.sync();
+    CHECK_EQ(r.value("/sys/tailscale/status/authKey"), "false");
+    CHECK_EQ(r.set("/sys/tailscale/authKey", "\"tskey-auth-written\"").status, Status::Ok);
+    CHECK_EQ(r.value("/sys/tailscale/authKey"), "null");  // never read back
+    CHECK_EQ(r.fake.secrets.records["tailscale-key"], "tskey-auth-written");
+    CHECK_EQ(r.value("/sys/tailscale/status/authKey"), "true");
+    r.run(40);  // the device's task asks again
+    r.sync();
+    CHECK_EQ(r.node.inits, 2);  // built again with it
+    CHECK_EQ(r.node.config.authKey, "tskey-auth-written");
+    // Not in the settings, nor a backup.
+    r.run(3000);
+    for (auto& [key, record] : r.storage.records) CHECK(record.find("tskey") == std::string::npos);
+    CHECK(r.get("/sys/tailscale").body.find("tskey") == std::string::npos);
+    // Empty: the firmware's own again.
+    CHECK_EQ(r.set("/sys/tailscale/authKey", "\"\"").status, Status::Ok);
+    CHECK(!r.fake.secrets.records.count("tailscale-key") || r.fake.secrets.records["tailscale-key"] == "null");
+    r.run(40);
+    r.sync();
+    CHECK_EQ(r.node.config.authKey, "tskey-auth-default");
+}
+
+TEST(tailscale_uses_a_stored_key_after_a_restart) {
+    TsRig r;
+    r.fake.secrets.records["tailscale-key"] = "tskey-auth-stored";
+    r.up();
+    r.sync();
+    CHECK_EQ(r.node.config.authKey, "tskey-auth-stored");
+    CHECK_EQ(r.value("/sys/tailscale/status/authKey"), "true");
+}
+
+TEST(tailscale_keeps_the_node_state_in_the_secrets) {
+    TsRig r;
+    r.up();
+    r.sync();
+    TailscaleHost& h = *r.node.host;
+    const uint8_t blob[4] = {0, 1, 0xFF, 7};  // binary: keys
+    CHECK(h.stateSave(blob, sizeof(blob)));
+    CHECK_EQ(r.fake.secrets.records["tailscale"].size(), size_t(4));
+    uint8_t back[256];
+    CHECK_EQ(h.stateLoad(back, sizeof(back)), 4);
+    CHECK_EQ(memcmp(back, blob, 4), 0);
+    CHECK_EQ(h.stateLoad(back, 2), -1);  // too large for the buffer
+    CHECK(h.stateSave(nullptr, 0));      // erased
+    CHECK_EQ(h.stateLoad(back, sizeof(back)), 0);
+}
+
+TEST(tailscale_unix_time_waits_for_the_clock) {
+    TsRig r;
+    r.up();
+    r.sync();
+    r.fake.clock.epoch = 0;
+    CHECK_EQ(r.node.host->unixTime(), 0);
+    r.fake.clock.epoch = tesserkit::Time::kValidAfterMs + 5000;
+    CHECK_EQ(r.node.host->unixTime(), tesserkit::Time::kValidAfterMs / 1000 + 5);
+}
+
+TEST(tailscale_follows_the_link) {
+    TsRig r;
+    r.up();
+    r.sync();
+    CHECK_EQ(r.node.linkIp, kLan);
+    int links = r.node.links;
+    static const uint8_t mac[6] = {1, 2, 3, 4, 5, 6};
+    r.dev.address(0xC0A80133, mac);
+    r.run(40);
+    r.pass();
+    CHECK_EQ(r.node.links, links + 1);
+    CHECK_EQ(r.node.linkIp, 0xC0A80133u);
+}
+
+TEST(tailscale_hostname_change_rebuilds_the_engine) {
+    struct Rig : TsRig {
+        tesserkit::System system{dev};
+    } r;
+    r.up();
+    r.sync();
+    CHECK_EQ(r.set("/sys/name", "\"Porch Lamp\"").status, Status::Ok);
+    r.run(40);
+    r.sync();
+    CHECK_EQ(r.node.inits, 2);
+    CHECK_EQ(r.node.stops, 1);
+    CHECK_EQ(r.node.config.hostname, r.dev.hostname());
+    CHECK_EQ(r.node.config.hostname, "porch-lamp");
+}
+
+TEST(tailscale_disabled_stops_the_engine_and_its_task) {
+    TsRig r;
+    r.up();
+    r.node.onTick = [&](uint32_t) {
+        if (!r.node.st.ip) r.node.address(kTailnet);
+    };
+    r.sync();
+    CHECK(r.fake.tunnel.isUp);
+    CHECK_EQ(r.set("/sys/tailscale/enabled", "false").status, Status::Ok);
+    r.run(40);
+    r.pass();  // stops the engine
+    CHECK_EQ(r.node.stops, 1);
+    CHECK_EQ(r.node.releases, 1);
+    CHECK(!r.fake.tunnel.isUp);
+    CHECK_EQ(r.ts.address(), 0u);
+    CHECK(!r.fake.udp.open_.count(41641) || !r.fake.udp.open_[41641]);
+    CHECK_EQ(r.pass(), kStop);  // then the task ends
+    r.run(40);
+    CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"off\"");
+    // Enabled again: a new task.
+    CHECK_EQ(r.set("/sys/tailscale/enabled", "true").status, Status::Ok);
+    r.run(40);
+    CHECK_EQ(r.fake.core.tasks.size(), size_t(2));
+    r.pass();
+    CHECK_EQ(r.node.inits, 2);
+}
+
+TEST(tailscale_says_when_the_engine_has_no_memory) {
+    TsRig r;
+    r.node.initFails = true;
+    r.up();
+    r.sync();
+    CHECK_EQ(r.node.inits, 1);
+    CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"not enough memory\"");
+    r.fake.core.now += 1000;
+    r.pass();
+    CHECK_EQ(r.node.inits, 1);  // not every pass
+    r.node.initFails = false;
+    r.fake.core.now += 10000;
+    r.sync();
+    CHECK_EQ(r.node.inits, 2);
+    CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"connecting\"");
+}
+
+TEST(tailscale_retries_a_task_that_didnt_start) {
+    TsRig r;
+    r.fake.core.spawnFails = true;
+    r.up();
+    CHECK_EQ(r.value("/sys/tailscale/status/error"), "\"its task didn't start (memory)\"");
+    r.fake.core.spawnFails = false;
+    r.run(5000);
+    CHECK(r.fake.core.tasks.empty());  // not every period
+    r.run(6000);
+    CHECK_EQ(r.fake.core.tasks.size(), size_t(1));
+}
+
+TEST(tailscale_logout_leaves_and_turns_off) {
+    TsRig r;
+    r.up();
+    r.sync();
+    CHECK_EQ(r.as(tesser::Access::User, rig::Op::Set, "/sys/tailscale/logout").status, Status::Unauthorized);
+    CHECK_EQ(r.set("/sys/tailscale/logout").status, Status::Ok);
+    r.pass();
+    CHECK_EQ(r.node.logouts, 1);
+    // The engine finishes later, and erases its state.
+    r.node.onTick = [&](uint32_t) {
+        r.node.loggedOut();
+        r.node.onTick = nullptr;
+    };
+    r.sync();
+    CHECK_EQ(r.value("/sys/tailscale/enabled"), "false");
+    r.pass();
+    CHECK_EQ(r.node.stops, 1);
+    r.run(3000);
+    // Stored (the firmware's default here is on), so it stays off after a restart.
+    CHECK(r.storage.records["sys"].find("\"enabled\":false") != std::string::npos);
+}
+
+TEST(tailscale_logout_while_off_erases_the_keys) {
+    TsRig r;
+    r.fake.secrets.records["tailscale"] = "keys";
+    CHECK(r.dev.begin());
+    r.settle();
+    CHECK_EQ(r.set("/sys/tailscale/logout").status, Status::Ok);
+    CHECK(!r.fake.secrets.records.count("tailscale") || r.fake.secrets.records["tailscale"] == "null");
+}
+
+TEST(tailscale_resolves_peer_names) {
+    TsRig r;
+    r.up();
+    uint32_t ip = 0;
+    CHECK(!r.ts.resolve("broker", ip));  // not running yet
+    r.sync();
+    r.node.names["broker"] = 0x64400A09;
+    CHECK(r.ts.resolve("broker", ip));
+    CHECK_EQ(ip, 0x64400A09u);
+    CHECK(!r.ts.resolve("nobody", ip));
+}
+
+TEST(tailscale_shows_a_login_link_to_admins_only) {
+    TsRig r;
+    r.ts.authKey("");
+    r.up();
+    r.node.onTick = [&](uint32_t) {
+        if (r.node.st.state == TailscaleState::NeedsLogin) return;
+        r.node.url = "https://login.tailscale.com/a/abc123";
+        r.node.state(TailscaleState::NeedsLogin);
+    };
+    r.sync();
+    CHECK_EQ(r.node.config.authKey, "");
+    CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"waiting for a login\"");
+    CHECK_EQ(r.value("/sys/tailscale/status/loginUrl"), "\"https://login.tailscale.com/a/abc123\"");
+    CHECK(r.as(tesser::Access::User, rig::Op::Get, "/sys/tailscale/status").body.find("abc123") == std::string::npos);
+}
+
+TEST(tailscale_without_an_engine_says_so) {
+    TsRig r;
+    r.dev.platform().tailscale = nullptr;
+    r.up();
+    CHECK(r.fake.core.tasks.empty());
+    CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"not in this firmware\"");
+}
+
+}  // namespace tailscale_cases

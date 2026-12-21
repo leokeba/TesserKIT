@@ -33,6 +33,7 @@
 #include "tesserkit/sequencer.h"
 #include "tesserkit/sleep.h"
 #include "tesserkit/system.h"
+#include "tesserkit/tailscale.h"
 #include "tesserkit/time_service.h"
 #include "tesserkit/timeline.h"
 #include "tesserkit/timers.h"

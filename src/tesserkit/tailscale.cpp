@@ -1,0 +1,564 @@
+#include "tesserkit/tailscale.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include <algorithm>
+
+#include "tesser/api.h"
+#include "tesserkit/limits.h"
+#include "tesserkit/network.h"
+#include "tesserkit/time_service.h"
+
+namespace tesserkit {
+
+using tesser::Access;
+using tesser::Check;
+using tesser::Status;
+
+namespace {
+
+// The secrets' records (docs/DESIGN.md section 6.4): the engine's state
+// (keys and registration) and the auth key written to the tree.
+constexpr const char* kStateRecord = "tailscale";
+constexpr const char* kKeyRecord = "tailscale-key";
+
+// What step() returns once the task should end: off, and nothing running.
+constexpr uint32_t kStop = UINT32_MAX;
+// A pass of the engine that found nothing to do sleeps; one that keeps
+// finding work yields every few passes, so a long netmap doesn't hold the
+// core.
+constexpr int kBusyPasses = 8;
+// After init() failed for memory, the next try.
+constexpr uint32_t kRetryInitMs = 10000;
+// Datagrams handed to the engine in one pass.
+constexpr int kDatagramsPerPass = 16;
+// The status is read from the engine at most this often, unless an event
+// said it changed.
+constexpr uint32_t kReportEveryMs = 500;
+// The local network's prefix, for the engine to tell peers on the same
+// network: the interface's own isn't known here yet.
+constexpr uint8_t kLinkPrefix = 24;
+constexpr uint32_t kConnectTimeoutMs = 15000;
+
+std::string ipText(uint32_t ip) { return ip ? formatIpv4(ip) : std::string(); }
+
+const char* stateText(TailscaleState s) {
+    switch (s) {
+        case TailscaleState::Stopped: return "stopped";
+        case TailscaleState::NoLink: return "waiting for the network";
+        case TailscaleState::Connecting: return "connecting";
+        case TailscaleState::Registering: return "registering";
+        case TailscaleState::NeedsLogin: return "waiting for a login";
+        case TailscaleState::Running: return "connected";
+        case TailscaleState::Backoff: return "waiting to try again";
+        case TailscaleState::KeyExpired: return "key expired: registering again";
+        case TailscaleState::LoggedOut: return "logged out";
+        case TailscaleState::Failed: return "failed";
+    }
+    return "?";
+}
+
+bool same(const TailscaleStatus& a, const TailscaleStatus& b) {
+    return a.state == b.state && a.error == b.error && a.ip == b.ip && a.name == b.name && a.relay == b.relay &&
+           a.keyExpiry == b.keyExpiry && a.peers == b.peers && a.online == b.online && a.dropped == b.dropped &&
+           a.direct == b.direct && a.relayed == b.relayed;
+}
+
+}  // namespace
+
+Tailscale::~Tailscale() {
+    {
+        tesser::MutexGuard e(engineMutex_);
+        if (running_) bringDown();
+    }
+    for (Packet& p : queue_) free(p.data);
+}
+
+Tailscale& Tailscale::enable(bool on) {
+    enabled_ = on;
+    return *this;
+}
+
+Tailscale& Tailscale::authKey(const char* key) {
+    defaultKey_ = key ? key : "";
+    return *this;
+}
+
+Tailscale& Tailscale::ephemeral(bool on) {
+    ephemeral_ = on;
+    return *this;
+}
+
+Tailscale& Tailscale::limits(const TailscaleLimits& l) {
+    limits_ = l;
+    limits_.maxRelays = std::min(limits_.maxRelays, kMaxRelays);
+    return *this;
+}
+
+void Tailscale::describe(tesser::Object& o) {
+    o.label("Tailscale")
+        .ui("icon", "lock")
+        .ui("group", "Network")
+        .ui("summary", "status/state")
+        .doc("Joins a tailnet, so the device is reachable from anywhere through Tailscale")
+        .writeAccess(Access::Admin);
+    settings_.clear();
+    enabledNode_ = &o.value("enabled", enabled_).persist().label("Enabled");
+    settings_.add(enabledNode_);
+    o.value(
+         "authKey", [this] { return key_; },
+         [this](const std::string& v) -> Check {
+             Check c = limits::length<limits::kLongSecret>(v);
+             if (!c.isOk()) return c;
+             return storeKey(v) ? Check::ok() : Check::fail(Status::Internal, "the key couldn't be stored");
+         })
+        .secret()
+        .label("Auth key")
+        .doc("A tagged auth key from the admin console (Settings, Keys). Kept with the device's secrets, never in "
+             "a backup; empty: the firmware's own, else a login link");
+    settings_.add(&o.value("ephemeral", ephemeral_)
+                       .persist()
+                       .label("Ephemeral")
+                       .doc("The tailnet forgets the device soon after it goes offline")
+                       .ui("advanced"));
+    settings_.add(keyGeneration_);
+    settings_.add(dev_.hostnameGeneration());
+    o.action("logout", [this] {
+         if (!enabled_) {
+             // Nothing running: the keys go at once.
+             stateSave(nullptr, 0);
+             return;
+         }
+         tesser::MutexGuard g(mutex_);
+         wanted_.logout = true;
+         if (tcp_) tcp_->wake();
+     })
+        .label("Log out")
+        .doc("Leaves the tailnet and forgets the device's keys; it registers again as a new node when enabled");
+
+    auto& s = o.object("status").label("Status");
+    status_ = &s;
+    s.value("state", static_cast<const std::string&>(state_));
+    s.value("address", static_cast<const std::string&>(addressText_)).label("Tailnet address");
+    s.value("name", static_cast<const std::string&>(name_)).label("MagicDNS name");
+    s.value("error", static_cast<const std::string&>(error_)).label("Last error");
+    s.value("loginUrl", static_cast<const std::string&>(loginUrl_))
+        .label("Login link")
+        .doc("Opens the device's login, without an auth key")
+        .readAccess(Access::Admin);
+    s.value("authKey", static_cast<const bool&>(keyStored_)).label("Auth key stored");
+    s.value("relay", static_cast<const std::string&>(relay_)).label("Relay").ui("advanced");
+    s.value("keyExpiry", static_cast<const std::string&>(expiry_)).label("Key expires").ui("advanced");
+    s.value("peers", static_cast<const uint32_t&>(peers_)).label("Peers");
+    s.value("online", static_cast<const uint32_t&>(online_)).label("Peers online");
+    s.value("direct", static_cast<const uint32_t&>(direct_)).label("Direct paths").ui("advanced");
+    s.value("relayed", static_cast<const uint32_t&>(relayed_)).label("Relayed paths").ui("advanced");
+    s.value("dropped", static_cast<const uint32_t&>(dropped_))
+        .label("Peers left out")
+        .doc("Peers beyond the table's size")
+        .ui("advanced");
+    s.value("memory", static_cast<const uint32_t&>(memory_)).label("Engine memory").unit("B").ui("advanced");
+}
+
+void Tailscale::start() {
+    Platform& p = dev_.platform();
+    if (!p.tailscale) p.tailscale = espTailscale();
+    if (!p.tcp) p.tcp = espTcpClient();
+    if (!p.tunnel) p.tunnel = espTunnel();
+    if (!p.udp) p.udp = espUdp();
+    if (!p.clock) p.clock = espClock();
+    node_ = p.tailscale;
+    tcp_ = p.tcp;
+    tunnel_ = p.tunnel;
+    if (!node_ || !tcp_ || !tunnel_) {
+        state_ = "not in this firmware";
+        tesser::logError("tesserkit: Tailscale has no %s in this build",
+                         !node_ ? "engine (CONFIG_TESSERKIT_TAILSCALE)" : !tcp_ ? "TCP client" : "tunnel");
+        node_ = nullptr;
+        return;
+    }
+    tesser::Storage* secrets = dev_.secretStorage();
+    std::string stored;
+    keyStored_ = secrets && secrets->load(kKeyRecord, stored) && !stored.empty() && stored != "null";
+    key_ = keyStored_ ? stored : defaultKey_;
+    ask();
+}
+
+bool Tailscale::storeKey(const std::string& key) {
+    tesser::Storage* secrets = dev_.secretStorage();
+    if (secrets && !(key.empty() ? secrets->remove(kKeyRecord) : secrets->save(kKeyRecord, key))) return false;
+    keyStored_ = secrets && !key.empty();
+    key_ = key.empty() ? defaultKey_ : key;
+    keyGeneration_++;
+    if (status_) status_->changed();
+    return true;
+}
+
+// The device's settings, for the engine task: a new configuration whenever
+// one of them changed.
+void Tailscale::ask() {
+    {
+        tesser::MutexGuard g(mutex_);
+        wanted_.on = enabled_;
+        wanted_.config.hostname = dev_.hostname();
+        wanted_.config.authKey = key_;
+        wanted_.config.ephemeral = ephemeral_;
+        wanted_.config.limits = limits_;
+        wanted_.generation++;
+    }
+    settings_.seen();
+    if (tcp_) tcp_->wake();
+}
+
+void Tailscale::spawn() {
+    bool spawned = dev_.core().spawn("tk_tailscale", kTaskStack, [this] {
+        int busy = 0;
+        for (;;) {
+            uint32_t wait = step(static_cast<uint32_t>(dev_.core().uptimeMs()));
+            if (wait == kStop) return;
+            // A pass with more work waiting sleeps a little now and then.
+            busy = wait ? 0 : busy + 1;
+            if (busy >= kBusyPasses) {
+                busy = 0;
+                wait = 1;
+            }
+            tcp_->wait(wait, udp_.get());
+        }
+    });
+    if (spawned) return;
+    spawnFailedAt_ = dev_.loopMs() ? dev_.loopMs() : 1;
+    error_ = "its task didn't start (memory)";
+    tesser::MutexGuard g(mutex_);
+    taskRunning_ = false;
+}
+
+void Tailscale::tick(uint32_t nowMs) {
+    if (!node_) return;
+    if (settings_.changed()) ask();
+    uint32_t link = dev_.onlineMs() ? dev_.address() : 0;
+    bool wake = false, spawnNow = false;
+    Report r;
+    bool news = false;
+    {
+        tesser::MutexGuard g(mutex_);
+        if (wanted_.linkIp != link) {
+            wanted_.linkIp = link;
+            wake = true;
+        }
+        if (wanted_.on && !taskRunning_ && (!spawnFailedAt_ || nowMs - spawnFailedAt_ >= kRetryInitMs)) {
+            taskRunning_ = true;
+            spawnNow = true;
+        }
+        if (report_.version != shown_) {
+            r = report_;
+            report_.loggedOut = false;
+            shown_ = report_.version;
+            news = true;
+        }
+    }
+    if (spawnNow) spawn();
+    if (wake) tcp_->wake();
+    if (news) show(r);
+}
+
+void Tailscale::show(const Report& r) {
+    const TailscaleStatus& st = r.status;
+    std::string state = !enabled_ ? "off" : r.noMemory ? "not enough memory" : stateText(st.state);
+    if (state != state_ && st.state == TailscaleState::Running && enabled_) {
+        tesser::logWarning("tesserkit: Tailscale connected as %s (%s)", ipText(st.ip).c_str(), st.name.c_str());
+    }
+    if (!st.error.empty() && st.error != error_) tesser::logWarning("tesserkit: Tailscale: %s", st.error.c_str());
+    state_ = state;
+    if (!st.error.empty() || r.noMemory) error_ = r.noMemory ? "not enough memory for the engine" : st.error;
+    addressText_ = ipText(st.ip);
+    name_ = st.name;
+    relay_ = st.relay;
+    expiry_ = st.keyExpiry ? Time::iso8601(st.keyExpiry * 1000) : std::string();
+    loginUrl_ = r.loginUrl;
+    peers_ = st.peers;
+    online_ = st.online;
+    direct_ = st.direct;
+    relayed_ = st.relayed;
+    dropped_ = st.dropped;
+    memory_ = static_cast<uint32_t>(r.memory);
+    if (r.loggedOut && enabled_) {
+        // Logged out: off until enabled again, which registers afresh.
+        enabled_ = false;
+        state_ = "off";
+        enabledNode_->changed();
+        ask();
+    }
+    if (status_) status_->changed();
+}
+
+uint32_t Tailscale::step(uint32_t nowMs) {
+    Wanted want;
+    {
+        tesser::MutexGuard g(mutex_);
+        want.on = wanted_.on;
+        want.generation = wanted_.generation;
+        want.linkIp = wanted_.linkIp;
+        want.logout = wanted_.logout;
+        wanted_.logout = false;
+        if (want.on && (!running_ || want.generation != generation_)) want.config = wanted_.config;
+        if (!want.on && !running_) {
+            taskRunning_ = false;
+            report_.status = TailscaleStatus();
+            report_.loginUrl.clear();
+            report_.memory = 0;
+            report_.version++;
+            return kStop;
+        }
+    }
+    tesser::MutexGuard e(engineMutex_);
+    if (running_ && (!want.on || want.generation != generation_)) bringDown();
+    if (want.on && !running_) {
+        if (initFailedAt_ && nowMs - initFailedAt_ < kRetryInitMs && want.generation == generation_) {
+            return kMaxWaitMs;
+        }
+        bringUp(nowMs, want);
+        if (!running_) return kMaxWaitMs;
+    }
+    if (!running_) return kMaxWaitMs;
+    if (want.linkIp != linkIp_) {
+        linkIp_ = want.linkIp;
+        node_->setLink(nowMs, linkIp_, linkIp_ ? kLinkPrefix : 0);
+    }
+    if (want.logout) node_->logout(nowMs);
+    drainTunnel(nowMs);
+    drainUdp(nowMs);
+    uint32_t next = node_->tick(nowMs);
+    if (changed_ || nowMs - reportedAt_ >= kReportEveryMs) {
+        reportedAt_ = nowMs;
+        report();
+    }
+    int32_t wait = static_cast<int32_t>(next - nowMs);
+    if (wait <= 0) return 0;
+    return std::min(static_cast<uint32_t>(wait), kMaxWaitMs);
+}
+
+void Tailscale::bringUp(uint32_t nowMs, const Wanted& want) {
+    generation_ = want.generation;
+    if (!datagram_) datagram_ = static_cast<uint8_t*>(malloc(kDatagramBytes));
+    if (!scratch_) scratch_ = static_cast<uint8_t*>(malloc(kMtu));
+    bool ok = datagram_ && scratch_ && node_->init(want.config, *this);
+    if (!ok) {
+        initFailedAt_ = nowMs ? nowMs : 1;
+        free(datagram_);
+        free(scratch_);
+        datagram_ = scratch_ = nullptr;
+        tesser::MutexGuard g(mutex_);
+        report_.noMemory = true;
+        report_.memory = 0;
+        report_.version++;
+        return;
+    }
+    initFailedAt_ = 0;
+    Udp* udp = dev_.platform().udp;
+    udp_ = udp ? udp->open(want.config.udpPort) : nullptr;
+    if (!udp_) tesser::logWarning("tesserkit: Tailscale: no UDP socket on port %u: relays only", want.config.udpPort);
+    linkIp_ = 0;
+    running_ = true;
+    node_->start(nowMs);
+    {
+        tesser::MutexGuard g(mutex_);
+        report_.noMemory = false;
+        report_.memory = node_->memoryBytes();
+    }
+    changed_ = true;
+}
+
+// Under engineMutex_.
+void Tailscale::bringDown() {
+    node_->stop();
+    node_->release();
+    running_ = false;
+    for (auto& s : streams_) s.reset();
+    tunnel_->down();
+    address_.store(0);
+    udp_.reset();
+    free(datagram_);
+    free(scratch_);
+    datagram_ = scratch_ = nullptr;
+    tesser::MutexGuard q(queueMutex_);
+    for (Packet& p : queue_) {
+        free(p.data);
+        p = Packet();
+    }
+    queueHead_ = queueLen_ = 0;
+}
+
+void Tailscale::report() {
+    changed_ = false;
+    TailscaleStatus st;
+    node_->status(st);
+    std::string url = st.state == TailscaleState::NeedsLogin ? node_->loginUrl() : std::string();
+    size_t memory = node_->memoryBytes();
+    tesser::MutexGuard g(mutex_);
+    if (same(st, report_.status) && url == report_.loginUrl && memory == report_.memory) return;
+    report_.status = std::move(st);
+    report_.loginUrl = std::move(url);
+    report_.memory = memory;
+    report_.version++;
+}
+
+void Tailscale::queuePacket(const uint8_t* packet, size_t len) {
+    if (len > kMtu) return;
+    {
+        tesser::MutexGuard q(queueMutex_);
+        if (queueLen_ == kQueuedPackets) {
+            queueDropped_++;
+            return;
+        }
+        Packet& p = queue_[(queueHead_ + queueLen_) % kQueuedPackets];
+        if (!p.data) p.data = static_cast<uint8_t*>(malloc(kMtu));
+        if (!p.data) {
+            queueDropped_++;
+            return;
+        }
+        memcpy(p.data, packet, len);
+        p.len = len;
+        queueLen_++;
+    }
+    tcp_->wake();
+}
+
+void Tailscale::drainTunnel(uint32_t nowMs) {
+    for (;;) {
+        size_t len = 0;
+        {
+            tesser::MutexGuard q(queueMutex_);
+            if (!queueLen_) return;
+            Packet& p = queue_[queueHead_];
+            memcpy(scratch_, p.data, p.len);
+            len = p.len;
+            queueHead_ = (queueHead_ + 1) % kQueuedPackets;
+            queueLen_--;
+        }
+        node_->tunnelInput(nowMs, scratch_, len);
+    }
+}
+
+void Tailscale::drainUdp(uint32_t nowMs) {
+    if (!udp_) return;
+    for (int i = 0; i < kDatagramsPerPass; i++) {
+        uint32_t ip = 0;
+        uint16_t port = 0;
+        size_t n = udp_->receive(datagram_, kDatagramBytes, ip, port);
+        if (!n) return;
+        node_->udpInput(nowMs, ip, port, datagram_, n);
+    }
+}
+
+bool Tailscale::resolve(const char* name, uint32_t& ip) {
+    tesser::MutexGuard e(engineMutex_);
+    return running_ && name && node_->resolve(name, ip);
+}
+
+// TailscaleHost, in the engine task.
+
+int Tailscale::streamOpen(bool relay, const char* host, uint16_t port) {
+    size_t slots = 1 + static_cast<size_t>(limits_.maxRelays);
+    for (size_t i = 0; i < slots; i++) {
+        if (streams_[i]) continue;
+        tesser::Reservation memory;
+        if (relay) {
+            reserveTls("https://", memory);
+        } else {
+            memory = tesser::reserveBytes(kPlainBytes);
+        }
+        if (!memory) {
+            tesser::logWarning("tesserkit: Tailscale: no memory for a connection to %s", host);
+            return kError;
+        }
+        streams_[i] = tcp_->connect(host, port, relay, kConnectTimeoutMs, std::move(memory));
+        return streams_[i] ? static_cast<int>(i) : kError;
+    }
+    return kError;
+}
+
+TcpStream* Tailscale::stream(int handle) {
+    if (handle < 0 || handle > static_cast<int>(kMaxRelays)) return nullptr;
+    return streams_[handle].get();
+}
+
+int Tailscale::streamRead(int handle, uint8_t* buf, size_t cap) {
+    TcpStream* s = stream(handle);
+    if (!s) return kError;
+    int n = s->read(buf, cap);
+    return n > 0 ? n : n == 0 ? kWouldBlock : kError;
+}
+
+int Tailscale::streamWrite(int handle, const uint8_t* data, size_t len) {
+    TcpStream* s = stream(handle);
+    if (!s) return kError;
+    int n = s->write(data, len);
+    return n > 0 ? n : n == 0 ? kWouldBlock : kError;
+}
+
+void Tailscale::streamClose(int handle) {
+    if (stream(handle)) streams_[handle].reset();
+}
+
+void Tailscale::udpSend(uint32_t ip, uint16_t port, const uint8_t* data, size_t len) {
+    if (udp_) udp_->send(ip, port, data, len);
+}
+
+void Tailscale::tunnelOutput(const uint8_t* packet, size_t len) { tunnel_->input(packet, len); }
+
+void Tailscale::onEvent(const TailscaleEvent& e) {
+    changed_ = true;
+    if (e.kind == TailscaleEvent::Kind::LoggedOut) {
+        tesser::MutexGuard g(mutex_);
+        report_.loggedOut = true;
+        report_.version++;
+        return;
+    }
+    if (e.kind != TailscaleEvent::Kind::Address) return;
+    if (e.ip) {
+        // The tunnel's subnet is the tailnet's, whatever prefix the node's
+        // own address has: every peer is routed to it.
+        if (tunnel_->up(e.ip, kTailnetPrefix, kMtu,
+                        [this](const uint8_t* packet, size_t len) { queuePacket(packet, len); })) {
+            address_.store(e.ip);
+        } else {
+            tesser::logError("tesserkit: Tailscale: the tunnel's interface didn't come up");
+        }
+    } else {
+        tunnel_->down();
+        address_.store(0);
+    }
+}
+
+int Tailscale::stateLoad(uint8_t* buf, size_t cap) {
+    tesser::Storage* secrets = dev_.secretStorage();
+    if (!secrets) return 0;
+    std::string s;
+    if (!secrets->load(kStateRecord, s) || s == "null") return 0;
+    if (s.size() > cap) return -1;
+    memcpy(buf, s.data(), s.size());
+    return static_cast<int>(s.size());
+}
+
+bool Tailscale::stateSave(const uint8_t* data, size_t len) {
+    tesser::Storage* secrets = dev_.secretStorage();
+    if (!secrets) return false;
+    if (!len) return secrets->remove(kStateRecord);
+    return secrets->save(kStateRecord, std::string(reinterpret_cast<const char*>(data), len));
+}
+
+void Tailscale::random(uint8_t* out, size_t len) { dev_.core().random(out, len); }
+
+int64_t Tailscale::unixTime() {
+    Clock* clock = dev_.platform().clock;
+    int64_t ms = clock ? clock->epochMs() : 0;
+    return ms >= Time::kValidAfterMs ? ms / 1000 : 0;
+}
+
+void Tailscale::log(int level, const char* message) {
+    if (level == 0) tesser::logError("tesserkit: Tailscale: %s", message);
+    if (level == 1) tesser::logWarning("tesserkit: Tailscale: %s", message);
+}
+
+}  // namespace tesserkit

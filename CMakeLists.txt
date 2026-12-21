@@ -26,6 +26,7 @@ set(TESSERKIT_CORE_SRCS
     src/tesserkit/battery.cpp
     src/tesserkit/sleep.cpp
     src/tesserkit/udp_api.cpp
+    src/tesserkit/tailscale.cpp
     src/tesserkit/peers.cpp
     src/tesserkit/network_clock.cpp
     src/tesserkit/timeline.cpp
@@ -69,6 +70,11 @@ if(ESP_PLATFORM)
     # selected file compiles, and only EXPRESSIF needs the mdns component --
     # the light one's socket uses lwIP alone, and TesserAPI's advertise()
     # finds the component through the build's list of components.
+    # tsesp's engine, for the Tailscale service (DESIGN section 5.28).
+    set(TESSERKIT_TAILSCALE_REQ "")
+    if(CONFIG_TESSERKIT_TAILSCALE)
+        set(TESSERKIT_TAILSCALE_REQ tsesp)
+    endif()
     set(TESSERKIT_MDNS_SRC "")
     set(TESSERKIT_MDNS_REQ "")
     if(CONFIG_TESSERKIT_MDNS_EXPRESSIF)
@@ -106,9 +112,10 @@ if(ESP_PLATFORM)
              src/tesserkit/platform/esp/alarm_esp.cpp
              src/tesserkit/platform/esp/tunnel_esp.cpp
              src/tesserkit/platform/esp/tcp_client_esp.cpp
+             src/tesserkit/platform/esp/tailscale_esp.cpp
         INCLUDE_DIRS "src"
         REQUIRES esp_http_server esp_wifi esp_netif nvs_flash
-        PRIV_REQUIRES esp_event esp_timer app_update esp_http_client esp-tls vfs mbedtls lwip ${TESSERKIT_MDNS_REQ} mqtt espcoredump joltwallet__littlefs
+        PRIV_REQUIRES esp_event esp_timer app_update esp_http_client esp-tls vfs mbedtls lwip ${TESSERKIT_MDNS_REQ} ${TESSERKIT_TAILSCALE_REQ} mqtt espcoredump joltwallet__littlefs
                       esp_partition spi_flash efuse esp_app_format esp_eth esp_adc bt ${TESSERKIT_DRIVER_REQS})
     if(CONFIG_TESSERKIT_MDNS_NONE)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE TESSERKIT_NO_MDNS=1)

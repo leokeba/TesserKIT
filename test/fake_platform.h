@@ -1076,6 +1076,104 @@ struct TcpClient : tesserkit::TcpClient {
     TcpConnection& last() { return *connections.back(); }
 };
 
+// tsesp's engine as the test drives it: the test plays the node's side
+// (its state, its address, its streams) through the host it was given.
+struct Tailscale : tesserkit::TailscaleNode {
+    tesserkit::TailscaleHost* host = nullptr;
+    tesserkit::TailscaleConfig config;
+    bool initFails = false;
+    bool built = false, started = false;
+    int inits = 0, starts = 0, stops = 0, releases = 0, logouts = 0, ticks = 0;
+    uint32_t linkIp = 0;
+    uint8_t linkPrefix = 0;
+    int links = 0;
+    uint32_t lastTickMs = 0;
+    uint32_t nextInMs = 1000;  // tick()'s deadline, from its now
+    size_t bytes = 48 * 1024;
+    tesserkit::TailscaleStatus st;
+    std::string url;
+    std::map<std::string, uint32_t> names;  // resolve()'s answers
+    std::vector<std::string> datagrams;     // udpInput()'s, in order
+    std::vector<uint32_t> datagramFrom;
+    std::vector<std::string> packets;       // tunnelInput()'s, in order
+    std::function<void(uint32_t nowMs)> onTick;  // the test's script, run in tick()
+
+    bool init(const tesserkit::TailscaleConfig& c, tesserkit::TailscaleHost& h) override {
+        inits++;
+        if (initFails) return false;
+        config = c;
+        host = &h;
+        built = true;
+        return true;
+    }
+    void release() override {
+        releases++;
+        built = false;
+    }
+    size_t memoryBytes() const override { return built ? bytes : 0; }
+    void start(uint32_t) override {
+        starts++;
+        started = true;
+        state(tesserkit::TailscaleState::Connecting);
+    }
+    void stop() override {
+        stops++;
+        started = false;
+        if (st.ip) address(0);
+        state(tesserkit::TailscaleState::Stopped);
+    }
+    void setLink(uint32_t, uint32_t ip, uint8_t prefix) override {
+        links++;
+        linkIp = ip;
+        linkPrefix = prefix;
+    }
+    void logout(uint32_t) override { logouts++; }
+    uint32_t tick(uint32_t nowMs) override {
+        ticks++;
+        lastTickMs = nowMs;
+        if (onTick) onTick(nowMs);
+        return nowMs + nextInMs;
+    }
+    void udpInput(uint32_t, uint32_t ip, uint16_t, uint8_t* buf, size_t len) override {
+        datagrams.emplace_back(reinterpret_cast<const char*>(buf), len);
+        datagramFrom.push_back(ip);
+    }
+    tesserkit::TailscaleTx tunnelInput(uint32_t, const uint8_t* packet, size_t len) override {
+        packets.emplace_back(reinterpret_cast<const char*>(packet), len);
+        return tesserkit::TailscaleTx::Sent;
+    }
+    bool resolve(const char* name, uint32_t& ip) override {
+        auto it = names.find(name);
+        if (it == names.end()) return false;
+        ip = it->second;
+        return true;
+    }
+    void status(tesserkit::TailscaleStatus& out) override { out = st; }
+    std::string loginUrl() override { return url; }
+
+    // The node's side, through its host.
+    void state(tesserkit::TailscaleState s) {
+        st.state = s;
+        tesserkit::TailscaleEvent e;
+        e.kind = tesserkit::TailscaleEvent::Kind::State;
+        e.state = s;
+        if (host) host->onEvent(e);
+    }
+    void address(uint32_t ip) {
+        st.ip = ip;
+        tesserkit::TailscaleEvent e;
+        e.kind = tesserkit::TailscaleEvent::Kind::Address;
+        e.ip = ip;
+        e.prefix = 32;
+        if (host) host->onEvent(e);
+    }
+    void loggedOut() {
+        tesserkit::TailscaleEvent e;
+        e.kind = tesserkit::TailscaleEvent::Kind::LoggedOut;
+        if (host) host->onEvent(e);
+    }
+};
+
 // The NVS the settings go to without a filesystem: the test can make it
 // refuse one key's saves, as a full or worn NVS does.
 struct Nvs : tesser::MemoryStorage {
@@ -1108,6 +1206,7 @@ struct Platform {
     UdpApi udpApi;
     Tunnel tunnel;
     TcpClient tcp;
+    Tailscale tailscale;
     Chaos chaos;
     Nvs nvs;  // NVS, where the settings go without a filesystem
     tesser::MemoryStorage secrets;  // Platform::secrets
@@ -1139,6 +1238,7 @@ struct Platform {
         p.udpApi = &udpApi;
         p.tunnel = &tunnel;
         p.tcp = &tcp;
+        p.tailscale = &tailscale;
         p.nvs = &nvs;
         p.secrets = &secrets;
     }

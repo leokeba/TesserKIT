@@ -126,7 +126,7 @@ void loop() {}                           // nothing to do: TesserKIT runs in its
 ### 3.3 Platform layer
 
 Services never call ESP-IDF directly.
-They call `tesserkit::Platform`, a set of narrow interfaces: `Core` (chip information, heap, restart, tasks), `Wifi` (station, access point, captive portal), `Ethernet` (the internal MAC and its PHY, or a W5500 on SPI), `IpStack` (the IP stack's one list of DNS servers, which Network refills), `Mdns`, `Clock` (the clock, the time zone, SNTP), `Ota` (the OTA slots), `HttpClient` (downloads and release checks), `Coredump`, `Udp` (Art-Net and sACN: sockets and a receiving task), `UdpGroups` (sACN's multicast groups, apart so that a build without sACN doesn't link IGMP), `MqttClient`, `Ble` (Bluetooth LE), `NowTpRadio` (ESP-NOW), `Filesystem` (LittleFS: mounting, usage, formatting; the files themselves through stdio and `dirent`, the same on the host), `LogOutput` (the log's lines and level), `Power` (deep sleep and its wake-up), `Pins` (ADC and digital inputs, pulled up, down or not, and digital outputs; `espDigitalPins()` leaves the ADC driver out of the link, `espPins()` adds it), `UdpApiTransport` (TesserAPI's UDP transport), `Tunnel` (an IP interface for packets a service carries itself, such as Tailscale's: never the default route, no DHCP or mDNS on it), `TcpClient` (long-lived TCP or TLS connections that one task reads and writes without blocking, sleeping in `wait()` beside a UDP socket), the secrets' `Storage` (§6.4) and, for applications rather than services, `Pwm` (the LEDC, §5.20):
+They call `tesserkit::Platform`, a set of narrow interfaces: `Core` (chip information, heap, restart, tasks), `Wifi` (station, access point, captive portal), `Ethernet` (the internal MAC and its PHY, or a W5500 on SPI), `IpStack` (the IP stack's one list of DNS servers, which Network refills), `Mdns`, `Clock` (the clock, the time zone, SNTP), `Ota` (the OTA slots), `HttpClient` (downloads and release checks), `Coredump`, `Udp` (Art-Net and sACN: sockets and a receiving task), `UdpGroups` (sACN's multicast groups, apart so that a build without sACN doesn't link IGMP), `MqttClient`, `Ble` (Bluetooth LE), `NowTpRadio` (ESP-NOW), `Filesystem` (LittleFS: mounting, usage, formatting; the files themselves through stdio and `dirent`, the same on the host), `LogOutput` (the log's lines and level), `Power` (deep sleep and its wake-up), `Pins` (ADC and digital inputs, pulled up, down or not, and digital outputs; `espDigitalPins()` leaves the ADC driver out of the link, `espPins()` adds it), `UdpApiTransport` (TesserAPI's UDP transport), `Tunnel` (an IP interface for packets a service carries itself, such as Tailscale's: never the default route, no DHCP or mDNS on it), `TailscaleNode` (tsesp's engine, §5.28), `TcpClient` (long-lived TCP or TLS connections that one task reads and writes without blocking, sleeping in `wait()` beside a UDP socket), the secrets' `Storage` (§6.4) and, for applications rather than services, `Pwm` (the LEDC, §5.20):
 
 - `src/tesserkit/platform/esp/` implements them on ESP-IDF APIs, which Arduino-ESP32 3.x also ships, so one implementation serves both.
 - `test/fake_platform.*` implements them in memory for host tests: a Wi-Fi radio whose scans and connections the test scripts, a clock the test advances, an OTA partition that's a byte vector.
@@ -1522,6 +1522,46 @@ A node's own part, played on network time (2026-11-13, ballet-photophonique's DE
   What the clock already holds is not the part's to drop: `stop` and `cue` leave those writes to their time, for the clock's queue has no drop-by-owner yet, and the part does not work around it.
   The writes go through the client that started the part, so TesserAPI's writer tracking releases them when that device is lost (`api.writerLost()`), and the timeline stops then too *(later: milestone 4)*; a lost master is one gone longer than Peers' `grace` (§5.19), which on radio covers its drops of a second or two.
 - **Loop:** at the end, from 0 at T plus the length, on network time, so loops don't drift either *(later: milestone 5)*.
+
+### 5.28 Tailscale
+
+The device as a node of a tailnet, so its page and API are reachable from anywhere the user's other Tailscale devices are, with no port opened on the router (Leo, 2026-12-21).
+The engine is tsesp's (leokeba/tsesp, a fork of Korkuttum/tsesp, MIT): its `ts_node` (include/ts_node.h) runs the control plane (Noise over HTTP/2), DERP relays, path discovery, WireGuard and the packet filter in one block of memory, and owns no task, socket or clock.
+tsesp's own session maintains the engine; TesserKIT holds the service and the platform pieces around it (§3.4: engine gaps go to tsesp).
+
+```
+/sys/tailscale          label "Tailscale", Admin
+  enabled *(p)          boolean (default false, or the firmware's enable())
+  authKey               string, secret, write-only, ≤ 128: kept with the secrets (§6.4), not the settings; empty: the firmware's authKey(), else a login link
+  ephemeral *(p)        boolean (default false), advanced
+  logout                action: leaves the tailnet, forgets the keys, turns enabled off
+  status/               state (in words), address (100.x.y.z), name (MagicDNS), error, loginUrl (Admin only),
+                        authKey (stored: boolean), relay, keyExpiry, peers, online, direct, relayed, dropped, memory (advanced)
+```
+
+- **Keys:** real devices use a tagged, reusable, non-ephemeral auth key (Leo, 2026-12-21): tagged nodes have no key expiry by default, and the tags carry the ACLs.
+  Ephemeral keys are for tests.
+  A firmware can carry a fleet's key (`ts.authKey(TS_AUTH_KEY)`, from a gitignored header); a key written to `authKey` replaces it, stored in the secrets as `tailscale-key`.
+  Without a key the engine asks for an interactive login, whose link is in `status/loginUrl` (Admin only: it grants a login while it is valid, so it never goes to a log either).
+- **Identity:** the engine's state (its machine and node keys, the registration, the relay that last worked; at most 256 bytes) is the secrets' record `tailscale`, never in the tree, the settings or a backup, so a restored backup can't clone the node onto another device.
+  A factory reset erases it: the device joins again as a new node.
+  `logout` asks the control server to forget the node, then the engine erases its state and the service turns `enabled` off; while off, `logout` erases the state at once.
+- **The engine's task** (`tk_tailscale`, 12 KB of stack as tsesp's control task had; to measure) is spawned while `enabled`, and ends when it is turned off.
+  Each pass takes what the device's task asked (on, a new configuration, the link, a logout), hands in the tunnel's queued packets and up to 16 datagrams, then runs the engine's `tick()`, and sleeps in `TcpClient::wait()` on its connections, its UDP socket and an eventfd, until the engine's next deadline or 1 s.
+  A pass that keeps finding work yields every 8 passes.
+  Every call into the engine holds the engine's lock; `Tailscale::resolve(name)` takes it from any task, so it may wait out one step's crypto (a WireGuard handshake's two X25519s: ~360 ms on a classic ESP32).
+  The device's task never takes it: the engine task reports its status into a shared copy (at most every 500 ms, or after an event), which the device's task shows.
+- **Configuration:** the hostname (the device's, so a rename follows), the auth key, `ephemeral` and the limits are fixed when the engine is built; a change of any stops it, builds it again and starts it, the identity coming back from the secrets.
+- **Link:** while the device is online, the engine gets its address (with a /24: the interface's own prefix isn't passed yet) to tell peers on the same network; offline, none.
+- **Tunnel:** the engine's address brings the `Tunnel` up (§3.3) as 100.64.0.0/10, the whole tailnet, though the node's own address is a /32, so every peer is routed to it; never the default route, no DHCP or mDNS on it.
+  The IP stack's packets for it are queued (8 at most, the rest dropped) for the engine task.
+  The HTTP server, WebSocket and UDP sockets bound to every interface answer on it as they do on Wi-Fi.
+- **Connections:** the control server's is plain TCP (Noise runs inside), reserving 6 KB from TesserAPI's byte budget; each relay is TLS, checked against the certificate bundle, reserving `kTlsBytes`; one relay by default (`limits().maxRelays`, at most 4).
+  A connection the budget refuses fails, and the engine backs off.
+- **Memory:** the engine's block comes from PSRAM when the chip has some, else from internal RAM through the byte budget.
+  The first version targets the `psram` profile; tsesp's estimate for the default limits (32 peers, 8 sessions, 64 filter entries, 16 flows, 1 relay, 4 staged packets) is 45–50 KB, plus the relay's TLS session.
+- **Build:** `CONFIG_TESSERKIT_TAILSCALE` requires tsesp as a component, named `tsesp` (its repository's root, once tsesp's refactor makes it one; the examples, deps.lock and CI follow then *(later)*); without it the service says `not in this firmware`.
+- **Not yet** *(later)*: MagicDNS answers for other services (an lwIP DNS hook calling `resolve()`), a list of peers in the tree, Headscale (another control server and key), IPv6, subnet routes, the classic profile without PSRAM, the strict `Host` check accepting `<host>.<tailnet>.ts.net`.
 
 ### 5.17 Later
 
