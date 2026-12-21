@@ -6,6 +6,7 @@
 #include <map>
 
 #include "network_rig.h"
+#include "tesserkit/mac_text.h"
 
 namespace network_cases {
 
@@ -581,6 +582,22 @@ TEST(network_ipv4_parsing) {
     CHECK(!tesserkit::parseIpv4("1.2.3.0004", ip));
     CHECK(!tesserkit::parseIpv4("", ip));
     CHECK_EQ(tesserkit::formatIpv4(0x0A000001), "10.0.0.1");
+}
+
+TEST(network_mac_text) {
+    uint8_t mac[6];
+    CHECK(tesserkit::parseMac("10:52:1C:75:f3:7c", mac));
+    CHECK_EQ(mac[0], 0x10);
+    CHECK_EQ(mac[1], 0x52);
+    CHECK_EQ(mac[2], 0x1C);
+    CHECK_EQ(mac[3], 0x75);
+    CHECK_EQ(mac[4], 0xF3);
+    CHECK_EQ(mac[5], 0x7C);
+    CHECK(!tesserkit::parseMac("10:52:1c:75:f3", mac));
+    CHECK(!tesserkit::parseMac("10:52:1c:75:f3:7c:00", mac));
+    CHECK(!tesserkit::parseMac("10-52-1c-75-f3-7c", mac));
+    CHECK(!tesserkit::parseMac("10:52:1c:75:f3:7g", mac));
+    CHECK_EQ(tesserkit::formatMac(mac), "10:52:1c:75:f3:7c");
 }
 
 TEST(network_joining_is_an_event) {
