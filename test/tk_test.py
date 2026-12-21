@@ -415,6 +415,25 @@ class XtensaAjPath(unittest.TestCase):
             self.assertIn('-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON', out)
             self.assertIn('src/', out)
 
+    def test_skip_message_names_both_sources_when_tk_cmake_args_unset(self):
+        # Scenario: TK_CMAKE_ARGS is unset and the build keeps no _deps, so
+        # there is no ArduinoJson to find. The step must keep its skip
+        # (rc 0, the skip line, the stub compiler never called) and the
+        # message must still name both sources -- the host build's copy and
+        # TK_CMAKE_ARGS's local copy -- not only the one relevant when
+        # TK_CMAKE_ARGS happens to be set.
+        with tempfile.TemporaryDirectory() as d:
+            r, out, argv = run_syntax(d, '')  # TK_CMAKE_ARGS unset
+            self.assertEqual(r, 0)
+            self.assertIn('skipped', out)
+            self.assertNotIn('Xtensa syntax check (', out)
+            self.assertEqual(argv, [])  # the stub compiler was never called
+            # Both remedies, as when TK_CMAKE_ARGS names a broken copy.
+            self.assertIn('run tk test', out)
+            self.assertIn('TK_CMAKE_ARGS', out)
+            self.assertIn('-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON', out)
+            self.assertIn('src/', out)
+
 
 class GccImage(unittest.TestCase):
     def test_default_installs_cmake_only_when_missing(self):
