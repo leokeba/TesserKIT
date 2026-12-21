@@ -63,6 +63,31 @@ bool resolves(const tesser::Object& root, std::string_view path) {
     return opaque || (node && node != &root);
 }
 
+bool hostAllowed(std::string_view hostname, std::string_view host) {
+    // What the strict mode's allowHost check was, kept to the letter: an
+    // empty Host (TesserAPI passes hostName(), which is empty for a Host of
+    // just a port) or anything starting with '[' passes, an IPv4 or IPv6
+    // literal passes (an address can't be rebound), else the hostname or
+    // "<hostname>.local", case-insensitively. The .local form is compared
+    // in two pieces, so the check allocates nothing: it runs in the HTTP
+    // task, per request (docs/DESIGN.md section 7).
+    if (host.empty() || host.front() == '[') return true;
+    bool address = true;
+    for (char c : host) address = address && ((c >= '0' && c <= '9') || c == '.');
+    if (address) return true;
+    auto same = [](std::string_view a, std::string_view b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); i++) {
+            if (tolower(static_cast<unsigned char>(a[i])) != tolower(static_cast<unsigned char>(b[i]))) return false;
+        }
+        return true;
+    };
+    if (same(host, hostname)) return true;
+    constexpr std::string_view kLocal = ".local";
+    return host.size() == hostname.size() + kLocal.size() && same(host.substr(0, hostname.size()), hostname) &&
+           same(host.substr(hostname.size()), kLocal);
+}
+
 namespace {
 // Where TLS's buffers go: PSRAM when mbedTLS allocates there
 // (CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC, the full example's psram profile), else

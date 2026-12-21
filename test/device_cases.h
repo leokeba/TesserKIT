@@ -171,6 +171,19 @@ TEST(device_hostname_option_and_odd_labels) {
     }
 }
 
+// The strict mode's Host check (docs/DESIGN.md section 7): the device's own
+// hostname or "<hostname>.local", either case, and any IP literal; anything
+// else is DNS rebinding and refused.
+TEST(device_host_allowed) {
+    CHECK(tesserkit::hostAllowed("lamp", "lamp"));
+    CHECK(tesserkit::hostAllowed("lamp", "LAMP.local"));
+    CHECK(tesserkit::hostAllowed("lamp", "192.168.1.5"));
+    CHECK(tesserkit::hostAllowed("lamp", "[fe80::1]"));
+    CHECK(!tesserkit::hostAllowed("lamp", "lamp.evil.com"));
+    CHECK(!tesserkit::hostAllowed("lamp", "evil.com"));
+    CHECK(!tesserkit::hostAllowed("lamp", "lamp.local.evil"));
+}
+
 TEST(device_name) {
     SysRig r;
     r.dev.hostname("helio");  // the application's: until the user names it

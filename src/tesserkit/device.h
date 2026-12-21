@@ -38,6 +38,13 @@ const tesser::Node* findNode(const tesser::Object& root, std::string_view path, 
 // a remote node or a `*`).
 bool resolves(const tesser::Object& root, std::string_view path);
 
+// Whether the HTTP `Host` names the device with `hostname`: an IPv4 or IPv6
+// literal (an address can't be rebound), the hostname itself or
+// `<hostname>.local`, compared case-insensitively. Anything else is DNS
+// rebinding (docs/DESIGN.md section 7); the strict mode's allowHost check
+// (Device::applyStrict()) is this.
+bool hostAllowed(std::string_view hostname, std::string_view host);
+
 // What a TLS session (HTTPS, MQTT over TLS) takes from the heap at its peak,
 // its task included, with a margin. Measured on a classic ESP32 checking
 // GitHub's latest release over Wi-Fi (2026-10-23, Gledopto B): 42 KB with
