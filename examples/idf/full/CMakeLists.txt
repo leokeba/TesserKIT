@@ -101,6 +101,23 @@ endif()
 if(DEFINED DMX_PROBE)
     list(APPEND TESSERKIT_FULL_ARGS "CONFIG_FULL_DMX_PROBE=${DMX_PROBE}")
 endif()
+# -DTAILSCALE=y: the Tailscale service, on tsesp's engine (DESIGN.md 5.28),
+# from TSESP_PATH (default: a checkout beside TesserKIT). The component is
+# named after its directory, which must be "tsesp".
+if(TAILSCALE)
+    if(DEFINED ENV{TSESP_PATH})
+        get_filename_component(TSESP_PATH "$ENV{TSESP_PATH}" ABSOLUTE)
+    else()
+        get_filename_component(TSESP_PATH "${TESSERKIT_PATH}/../tsesp" ABSOLUTE)
+    endif()
+    get_filename_component(tsesp_dir "${TSESP_PATH}" NAME)
+    if(NOT EXISTS "${TSESP_PATH}/include/ts_node.h" OR NOT tsesp_dir STREQUAL "tsesp")
+        message(FATAL_ERROR "tsesp not found at ${TSESP_PATH} (a directory named tsesp, with "
+                            "include/ts_node.h): clone leokeba/tsesp there, or set TSESP_PATH")
+    endif()
+    list(APPEND EXTRA_COMPONENT_DIRS "${TSESP_PATH}")
+    list(APPEND TESSERKIT_FULL_ARGS "CONFIG_TESSERKIT_TAILSCALE=y")
+endif()
 tesserkit_example_defaults(TESSERKIT_FULL_DEFAULTS ${TESSERKIT_FULL_ARGS})
 # A target's own defaults (sdkconfig.defaults.esp32c3, ...) follow each file.
 set(SDKCONFIG_DEFAULTS "${TESSERKIT_FULL_DEFAULTS}")

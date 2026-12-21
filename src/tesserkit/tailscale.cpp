@@ -109,7 +109,7 @@ void Tailscale::describe(tesser::Object& o) {
     o.value(
          "authKey", [this] { return key_; },
          [this](const std::string& v) -> Check {
-             Check c = limits::length<limits::kLongSecret>(v);
+             Check c = limits::length<kMaxAuthKey>(v);
              if (!c.isOk()) return c;
              return storeKey(v) ? Check::ok() : Check::fail(Status::Internal, "the key couldn't be stored");
          })

@@ -1532,7 +1532,7 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
 ```
 /sys/tailscale          label "Tailscale", Admin
   enabled *(p)          boolean (default false, or the firmware's enable())
-  authKey               string, secret, write-only, ≤ 128: kept with the secrets (§6.4), not the settings; empty: the firmware's authKey(), else a login link
+  authKey               string, secret, write-only, ≤ 127: kept with the secrets (§6.4), not the settings; empty: the firmware's authKey(), else a login link
   ephemeral *(p)        boolean (default false), advanced
   logout                action: leaves the tailnet, forgets the keys, turns enabled off
   status/               state (in words), address (100.x.y.z), name (MagicDNS), error, loginUrl (Admin only),
@@ -1560,7 +1560,9 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   A connection the budget refuses fails, and the engine backs off.
 - **Memory:** the engine's block comes from PSRAM when the chip has some, else from internal RAM through the byte budget.
   The first version targets the `psram` profile; tsesp's estimate for the default limits (32 peers, 8 sessions, 64 filter entries, 16 flows, 1 relay, 4 staged packets) is 45–50 KB, plus the relay's TLS session.
-- **Build:** `CONFIG_TESSERKIT_TAILSCALE` requires tsesp as a component, named `tsesp` (its repository's root, once tsesp's refactor makes it one; the examples, deps.lock and CI follow then *(later)*); without it the service says `not in this firmware`.
+- **Build:** `CONFIG_TESSERKIT_TAILSCALE` requires tsesp as a component named `tsesp` (its repository's root), found among the build's components and linked as TesserAPI is, since a requirement on a Kconfig option isn't known when ESP-IDF resolves requirements; without it the service says `not in this firmware`.
+  The full example builds it with `-DTAILSCALE=y`, from `TSESP_PATH` (default `../tsesp`), and enables it when `secrets.h` defines `TS_AUTH_KEY`: about 67 KB of flash on the psram profile (2026-12-21, tsesp 68f9671).
+  deps.lock and CI follow once tsesp is pushed *(later)*.
 - **Not yet** *(later)*: MagicDNS answers for other services (an lwIP DNS hook calling `resolve()`), a list of peers in the tree, Headscale (another control server and key), IPv6, subnet routes, the classic profile without PSRAM, the strict `Host` check accepting `<host>.<tailnet>.ts.net`.
 
 ### 5.17 Later

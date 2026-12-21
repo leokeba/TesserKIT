@@ -15,6 +15,8 @@
 //   ADMIN_PASSWORD            an "admin" account from the start (else the
 //                             device is open until one is added)
 //   NOWTP_PAIRING_CODE        what pairings between nodes must know
+//   TS_AUTH_KEY               a Tailscale auth key, enabled from the start
+//                             (with -DTAILSCALE=y)
 //
 // What it runs is in Kconfig (main/Kconfig.projbuild, idf.py menuconfig), so a
 // profile is a configuration file: -DPROFILE=classic leaves Bluetooth out, for
@@ -152,6 +154,9 @@ tesserkit::Auth auth(dev);            // accounts and sign-in
 #if CONFIG_FULL_MQTT
 tesserkit::Mqtt mqtt(dev);            // a broker bridge
 #endif
+#if CONFIG_FULL_TAILSCALE
+tesserkit::Tailscale tailscale(dev);  // the device in a tailnet
+#endif
 #if CONFIG_FULL_ARTNET
 tesserkit::ArtNet artnet(dev);        // lighting consoles
 #endif
@@ -260,6 +265,9 @@ extern "C" void app_main() {
 #if defined(MQTT_URI)
     mqtt.broker(MQTT_URI).enable(true);
 #endif
+#endif
+#if CONFIG_FULL_TAILSCALE && defined(TS_AUTH_KEY)
+    tailscale.authKey(TS_AUTH_KEY).enable(true);
 #endif
 #if CONFIG_FULL_ARTNET
     // Universe 0: channel 1 dims the LED, channel 2 above half switches it on.

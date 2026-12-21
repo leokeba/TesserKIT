@@ -33,6 +33,15 @@ config FULL_MQTT
     bool "Mqtt: a broker bridge"
     default y
 
+config FULL_TAILSCALE
+    bool "Tailscale: the device in a tailnet"
+    depends on TESSERKIT_TAILSCALE
+    default y
+    help
+        With tsesp's engine (-DTAILSCALE=y, which adds tsesp from
+        TSESP_PATH, default ../tsesp). TS_AUTH_KEY in main/secrets.h
+        enables it from the start (DESIGN.md 5.28).
+
 config FULL_ARTNET
     bool "ArtNet: lighting consoles"
     default y

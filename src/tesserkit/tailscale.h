@@ -35,6 +35,8 @@ public:
     static constexpr uint8_t kTailnetPrefix = 10;
     // The longest the engine task sleeps, so it sees settings and the link.
     static constexpr uint32_t kMaxWaitMs = 1000;
+    // The longest auth key the engine takes.
+    static constexpr size_t kMaxAuthKey = 127;
     // Relays at once, at most (TailscaleLimits::maxRelays).
     static constexpr uint8_t kMaxRelays = 4;
 
