@@ -166,5 +166,20 @@ class SizeDeltaStep(unittest.TestCase):
                           summary)
 
 
+    def test_rerun_compares_against_release_before_tag(self):
+        # Scenario: TAG is v0.3.10 and `gh api .../releases` lists it too
+        # (a rerun of a released commit) along with v0.3.2 and v0.3.9. The
+        # step must exclude TAG itself (`grep -vx "$TAG"`) and compare
+        # against v0.3.9, not against itself or the highest tag overall.
+        with tempfile.TemporaryDirectory() as d:
+            r, summary, gh_log = run_step(
+                d, 'v0.3.10', ['v0.3.2', 'v0.3.10', 'v0.3.9'],
+                {'a-esp32.bin': 100000}, {'a-esp32.bin': 105000})
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn('release view v0.3.9', gh_log)
+            self.assertNotIn('release view v0.3.10', gh_log)
+            self.assertIn('## Image sizes vs v0.3.9', summary)
+
+
 if __name__ == '__main__':
     unittest.main()
