@@ -228,5 +228,21 @@ class SizeDeltaStep(unittest.TestCase):
             self.assertEqual(summary, '')
 
 
+    def test_missing_script_and_failing_curl_warns_and_exits_zero(self):
+        # Scenario: an application's checkout has no local
+        # scripts/size_delta.py and the fallback `curl` fetch fails too.
+        # The step must warn and exit 0 without ever calling gh, so a
+        # caller without the script still releases.
+        with tempfile.TemporaryDirectory() as d:
+            r, summary, gh_log = run_step(
+                d, 'v0.4.0', ['v0.3.10'], {'a-esp32.bin': 100000},
+                {'a-esp32.bin': 105000}, local_script=False, curl_fail=True)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn('::warning::no size_delta.py to run (not local, '
+                          'not fetched): no size delta', r.stdout)
+            self.assertEqual(gh_log, '')
+            self.assertEqual(summary, '')
+
+
 if __name__ == '__main__':
     unittest.main()
