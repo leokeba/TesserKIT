@@ -1,6 +1,5 @@
 #include "tesserkit/network_clock.h"
 
-#include <stdio.h>
 #include <string.h>
 
 #include <algorithm>
@@ -10,6 +9,7 @@
 #include "tesser/api.h"
 #include "tesser/platform.h"
 #include "tesser/udp_link.h"
+#include "tesserkit/mac_text.h"
 #include "tesserkit/udp_api.h"
 
 #if defined(ESP_PLATFORM)
@@ -32,26 +32,8 @@ constexpr uint32_t kRefreshMs = 1000;
 // task wakes the alarm's a little late anyway.
 constexpr uint64_t kEarlyUs = 100;
 
-bool hexDigit(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
-uint8_t hexValue(char c) {
-    if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
-    if (c >= 'a' && c <= 'f') return static_cast<uint8_t>(c - 'a' + 10);
-    return static_cast<uint8_t>(c - 'A' + 10);
-}
-
-// "aa:bb:cc:dd:ee:ff" or "aabbccddeeff", either case.
-bool parseMac(const std::string& v, uint8_t* out) {
-    size_t step = v.size() == 17 ? 3 : v.size() == 12 ? 2 : 0;
-    if (!step) return false;
-    for (size_t i = 0; i < 6; i++) {
-        size_t at = i * step;
-        if (!hexDigit(v[at]) || !hexDigit(v[at + 1])) return false;
-        if (step == 3 && i < 5 && v[at + 2] != ':') return false;
-        out[i] = static_cast<uint8_t>(hexValue(v[at]) << 4 | hexValue(v[at + 1]));
-    }
-    return true;
-}
-
+// The reference's MAC text comes from mac_text.h: both forms in (the coloned
+// one, or 12 bare hex digits), the coloned one out in status/source.
 Check checkReference(const std::string& v) {
     uint8_t mac[6];
     if (v == "auto" || v == "this" || parseMac(v, mac)) return Check::ok();
@@ -84,12 +66,6 @@ Check checkCarriers(const std::string& v) {
         }
     }
     return Check::ok();
-}
-
-std::string macText(const uint8_t* m) {
-    char b[18];
-    snprintf(b, sizeof(b), "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
-    return b;
 }
 
 #if defined(TESSERKIT_NETWORK_CLOCK)
@@ -502,7 +478,7 @@ void NetworkClock::refresh() {
     nowtp::TimeSyncStatus t = impl_->core->status();
     st.synced = t.synced;
     st.isReference = t.isReference;
-    if (t.isReference || t.synced || t.rounds) st.source = macText(t.reference.bytes);
+    if (t.isReference || t.synced || t.rounds) st.source = formatMac(t.reference.bytes);
     st.carrier = t.carrier ? t.carrier : "";
     st.offsetUs = t.offsetUs;
     st.roundTripUs = t.roundTripUs;
