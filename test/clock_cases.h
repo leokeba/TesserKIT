@@ -340,6 +340,19 @@ TEST(clock_reference_accepts_uppercase_mac) {
     CHECK_EQ(r.value("/sys/clock/status/source"), "\"10:52:1c:75:f3:7c\"");
 }
 
+// The bare form goes through the tree too (Leo, 2026-12-19: both forms
+// everywhere): 12 digits in either case are followed like the coloned
+// spelling, and status/source shows the coloned one.
+TEST(clock_reference_takes_the_bare_form) {
+    ClockRig r;
+    PeerClock peer(*r.peer, 3000000, r.fake.core.now, nowtp::TimeRole::Reference);
+    r.online();
+    CHECK_EQ(r.set("/sys/clock/reference", "\"10521C75F37C\"").status, Status::Ok);
+    r.runBoth(peer, 15000);
+    CHECK_EQ(r.value("/sys/clock/status/synced"), "true");
+    CHECK_EQ(r.value("/sys/clock/status/source"), "\"10:52:1c:75:f3:7c\"");
+}
+
 // A reference changed through the tree after begin is re-applied by tick():
 // a follower that becomes "this" turns into the acting reference.
 TEST(clock_reference_changed_at_runtime_is_reapplied) {
