@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "tesserkit/limits.h"
+#include "tesserkit/mac_text.h"
 
 namespace tesserkit {
 
@@ -99,28 +100,6 @@ IpConfig ipConfig(const StaticIp& s, const char* what) {
     return c;
 }
 
-std::string formatMac(const uint8_t* m) {
-    char b[18];
-    snprintf(b, sizeof(b), "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
-    return b;
-}
-
-// "3a:07:16:43:fd:24", any case.
-bool parseMac(const char* s, uint8_t* out) {
-    for (int i = 0; i < 6; i++) {
-        int v = 0;
-        for (int j = 0; j < 2; j++) {
-            char c = *s++;
-            int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
-            if (d < 0) return false;
-            v = v * 16 + d;
-        }
-        out[i] = static_cast<uint8_t>(v);
-        if (i < 5 && *s++ != ':') return false;
-    }
-    return *s == 0;
-}
-
 bool linkLocal(uint32_t ip) { return ip >> 16 == 0xA9FE; }  // 169.254/16
 
 // Why a join failed: the platform's reason, and its own code for the rest.
@@ -203,7 +182,7 @@ void describe(tesser::Object& o, WifiNetwork& n) {
              "when it isn't heard")
         .validate([](const std::string& v) {
             uint8_t b[6];
-            return v.empty() || parseMac(v.c_str(), b)
+            return v.empty() || parseMac(v, b)
                        ? Check::ok()
                        : Check::fail(Status::InvalidValue, "a BSSID: 3a:07:16:43:fd:24, or empty for any");
         })
