@@ -7,6 +7,11 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../../partitions/tesserkit_4mb_files.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # Crashes leave a core dump, downloadable at /sys/coredump.
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+# The panic line and the core dump store the full 64-hex ELF sha256
+# (ESP-IDF's default is 9), so a crash names its build by `sha256sum`
+# instead of by hashing candidate ELFs. About 55 bytes of RAM. Every
+# profile (classic, psram) reads this file.
+CONFIG_APP_RETRIEVE_LEN_ELF_SHA=64
 # WebSocket for the interface's subscriptions.
 CONFIG_HTTPD_WS_SUPPORT=y
 # The serial API's UART drains its 128-byte FIFO from IRAM, so a flash
