@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Host tests of the "Image size delta" step in .github/workflows/firmware.yml.
+
+The step's bash picks the previous release (the highest semver tag below
+$TAG, excluding $TAG itself on a rerun) and runs scripts/size_delta.py on it
+against $DIST. These cases extract the step's `run: |` block from the
+workflow file and run it under `bash -e` with a fake `gh` and `curl` on
+$PATH and files of exact sizes in a temporary dist/ directory. No real gh,
+no release, no network, no board.
+
+  python3 test/firmware_step_test.py [-v]
+"""
+import json
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WORKFLOW = os.path.join(HERE, '..', '.github', 'workflows', 'firmware.yml')
+SIZE_DELTA = os.path.join(HERE, '..', 'scripts', 'size_delta.py')
+
+FAKE_GH = r'''#!/bin/bash
+echo "$*" >> "$FAKE_GH_LOG"
+if [ "${FAKE_GH_FAIL:-}" = 1 ]; then
+  exit 1
+fi
+case "$1" in
+  api) cat "$FAKE_GH_TAGS" ;;
+  release) cat "$FAKE_GH_ASSETS" ;;
+esac
+'''
+
+FAKE_CURL = r'''#!/bin/bash
+if [ "${FAKE_CURL_FAIL:-}" = 1 ]; then
+  exit 22
+fi
+# The only call the step makes: curl -fsSL -o <file> <url>.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) shift; cp "$FAKE_CURL_SOURCE" "$1" ;;
+  esac
+  shift
+done
+'''
+
+
+def make_current(root, sizes):
+    """The images a run built, as files of the given sizes in root/dist/."""
+    dist = os.path.join(root, 'dist')
+    os.makedirs(dist, exist_ok=True)
+    for name, size in sizes.items():
+        with open(os.path.join(dist, name), 'wb') as f:
+            f.write(b'\0' * size)
+    return dist
+
+
+def make_previous(root, sizes):
+    """The previous release's assets, in the `gh release view --json assets`
+    shape, as a file beside the images (never inside dist/)."""
+    path = os.path.join(root, 'previous.json')
+    assets = [{'name': name, 'size': size} for name, size in sizes.items()]
+    with open(path, 'w') as f:
+        json.dump({'assets': assets}, f)
+    return path
+
+
+def extract_step():
+    """The step's `run: |` block, dedented, from the workflow file."""
+    with open(WORKFLOW) as f:
+        lines = f.read().splitlines()
+    start = next(i for i, line in enumerate(lines)
+                 if line.strip() == '- name: Image size delta vs the previous release')
+    run = next(i for i in range(start, len(lines)) if lines[i].strip() == 'run: |')
+    block = []
+    for line in lines[run + 1:]:
+        if line.startswith('          '):
+            block.append(line[10:])
+        elif not line.strip():
+            block.append('')
+        else:
+            break
+    return '\n'.join(block) + '\n'
+
+
+def run_step(root, tag, tags, previous, current, gh_fail=False, curl_fail=False,
+             local_script=True):
+    """Run the extracted step in a fake runner rooted at root.
+
+    tags is what `gh api .../releases` lists, one per line; previous is the
+    JSON `gh release view <prev> --json assets` answers with. Returns the
+    CompletedProcess, the summary file's text and the fake gh's call log.
+    """
+    dist = make_current(root, current)
+    assets = make_previous(root, previous)
+    tags_path = os.path.join(root, 'tags.txt')
+    with open(tags_path, 'w') as f:
+        f.write('\n'.join(tags) + '\n')
+    log = os.path.join(root, 'gh.log')
+    runner_temp = os.path.join(root, 'runner_temp')
+    os.makedirs(runner_temp, exist_ok=True)
+    summary = os.path.join(root, 'summary.md')
+    work = os.path.join(root, 'work')
+    os.makedirs(work, exist_ok=True)
+    if local_script:
+        os.makedirs(os.path.join(work, 'scripts'), exist_ok=True)
+        shutil.copyfile(SIZE_DELTA, os.path.join(work, 'scripts', 'size_delta.py'))
+    shim = os.path.join(root, 'shim')
+    os.makedirs(shim, exist_ok=True)
+    for name, body in (('gh', FAKE_GH), ('curl', FAKE_CURL)):
+        path = os.path.join(shim, name)
+        with open(path, 'w') as f:
+            f.write(body)
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+    step = os.path.join(runner_temp, 'step.sh')
+    with open(step, 'w') as f:
+        f.write(extract_step())
+    env = dict(os.environ)
+    env.update({
+        'PATH': shim + os.pathsep + env.get('PATH', ''),
+        'GH_TOKEN': 'fake',
+        'DIST': dist,
+        'TAG': tag,
+        'GITHUB_REPOSITORY': 'leokeba/TesserKIT',
+        'RUNNER_TEMP': runner_temp,
+        'GITHUB_STEP_SUMMARY': summary,
+        'FAKE_GH_TAGS': tags_path,
+        'FAKE_GH_ASSETS': assets,
+        'FAKE_GH_LOG': log,
+        'FAKE_CURL_SOURCE': SIZE_DELTA,
+    })
+    if gh_fail:
+        env['FAKE_GH_FAIL'] = '1'
+    if curl_fail:
+        env['FAKE_CURL_FAIL'] = '1'
+    r = subprocess.run(['bash', '-e', step], capture_output=True, text=True,
+                       timeout=30, cwd=work, env=env)
+    summary_text = ''
+    if os.path.exists(summary):
+        with open(summary) as f:
+            summary_text = f.read()
+    log_text = ''
+    if os.path.exists(log):
+        with open(log) as f:
+            log_text = f.read()
+    return r, summary_text, log_text
+
+
+class SizeDeltaStep(unittest.TestCase):
+    def test_previous_tag_is_highest_semver_below_tag(self):
+        # Scenario: TAG is v0.4.0 and `gh api .../releases` lists v0.3.2,
+        # v0.3.9, v0.3.10 (and a non-semver tag). The step must compare
+        # against v0.3.10 -- the highest semver below TAG, version-sorted,
+        # not the last line or the lexicographically greatest -- and write
+        # the size_delta.py table for it to $GITHUB_STEP_SUMMARY, exit 0.
+        with tempfile.TemporaryDirectory() as d:
+            r, summary, gh_log = run_step(
+                d, 'v0.4.0', ['v0.3.2', 'release-1', 'v0.3.9', 'v0.3.10'],
+                {'a-esp32.bin': 100000}, {'a-esp32.bin': 105000})
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn('release view v0.3.10', gh_log)
+            self.assertIn('## Image sizes vs v0.3.10', summary)
+            self.assertIn('| a-esp32.bin | 100,000 B | 105,000 B | +5,000 B (+4.9 KB) |',
+                          summary)
+
+
+if __name__ == '__main__':
+    unittest.main()

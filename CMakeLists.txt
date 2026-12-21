@@ -275,6 +275,9 @@ if(TESSERKIT_BUILD_TESTS)
         # size_delta.py's table and warnings, against made-up asset lists:
         # no gh, no release, no board.
         add_test(NAME size_delta COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/size_delta_test.py)
+        # The workflow step's bash that picks the previous release, with a
+        # fake gh/curl: no gh, no release, no network, no board.
+        add_test(NAME firmware_step COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/firmware_step_test.py)
     endif()
 endif()
 
