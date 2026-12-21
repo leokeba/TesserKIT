@@ -1547,7 +1547,7 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
 - **Identity:** the engine's state (its machine and node keys, the registration, the relay that last worked; at most 256 bytes) is the secrets' record `tailscale`, never in the tree, the settings or a backup, so a restored backup can't clone the node onto another device.
   A factory reset erases it: the device joins again as a new node.
   `logout` asks the control server to forget the node, then the engine erases its state and the service turns `enabled` off; while off, `logout` erases the state at once.
-- **The engine's task** (`tk_tailscale`, 12 KB of stack as tsesp's control task had; to measure) is spawned while `enabled`, and ends when it is turned off.
+- **The engine's task** (`tk_tailscale`, 12 KB of stack as tsesp's control task had; measured on an S3 with the engine joined: 3,964 B of the 12 KB, so the size is room, not need) is spawned while `enabled`, and ends when it is turned off.
   Each pass takes what the device's task asked (on, a new configuration, the link, a logout), hands in the tunnel's queued packets and up to 16 datagrams, then runs the engine's `tick()`, and sleeps in `TcpClient::wait()` on its connections, its UDP socket and an eventfd, until the engine's next deadline or 1 s.
   A pass that keeps finding work yields every 8 passes.
   Every call into the engine holds the engine's lock; `Tailscale::resolve(name)` takes it from any task, so it may wait out one step's crypto (a WireGuard handshake's two X25519s: ~360 ms on a classic ESP32).
@@ -1555,6 +1555,7 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
 - **Configuration:** the hostname (the device's, so a rename follows), the auth key, `ephemeral` and the limits are fixed when the engine is built; a change of any stops it, builds it again and starts it, the identity coming back from the secrets.
 - **Link:** while the device is online, the engine gets its address (with a /24: the interface's own prefix isn't passed yet) to tell peers on the same network; offline, none.
 - **Tunnel:** the engine's address brings the `Tunnel` up (§3.3) as 100.64.0.0/10, the whole tailnet, though the node's own address is a /32, so every peer is routed to it; never the default route, no DHCP or mDNS on it.
+  The platform's netif is added with a NULL state: ESP-IDF's global netif callback reads the state as an `esp_netif_t*`, and a pointer to the tunnel's own object panics in `netif_set_addr` (found on the first S3 join, 2026-12-21).
   The IP stack's packets for it are queued (8 at most, the rest dropped) for the engine task.
   The HTTP server, WebSocket and UDP sockets bound to every interface answer on it as they do on Wi-Fi.
 - **Connections:** the control server's is plain TCP (Noise runs inside), reserving 6 KB from TesserAPI's byte budget; each relay is TLS, checked against the certificate bundle, reserving `kTlsBytes`; one relay by default (`limits().maxRelays`, at most 4).
