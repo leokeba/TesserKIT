@@ -8,7 +8,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from e2e_fakes import GarblingServer, HTML_PAGE, ONLINE, Server, dead_url  # noqa: E402
+from e2e_fakes import GarblingServer, GARBAGE, HTML_PAGE, ONLINE, Server, dead_url  # noqa: E402
 
 
 class Scripts(unittest.TestCase):
@@ -51,6 +51,44 @@ class Scripts(unittest.TestCase):
         finally:
             s.stop()
         self.assertNotIn('Traceback', out)
+        self.assertIn(' passed, 0 failed', out)
+        self.assertEqual(rc, 0, out)
+
+    def test_ethernet_online_miss_recovers(self):
+        # The DHCP-mode 'online' check reads /sys/status/state once and takes a
+        # None for absence: a bench miss on the first read -- GARBAGE, a 200
+        # with a JSON content type and an HTML body, like the captive portal --
+        # FAILed the run exactly like e2e_device's coredump check did
+        # (2026-12-06-2200; 65c46bc and debaa70 fixed the same reads there).
+        # The bounded retry (get_tries, e2e_http.py) rides the leading miss
+        # out and the check PASSes; a read still None after the tries SKIPs
+        # with a line (hil logs SKIP lines, does not fail the run on them).
+        # The copy: test_ethernet_link_local above, run in the default mode
+        # where the device is a bare Device (no OverWifi retry); the same
+        # single-read comparison is at e2e_ethernet.py's :147 and :294 too.
+        eth = json.dumps({'link': True, 'connected': True, 'ip': '127.0.0.1',
+                          'state': 'dhcp', 'speed': 100, 'mac': '04:b2:47:84:92:6b'}).encode()
+        s = Server({'/sys/network/ethernet/status': (200, 'application/json', eth),
+                    '/sys/network/wifi/status': (200, 'application/json', b'{"connected": false}'),
+                    '/sys/auth/open': (200, 'application/json', b'true'),
+                    '/sys/status/state': [GARBAGE, ONLINE],
+                    '/sys/status/heap': (200, 'application/json', b'60000'),
+                    '/sys/status/minHeap': (200, 'application/json', b'50000'),
+                    '/sys/network/host': (200, 'application/json', b'"tesserkit-9268"'),
+                    '/sys/network/mdns': (200, 'application/json', b'false'),
+                    '/sys/status/uptime': (200, 'application/json', b'1')})
+        try:
+            rc, out = self.run_script('e2e_ethernet.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The bounded retry rides the leading miss out and reads ONLINE:
+        # 'online' PASSes where the single read printed 'FAIL online: None'
+        # and took the miss for absence. No SKIP line either: the value is
+        # known, so the run reaches its summary without a failure.
+        self.assertIn('PASS online', out)
+        self.assertNotIn('FAIL online', out)
+        self.assertNotIn('SKIP online', out)
         self.assertIn(' passed, 0 failed', out)
         self.assertEqual(rc, 0, out)
 
