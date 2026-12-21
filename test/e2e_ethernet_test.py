@@ -92,6 +92,35 @@ class Scripts(unittest.TestCase):
         self.assertIn(' passed, 0 failed', out)
         self.assertEqual(rc, 0, out)
 
+    def test_ethernet_online_miss_skips(self):
+        # The SKIP half of test_ethernet_online_miss_recovers: a bench miss
+        # that survives the bounded retry is unknown, not absent. The fake
+        # serves GARBAGE on every read of /sys/status/state, so the read is
+        # still None after the tries: 'online' must SKIP with a line (hil logs
+        # SKIP lines, does not fail the run on them) and the run must reach
+        # its summary without a failure, where the single read before the fix
+        # printed 'FAIL online' and failed the run on the miss. The copy: the
+        # miss-skips case in test/e2e_device_test.py, the same shape.
+        eth = json.dumps({'link': True, 'connected': True, 'ip': '127.0.0.1',
+                          'state': 'dhcp', 'speed': 100, 'mac': '04:b2:47:84:92:6b'}).encode()
+        s = Server({'/sys/network/ethernet/status': (200, 'application/json', eth),
+                    '/sys/network/wifi/status': (200, 'application/json', b'{"connected": false}'),
+                    '/sys/auth/open': (200, 'application/json', b'true'),
+                    '/sys/status/state': [GARBAGE]})
+        try:
+            rc, out = self.run_script('e2e_ethernet.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The read missed every try: unknown, not absent. 'online' SKIPs with
+        # a line, neither PASSes nor FAILs, and the run reaches its summary
+        # without a failure -- a SKIP does not fail the run.
+        self.assertIn('SKIP online', out)
+        self.assertNotIn('FAIL online', out)
+        self.assertNotIn('PASS online', out)
+        self.assertIn(' passed, 0 failed', out)
+        self.assertEqual(rc, 0, out)
+
     def test_ethernet_link_local_garbled(self):
         # The device's HTTP server starts failing mid-run: HTML on the wifi
         # status and (after its first two reads) on everything the peer
