@@ -26,7 +26,10 @@ namespace {
 
 class EspTunnel : public Tunnel {
 public:
-    EspTunnel() { lock_ = xSemaphoreCreateMutex(); }
+    EspTunnel() {
+        lock_ = xSemaphoreCreateMutex();
+        instance_ = this;  // the one tunnel: init()/output() find it here
+    }
 
     bool up(uint32_t ip, uint8_t prefix, uint16_t mtu, TunnelOutput out) override {
         if (!lock_ || prefix > 32 || mtu < 576) return false;
@@ -99,7 +102,12 @@ private:
         mask.addr = esp::toNetwork(self->prefix_ ? 0xFFFFFFFFu << (32 - self->prefix_) : 0);
         gw.addr = 0;
         memset(&self->netif_, 0, sizeof(self->netif_));
-        if (!netif_add(&self->netif_, &ip, &mask, &gw, self, init, tcpip_input)) return ESP_FAIL;
+        // The state is NULL, as in tsesp's tun.c: ESP-IDF's global netif
+        // ext-status callback reads netif->state as an esp_netif_t* (its
+        // DHCP callback then dereferences the EspTunnel as if it were one
+        // and panics in netif_set_addr, on the first boot that gets an
+        // address). init()/output() reach the instance through instance_.
+        if (!netif_add(&self->netif_, &ip, &mask, &gw, nullptr, init, tcpip_input)) return ESP_FAIL;
         // Never netif_set_default(): the default route stays Network's.
         netif_set_link_up(&self->netif_);
         netif_set_up(&self->netif_);
@@ -114,7 +122,8 @@ private:
     }
 
     static err_t init(struct netif* n) {
-        auto* self = static_cast<EspTunnel*>(n->state);
+        auto* self = instance_;
+        if (!self) return ERR_ARG;
         n->name[0] = 't';
         n->name[1] = 'n';
         n->output = output;
@@ -127,13 +136,14 @@ private:
     }
 
     static err_t output(struct netif* n, struct pbuf* p, const ip4_addr_t*) {
-        auto* self = static_cast<EspTunnel*>(n->state);
-        if (!self->out_ || p->tot_len > self->mtu_) return ERR_IF;
+        auto* self = instance_;
+        if (!self || !self->out_ || p->tot_len > self->mtu_) return ERR_IF;
         u16_t len = pbuf_copy_partial(p, self->buf_, p->tot_len, 0);
         self->out_(self->buf_, len);
         return ERR_OK;
     }
 
+    static EspTunnel* instance_;  // the one tunnel, for init()/output()
     SemaphoreHandle_t lock_ = nullptr;
     struct netif netif_ = {};
     bool up_ = false;
@@ -143,6 +153,8 @@ private:
     uint8_t* buf_ = nullptr;  // output()'s copy: one packet at a time, in the IP stack's task
     TunnelOutput out_;
 };
+
+EspTunnel* EspTunnel::instance_ = nullptr;
 
 }  // namespace
 
