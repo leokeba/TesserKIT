@@ -159,6 +159,24 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('SKIP still up', out)
         self.assertIn('DONE pass=', out)  # it went on to the end
 
+    def test_files_still_up_restart_fails(self):
+        # 'still up' catches a restore that restarted the device: the uptime
+        # after it is lower than the one read before. Since reads retry a
+        # miss, a device back from a restart answers again, so a check that
+        # only asked for an answer would let the restart through.
+        s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"'),
+                    '/sys/status/uptime': [(200, 'application/json', b'12345'),
+                                           (200, 'application/json', b'5')]},
+                   default=GARBAGE)
+        try:
+            rc, out = self.run_script('e2e_files.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        self.assertIn('FAIL still up', out)
+        self.assertNotIn('PASS still up', out)
+        self.assertIn('DONE pass=', out)
+
     def test_files_mounted_miss_skips(self):
         # The files check when the /sys/files/mounted read misses every try:
         # the route list serves GARBAGE (a 200 with a JSON content type and

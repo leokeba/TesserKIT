@@ -195,6 +195,7 @@ def test_backups(dev):
         stored = None
     check('download stored', status == 200 and isinstance(stored, dict) and stored.get('sys') is not None, status)
     check('stored name', name + '.json"' in headers.get('Content-Disposition', ''), headers)
+    before = get_tries(dev, '/sys/status/uptime')  # 'still up' compares with it
     status, body = dev.call('/sys/backup/stored/' + name + '/restore')
     check('restore stored', status == 200 and body == {'skipped': [], 'restart': False}, (status, body))
     # A bench miss answers None and reads as absence: a single read here
@@ -212,16 +213,21 @@ def test_backups(dev):
     stored = dev.value('/sys/backup/stored')
     check('gone', stored is not None and name not in names(stored), stored)
     dev.call('/sys/backup/restartAfter', restart)
-    # The device is still up: nothing restarted.  A bench miss answers None
-    # and reads as a restart: the bounded retry rides the miss out, and None
-    # after the tries is unknown, not absent: SKIP the check with a line
-    # rather than FAIL on it (2026-12-06-2200).
+    # The device is still up: nothing restarted, so its uptime hasn't gone
+    # back. A bench miss answers None: the bounded retry rides it out, and a
+    # device that did restart answers again within seconds, with a lower
+    # uptime, so a miss is asked again for up to 20 s before it SKIPs (not
+    # when the uptime before is unknown too: there is nothing to compare).
     up = get_tries(dev, '/sys/status/uptime')
-    if up is None:
+    deadline = time.time() + 20
+    while up is None and before is not None and time.time() < deadline:
+        time.sleep(2)
+        up = dev.value('/sys/status/uptime')
+    if up is None or before is None:
         print('SKIP still up: the uptime read missed, unknown whether the '
               'device restarted')
     else:
-        check('still up', up is not None)
+        check('still up', up >= before, (before, up))
 
 
 def main():
