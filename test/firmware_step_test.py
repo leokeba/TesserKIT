@@ -29,7 +29,11 @@ if [ "${FAKE_GH_FAIL:-}" = 1 ]; then
 fi
 case "$1" in
   api) cat "$FAKE_GH_TAGS" ;;
-  release) cat "$FAKE_GH_ASSETS" ;;
+  release)
+    if [ "${FAKE_GH_VIEW_FAIL:-}" = 1 ]; then
+      exit 1
+    fi
+    cat "$FAKE_GH_ASSETS" ;;
 esac
 '''
 
@@ -86,7 +90,7 @@ def extract_step():
 
 
 def run_step(root, tag, tags, previous, current, gh_fail=False, curl_fail=False,
-             local_script=True):
+             local_script=True, gh_view_fail=False):
     """Run the extracted step in a fake runner rooted at root.
 
     tags is what `gh api .../releases` lists, one per line; previous is the
@@ -133,6 +137,8 @@ def run_step(root, tag, tags, previous, current, gh_fail=False, curl_fail=False,
     })
     if gh_fail:
         env['FAKE_GH_FAIL'] = '1'
+    if gh_view_fail:
+        env['FAKE_GH_VIEW_FAIL'] = '1'
     if curl_fail:
         env['FAKE_CURL_FAIL'] = '1'
     r = subprocess.run(['bash', '-e', step], capture_output=True, text=True,
@@ -193,6 +199,32 @@ class SizeDeltaStep(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
             self.assertIn('::notice::no previous release: no size delta', r.stdout)
             self.assertNotIn('release view', gh_log)
+            self.assertEqual(summary, '')
+
+
+    def test_gh_failing_exits_zero(self):
+        # Scenario: gh fails. Reading the previous release's assets must
+        # warn and exit 0 (the `if ! gh release view` guard), and a failed
+        # `gh api` must land on the no-previous-release notice, also exit
+        # 0 -- the step is informational and never fails the release.
+        # TODO: run the step with gh failing on each call and check the
+        # warning/notice and exit codes.
+        with tempfile.TemporaryDirectory() as d:
+            # The previous release exists, but reading its assets fails.
+            r, summary, _gh_log = run_step(
+                d, 'v0.4.0', ['v0.3.10'], {'a-esp32.bin': 100000},
+                {'a-esp32.bin': 105000}, gh_view_fail=True)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn("::warning::can't read v0.3.10's assets: no size delta",
+                          r.stdout)
+            self.assertEqual(summary, '')
+        with tempfile.TemporaryDirectory() as d:
+            # `gh api` itself fails: no candidates, so the notice path.
+            r, summary, _gh_log = run_step(
+                d, 'v0.4.0', ['v0.3.10'], {'a-esp32.bin': 100000},
+                {'a-esp32.bin': 105000}, gh_fail=True)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn('::notice::no previous release: no size delta', r.stdout)
             self.assertEqual(summary, '')
 
 
