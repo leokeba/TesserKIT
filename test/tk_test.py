@@ -390,6 +390,31 @@ class XtensaAjPath(unittest.TestCase):
                 self.assertNotIn('Xtensa syntax check (', out)
                 self.assertEqual(argv, [])  # the stub compiler was never called
 
+    def test_skip_message_names_both_arduinojson_sources(self):
+        # Scenario: no ArduinoJson to find: TK_CMAKE_ARGS names a directory
+        # without src/ (no headers there) -- and the build keeps no _deps.
+        # The step must keep its skip (rc 0, the skip line, the stub compiler
+        # never called), and its message must name both sources a reader may
+        # need to check: the host build's copy (run tk test first) and
+        # TK_CMAKE_ARGS's local copy (-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON
+        # pointing at a copy with src/), since on a bench with TK_CMAKE_ARGS
+        # the host build never creates build/_deps.
+        with tempfile.TemporaryDirectory() as d:
+            local = os.path.join(d, 'arduinojson-src')
+            os.makedirs(local)  # no src/ inside: not a find
+            opt = f'-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON={local}'
+            r, out, argv = run_syntax(d, opt)
+            self.assertEqual(r, 0)
+            self.assertIn('skipped', out)
+            self.assertNotIn('Xtensa syntax check (', out)
+            self.assertEqual(argv, [])  # the stub compiler was never called
+            # Both remedies: the host build's copy, and TK_CMAKE_ARGS's
+            # local copy (whose headers are in <p>/src).
+            self.assertIn('run tk test', out)
+            self.assertIn('TK_CMAKE_ARGS', out)
+            self.assertIn('-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON', out)
+            self.assertIn('src/', out)
+
 
 class GccImage(unittest.TestCase):
     def test_default_installs_cmake_only_when_missing(self):

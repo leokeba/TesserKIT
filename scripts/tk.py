@@ -931,7 +931,7 @@ def syntax_check(repo):
         aj += (glob.glob(os.path.join(path, 'build', '_deps', 'arduinojson-src', 'src'))
                + glob.glob(os.path.join(sibling('TesserAPI', path), 'build', '_deps', 'arduinojson-src', 'src')))
         if not aj:
-            say('--- Xtensa syntax check: skipped (ArduinoJson comes with the host build: run tk test first)')
+            say('--- Xtensa syntax check: skipped (no ArduinoJson found: run tk test, or check TK_CMAKE_ARGS\'s -DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON still points at a copy with src/)')
             return 0
         incs += ['-isystem', aj[0]]
     files = [f for f in sorted(glob.glob(os.path.join(path, MARKERS[name], '*.cpp')))
