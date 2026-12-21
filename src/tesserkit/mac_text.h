@@ -5,8 +5,9 @@
 // Network shows a saved network's access point (bssid, docs/DESIGN.md
 // section 5.2), a scan's access points and the joined one as this text,
 // and reads it back from the tree and the logs.
-// One grammar for all of them: header-only, so each .cpp that needs it
-// includes it instead of keeping its own copy.
+// One grammar for all of them, its two accepted forms (colons, or 12 bare
+// hex digits): header-only, so each .cpp that needs it includes it instead
+// of keeping its own copy.
 
 #include <stdint.h>
 #include <stdio.h>
@@ -23,20 +24,23 @@ inline std::string formatMac(const uint8_t* mac) {
     return b;
 }
 
-// True when `text` is a MAC in that form: exactly 17 characters, colons at
-// 2, 5, 8, 11 and 14, hex digits elsewhere, either case.
-// False for anything else, the colon-less "aabbccddeeff" among them.
+// True when `text` is a MAC in one of the two forms: exactly 17 characters,
+// colons at 2, 5, 8, 11 and 14, hex digits elsewhere, or 12 bare hex digits;
+// either case in. False for anything else.
+// (Leo, 2026-12-19: both forms everywhere; formatMac always writes the
+// coloned one.)
 inline bool parseMac(std::string_view text, uint8_t* out) {
-    if (text.size() != 17) return false;
     auto value = [](char c) {
         if (c >= '0' && c <= '9') return c - '0';
         if (c >= 'a' && c <= 'f') return c - 'a' + 10;
         if (c >= 'A' && c <= 'F') return c - 'A' + 10;
         return -1;
     };
+    size_t step = text.size() == 17 ? 3 : text.size() == 12 ? 2 : 0;
+    if (!step) return false;
     for (size_t i = 0; i < 6; i++) {
-        size_t at = i * 3;
-        if (i < 5 && text[at + 2] != ':') return false;
+        size_t at = i * step;
+        if (step == 3 && i < 5 && text[at + 2] != ':') return false;
         int hi = value(text[at]);
         int lo = value(text[at + 1]);
         if (hi < 0 || lo < 0) return false;

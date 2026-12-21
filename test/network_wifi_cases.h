@@ -597,6 +597,16 @@ TEST(network_mac_text) {
     CHECK(!tesserkit::parseMac("10:52:1c:75:f3:7c:00", mac));
     CHECK(!tesserkit::parseMac("10-52-1c-75-f3-7c", mac));
     CHECK(!tesserkit::parseMac("10:52:1c:75:f3:7g", mac));
+    // The bare form, too (Leo, 2026-12-19: both forms everywhere): 12 hex
+    // digits, either case, and nothing else but those two lengths.
+    CHECK(tesserkit::parseMac("10521c75f37c", mac));
+    CHECK_EQ(mac[0], 0x10);
+    CHECK_EQ(mac[5], 0x7C);
+    CHECK(tesserkit::parseMac("10521C75F37C", mac));
+    CHECK_EQ(mac[3], 0x75);
+    CHECK(!tesserkit::parseMac("10521c75f37", mac));
+    CHECK(!tesserkit::parseMac("10521c75f37c1", mac));
+    CHECK(!tesserkit::parseMac("10521c75f3:7", mac));
     CHECK_EQ(tesserkit::formatMac(mac), "10:52:1c:75:f3:7c");
 }
 
