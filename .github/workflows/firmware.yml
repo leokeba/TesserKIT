@@ -21,8 +21,12 @@
 # files: the job commits that on top of the pushed commit, as the bot, and the
 # tag points at that commit, so a tag's files state its version while the
 # branch never gets a commit from the bot. The images are built from the
-# pushed commit, with PROJECT_VER. A rerun on a released commit keeps its
-# version (its tag is on it or on its release commit). A run whose commit is
+# pushed commit, with PROJECT_VER. With `wait-for-dependencies` on, a job
+# first waits for each dependency in `dependencies-file`'s CI run at its
+# pinned commit to pass, judged by its jobs (see `wait-ignore-jobs`); the
+# builds run meanwhile, and only the release waits on it.
+# A rerun on a released commit keeps its version (its tag is on it or on its
+# release commit). A run whose commit is
 # no longer the branch's head by the time the images are built releases
 # nothing: the newer run releases its own commit. Without `project` or
 # `projects`, the release has no images: a library's, with the same version,
@@ -86,6 +90,14 @@ on:
         description: Bytes an image must leave free in its app partition, or the release fails (0 checks nothing)
         type: number
         default: 0
+      wait-for-dependencies:
+        description: Wait, before the release job publishes, for each dependency in dependencies-file's CI run at its pinned commit to pass (scripts/wait_for_dependencies.py polls once a minute, up to 60 minutes per dependency; the builds run meanwhile). Off by default, so no caller changes by itself.
+        type: boolean
+        default: false
+      wait-ignore-jobs:
+        description: Job names in a dependency's CI run that may fail without holding the release, as a JSON list (e.g. ["pages"] for a Pages deployment); the run is judged by its other jobs
+        type: string
+        default: '[]'
     outputs:
       version:
         description: The version released
@@ -93,6 +105,9 @@ on:
       dependencies:
         description: 'The commits the dependencies were built at, as a JSON object {"owner/repo": "sha"}'
         value: ${{ jobs.version.outputs.dependencies }}
+      dependencies-ci:
+        description: 'The wait-for-dependencies job''s result: success, failure, or empty when the input is off (callers gate publishing on it, not on the release alone)'
+        value: ${{ jobs.wait-dependencies.outputs.ci }}
 
 jobs:
   version:
@@ -313,10 +328,55 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Waits for each dependency's CI at its pinned commit (only when asked):
+  # the builds above run meanwhile, and only the release below needs this
+  # to have passed. Judged by the run's jobs, not its conclusion, so a
+  # failed `pages` deployment (wait-ignore-jobs) holds nothing.
+  wait-dependencies:
+    needs: version
+    if: ${{ inputs.wait-for-dependencies }}
+    runs-on: ubuntu-latest
+    # 60 minutes per dependency, sequentially, plus the run's own start-up.
+    timeout-minutes: 190
+    outputs:
+      ci: ${{ steps.report.outputs.ci }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: wait
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPENDENCIES_FILE: ${{ inputs.dependencies-file }}
+          IGNORE_JOBS: ${{ inputs.wait-ignore-jobs }}
+        run: |
+          if [ -z "$DEPENDENCIES_FILE" ]; then
+            echo "::error::wait-for-dependencies needs dependencies-file"
+            exit 1
+          fi
+          # The script lives in this workflow's repository (leokeba/TesserKIT);
+          # a caller that calls firmware.yml doesn't have it, so take that
+          # repository's copy when it isn't local (as size_delta.py does).
+          script=scripts/wait_for_dependencies.py
+          if [ ! -f "$script" ]; then
+            script="$RUNNER_TEMP/wait_for_dependencies.py"
+            if ! curl -fsSL -o "$script" \
+                 https://raw.githubusercontent.com/leokeba/TesserKIT/main/scripts/wait_for_dependencies.py; then
+              echo "::error::no wait_for_dependencies.py to run (not local, not fetched)"
+              exit 1
+            fi
+          fi
+          python3 "$script" --dependencies-file "$DEPENDENCIES_FILE" \
+            --ignore-jobs "$IGNORE_JOBS" --summary "$GITHUB_STEP_SUMMARY"
+      # The result, even when the wait failed, so a caller can tell a
+      # dependency's CI failing from the release itself failing.
+      - id: report
+        if: always()
+        run: echo "ci=${{ steps.wait.outcome }}" >> "$GITHUB_OUTPUT"
+
   release:
-    needs: [version, build]
-    # Also without images (a library's release: build skipped).
-    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    needs: [version, build, wait-dependencies]
+    # Also without images (a library's release: build skipped), and without
+    # a wait (wait-for-dependencies off: wait-dependencies skipped).
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') && (needs.wait-dependencies.result == 'success' || needs.wait-dependencies.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

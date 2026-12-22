@@ -186,6 +186,11 @@ jobs:
       # Room for the next update in the 1.75 MB slot of the files table (3 MB
       # in the psram profile's 8 MB table).
       min-free: 16384
+      # Sibling and TesserKIT pushed together: the release waits for each
+      # pinned sibling's CI (the builds run meanwhile), judged by its jobs,
+      # so a failed `pages` deployment of TesserUI holds nothing.
+      wait-for-dependencies: true
+      wait-ignore-jobs: '["pages"]'
 
   # TesserUI's bridge as a macOS executable for each architecture
   # (tesserkit-bridge-macos-arm64.zip, -x64.zip), attached to the release: it
@@ -197,6 +202,9 @@ jobs:
   # and its --check (host-tests) fails when they differ.
   bridge:
     needs: firmware
+    # The release's gate: a failed wait-for-dependencies fails `firmware`,
+    # so the bridge (which attaches to the release) publishes nothing.
+    if: ${{ !cancelled() && needs.firmware.result == 'success' }}
     permissions:
       contents: write
     uses: leokeba/TesserUI/.github/workflows/bridge.yml@535bbdd1db3654cce69aae3c5e3d23724b171b86
@@ -216,7 +224,10 @@ jobs:
   # finds two and refuses. A re-run of `pages` only deploys again.
   pages-site:
     needs: [host-tests, firmware]
-    if: ${{ !cancelled() && needs.host-tests.result == 'success' }}
+    # Deployed even when the release itself failed, with the releases there
+    # are — but not when a dependency's CI failed: `firmware` reports that
+    # through dependencies-ci, since its result alone can't say why it failed.
+    if: ${{ !cancelled() && needs.host-tests.result == 'success' && needs.firmware.outputs.dependencies-ci != 'failure' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

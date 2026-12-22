@@ -126,6 +126,9 @@ tk flash gledopto-c ~/build/classic-gledopto --wait
 - The siblings CI builds against are pinned in `deps.lock`.
   `tk build --pinned` builds exactly what CI releases: it `git archive`s those commits into `~/.cache/tesserkit/src/<sha>/<Repository>`.
   The directory must be named after the repository: TesserAPI builds its NowTP transport only for a component named `NowTP`, so a copy named otherwise builds without it, and looks 87 KB smaller.
+- A push can carry a sibling's push and its new pin together: `release.yml` turns on `wait-for-dependencies` for `firmware.yml`, so a `wait-dependencies` job polls each pinned commit's CI run (once a minute, up to 60 minutes) while the images build, and only the release waits on it.
+  The run is judged by its jobs, ignoring `pages` (a failed Pages deployment holds nothing); a `[skip ci]` commit is walked back to the first ancestor with a run.
+  `scripts/wait_for_dependencies.py` does the polling, with host cases in `test/wait_for_dependencies_test.py`.
 - The examples' managed components (espressif/mdns, espressif/mqtt, espressif/w5500, joltwallet/littlefs) are pinned to exact versions in each example's `main/idf_component.yml`, and `dependencies.lock` stays gitignored.
   A committed lock cannot serve CI: the component manager rewrites it for every target (it records the target, and w5500's rule keeps it out of an esp32 build), and release.yml builds the examples for esp32, esp32s3 and esp32c3 (measured 2026-12-18).
   Upgrading a pin is a commit whose message states the image size change, the way the release summary shows each image's growth.
