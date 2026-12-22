@@ -688,6 +688,28 @@ TEST(mdns_light_hostname_change) {
     expectPacket("first probe of other", sock.out.back().data, p.bytes());
 }
 
+TEST(mdns_light_goodbye_between_announcements) {
+    // The 1 s gap between the first and second announcement: the first has
+    // gone out (announces == 1) but announced is still false.  A rename in
+    // this window must still send a TTL-0 goodbye under the old name, before
+    // the new name's probes.
+    fake::MdnsSocket sock;
+    MdnsLight mdns(&sock);
+    mdns.set(true, "myhost", "1.2.3", 80);
+    mdns.address(NetIf::Station, kIp1);
+    for (uint32_t d : {0u, 250u, 500u, 750u}) mdns.tick(d);
+    CHECK_EQ(sock.out.size(), size_t(4));  // three probes and the first announcement
+
+    mdns.set(true, "other", "1.2.3", 80);
+    CHECK_EQ(sock.out.size(), size_t(5));  // the goodbye under the old name
+    std::vector<Record> r;
+    CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
+    if (!r.empty()) {
+        CHECK_EQ(r[0].name, std::string("myhost.local"));
+        CHECK_EQ(r[0].ttl, uint32_t(0));
+    }
+}
+
 TEST(mdns_light_records_changed_reannounce) {
     fake::MdnsSocket sock;
     MdnsLight mdns(&sock);
