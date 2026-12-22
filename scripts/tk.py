@@ -44,6 +44,7 @@ works too.
                                      an application's directory name, or a path)
   tk lint [REPO]                     pyflakes, shellcheck, actionlint, and the docs checks
   tk check [REPO] [--quick]          before pushing: lint, tests, GCC 14, the Xtensa syntax check
+  tk check --affected                lint, then only the tests the changes against origin/main can reach
                                      (an application: its firmware for each released chip)
 
 An application is any repository with a deps.lock and an ESP-IDF project in

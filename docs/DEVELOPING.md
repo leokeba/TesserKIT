@@ -52,6 +52,7 @@ tk --help
 | `tk test [REPO] [FILTER] [--gcc]` | A repository's host tests (TesserUI's web tests too, with pnpm). `--gcc` runs them with GCC 14 in Docker, which refuses things Apple clang accepts. |
 | `tk lint [REPO]` | pyflakes, shellcheck and actionlint (with shellcheck, as GitHub's runners have it), plus the docs checks. |
 | `tk check [REPO] [--quick]` | Before pushing: lint, host tests, GCC 14 and the Xtensa syntax check (`--quick`: lint and host tests). |
+| `tk check --affected` | A `--quick` run, then only the host tests the changes against `origin/main` can reach (committed, staged, unstaged and untracked files), chosen from the build's `add_test` names and the e2e scripts' imports: `test/e2e_X.py` runs `e2e_X`'s cases, `test/e2e_http.py` and `test/e2e_fakes.py` run every e2e case, `test/hil.py` runs `hil`, `scripts/tk.py` runs `tk` and `hil`, `src/` and the C++ tests run the C++ binaries, `docs/` runs `spec_refs`. It prints which cases it chose and why, and runs everything when a changed file is not mapped, a CMake file or `deps.lock` changed, or there is no change (or no `origin/main`) to diff against. The full suite still runs on the finished branch. |
 | `tk check --install-hook` | Run `tk check --quick` before each `git push` of this repository (`git push --no-verify` skips it). |
 
 Wherever a command takes a board, a port (`/dev/...`) or a URL (`http://<ip>`) works too.
