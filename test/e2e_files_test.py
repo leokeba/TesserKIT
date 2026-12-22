@@ -51,7 +51,10 @@ class Scripts(unittest.TestCase):
         # /sys/backup/save answers with a name but every other route HTML: the
         # stored backup's content is unreadable. The plain scenarios stop at
         # 'save' and never reach these, so only this one covers them.
-        s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"')}, default=GARBAGE)
+        # Uptime is not this case's: answer it at once so the 'still up'
+        # reads don't spend their retries here.
+        s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"'),
+                    '/sys/status/uptime': (200, 'application/json', b'12345')}, default=GARBAGE)
         try:
             rc, out = self.run_script('e2e_files.py', s.url)
         finally:
@@ -223,6 +226,9 @@ class Scripts(unittest.TestCase):
         # PASSes.  The copy: test_files_total_miss_recovers, the same
         # first-read-misses-then-answers shape.
         s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"'),
+                    # Uptime is not this check's: answer it at once so the
+                    # 'still up' reads don't spend their retries here.
+                    '/sys/status/uptime': (200, 'application/json', b'12345'),
                     '/sys/backup/stored': [GARBAGE,
                                            (200, 'application/json', b'[{"name": "2026-11-27.json"}]')]},
                    default=GARBAGE)
@@ -251,8 +257,13 @@ class Scripts(unittest.TestCase):
         # FAILing 'stored' on the miss -- before this fix the single read
         # FAILed it.  The copy: test_files_total_miss_skips, the same
         # every-read-misses shape.
+        # Three GARBAGE answers spend the 'stored' read's three tries; the
+        # listing after them answers the later stored reads (before-restore,
+        # gone), which are not this check's, so they don't retry too.
         s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"'),
-                    '/sys/backup/stored': [GARBAGE]},
+                    '/sys/status/uptime': (200, 'application/json', b'12345'),
+                    '/sys/backup/stored': [GARBAGE, GARBAGE, GARBAGE,
+                                           (200, 'application/json', b'[{"name": "before-restore"}]')]},
                    default=GARBAGE)
         try:
             rc, out = self.run_script('e2e_files.py', s.url)
@@ -282,6 +293,7 @@ class Scripts(unittest.TestCase):
         # ride the miss out and the check PASSes.  The copy:
         # test_files_total_miss_recovers, the same shape.
         s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"'),
+                    '/sys/status/uptime': (200, 'application/json', b'12345'),
                     '/sys/backup/stored': [(200, 'application/json', b'[{"name": "2026-11-27.json"}]'),
                                            (200, 'application/json', b'[{"name": "before-restore"}]'),
                                            GARBAGE,
@@ -315,6 +327,7 @@ class Scripts(unittest.TestCase):
         # The copy: test_files_total_miss_skips, the same
         # every-read-misses shape.
         s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"'),
+                    '/sys/status/uptime': (200, 'application/json', b'12345'),
                     '/sys/backup/stored': [(200, 'application/json', b'[{"name": "2026-11-27.json"}]'),
                                            (200, 'application/json', b'[{"name": "before-restore"}]'),
                                            GARBAGE]},
@@ -351,6 +364,7 @@ class Scripts(unittest.TestCase):
         # test/e2e_device_test.py, the same first-read-misses-then-answers
         # shape.
         s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"'),
+                    '/sys/status/uptime': (200, 'application/json', b'12345'),
                     '/sys/backup/stored': [(200, 'application/json', b'[{"name": "2026-11-27.json"}]'),
                                            GARBAGE,
                                            (200, 'application/json', b'[{"name": "before-restore"}]')]},
@@ -384,7 +398,11 @@ class Scripts(unittest.TestCase):
         # and the check PASSes.  The copy: test_device_coredump_miss_recovers
         # in test/e2e_device_test.py, the same first-read-misses-then-answers
         # shape.
+        # The stored listings answer at once: only the uptime reads retry.
         s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"'),
+                    '/sys/backup/stored': [(200, 'application/json', b'[{"name": "2026-11-27.json"}]'),
+                                           (200, 'application/json', b'[{"name": "before-restore"}]'),
+                                           (200, 'application/json', b'[]')],
                     '/sys/status/uptime': [GARBAGE, (200, 'application/json', b'12345')]},
                    default=GARBAGE)
         try:
@@ -406,7 +424,11 @@ class Scripts(unittest.TestCase):
         # after it is lower than the one read before. Since reads retry a
         # miss, a device back from a restart answers again, so a check that
         # only asked for an answer would let the restart through.
+        # The stored listings answer at once: only the uptime reads matter.
         s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"'),
+                    '/sys/backup/stored': [(200, 'application/json', b'[{"name": "2026-11-27.json"}]'),
+                                           (200, 'application/json', b'[{"name": "before-restore"}]'),
+                                           (200, 'application/json', b'[]')],
                     '/sys/status/uptime': [(200, 'application/json', b'12345'),
                                            (200, 'application/json', b'5')]},
                    default=GARBAGE)
