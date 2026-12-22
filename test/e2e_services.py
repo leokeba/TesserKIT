@@ -23,6 +23,7 @@ device with an admin account (as test/e2e_device.py leaves it) is signed in
 to with --user and --password.
 """
 import argparse
+import os
 import socket
 import struct
 import sys
@@ -33,14 +34,28 @@ import e2e_http as e2e
 from e2e_http import check, field, json_field, mqtt_begin, mqtt_end
 
 
+def _wait_scale():
+    # E2E_WAIT_SCALE shortens the waits for host runs against fake devices
+    # that never answer (test/e2e_services_test.py sets it to 0.1); a board
+    # run leaves it unset, so the waits stay as written.
+    try:
+        return float(os.environ.get('E2E_WAIT_SCALE', '1.0'))
+    except ValueError:
+        return 1.0
+
+
 def wait_for(fn, timeout=5.0, step=0.1):
-    end = time.time() + timeout
+    end = time.time() + timeout * _wait_scale()
     while time.time() < end:
         v = fn()
         if v:
             return v
         time.sleep(step)
     return fn()
+
+
+def sleep(seconds):
+    time.sleep(seconds * _wait_scale())
 
 
 # ---- Art-Net ---------------------------------------------------------------
@@ -87,10 +102,10 @@ def test_artnet(dev):
     def send_until(channels, shown):
         nonlocal seq
         led = None
-        end = time.time() + 5.0
+        end = time.time() + 5.0 * _wait_scale()
         while time.time() < end and led is None:
             sock.sendto(art_dmx(0, channels, sequence=seq), target)
-            time.sleep(0.025)
+            sleep(0.025)
             seq = seq % 255 + 1
             led = (lambda v: v if shown(v) else None)(dev.value('/led'))
         return led
@@ -103,7 +118,7 @@ def test_artnet(dev):
     check('artnet_gate_off', field(led, 'on') is False and field(led, 'brightness') == 37, led)
 
     sock.sendto(art_dmx(5, [250, 250]), target)  # another universe
-    time.sleep(0.5)
+    sleep(0.5)
     led = dev.value('/led')
     check('artnet_other_universe_ignored', field(led, 'brightness') == 37, led)
     st = dev.value('/sys/artnet/status')
@@ -115,7 +130,7 @@ def test_artnet(dev):
     t0 = time.time()
     for i in range(80):
         sock.sendto(art_dmx(0, [i + 1, 255], sequence=i % 255 + 1), target)
-        time.sleep(0.025)
+        sleep(0.025)
     rate = 80 / (time.time() - t0)
     # A console keeps streaming while the value is waited for, so a datagram
     # lost on the way is re-sent by the next frame: a console never stops.
@@ -125,11 +140,11 @@ def test_artnet(dev):
     # window, its sequence counting on as a console's does: the device
     # counts a repeated one as a sequence error.
     led = None
-    end = time.time() + 5.0
+    end = time.time() + 5.0 * _wait_scale()
     k = 0
     while time.time() < end and led is None:
         sock.sendto(art_dmx(0, [80, 255], sequence=(80 + k) % 255 + 1), target)
-        time.sleep(0.025)
+        sleep(0.025)
         k += 1
         led = (lambda v: v if field(v, 'brightness') == 80 else None)(dev.value('/led'))
     check('artnet_stream_last_value', field(led, 'brightness') == 80 and field(led, 'on'), led)
@@ -141,13 +156,13 @@ def test_artnet(dev):
     # Poll every second inside the window; the checks below stay on the
     # reply itself.
     reply = None
-    end = time.time() + 3
+    end = time.time() + 3 * _wait_scale()
     next_poll = 0.0
     while time.time() < end:
         now = time.time()
         if now >= next_poll:
             sock.sendto(art_poll(), target)
-            next_poll = now + 1.0
+            next_poll = now + 1.0 * _wait_scale()
         sock.settimeout(max(0.05, min(0.5, end - now)))
         try:
             data, addr = sock.recvfrom(1024)
@@ -269,7 +284,7 @@ def test_mqtt(dev, host, port):
         # between is the broker's choice (a session taken over).
         t = time.time()
         dev.set('/sys/restart', None)
-        time.sleep(3)
+        sleep(3)
         check('mqtt_online_after_restart', b.wait(pre + '/status', 'online', since=t, timeout=60) == 'online',
               b.last(pre + '/status'))
         mqtt_end(dev, token)

@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import unittest
 import warnings
 
@@ -17,13 +18,37 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from e2e_fakes import ArtNetServer, HTML_PAGE, MqttBroker, MqttFake, Server, dead_port, dead_url  # noqa: E402
 import e2e_http  # noqa: E402
+import e2e_services  # noqa: E402
 
 
 class Scripts(unittest.TestCase):
     def run_script(self, *args, timeout=120, prefix=None):
+        # Host runs sit out wait_for's timeouts against fake devices that
+        # never answer: scale them to a tenth; board runs keep the defaults.
+        env = os.environ.copy()
+        env['E2E_WAIT_SCALE'] = '0.1'
         cmd = (prefix or [sys.executable]) + [os.path.join(HERE, args[0])] + list(args[1:])
-        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           timeout=timeout, env=env)
         return p.returncode, p.stdout
+
+    def test_wait_for_scales_with_env(self):
+        # wait_for honours E2E_WAIT_SCALE: a never-true check with a 5 s
+        # timeout at 0.1 gives up after about half a second, not 5 s.
+        old = os.environ.get('E2E_WAIT_SCALE')
+        os.environ['E2E_WAIT_SCALE'] = '0.1'
+        try:
+            start = time.time()
+            self.assertIsNone(e2e_services.wait_for(lambda: None, timeout=5.0))
+            self.assertLess(time.time() - start, 2.0)
+            start = time.time()
+            e2e_services.sleep(1.0)
+            self.assertLess(time.time() - start, 0.5)
+        finally:
+            if old is None:
+                del os.environ['E2E_WAIT_SCALE']
+            else:
+                os.environ['E2E_WAIT_SCALE'] = old
 
     def assert_clean_failure(self, rc, out):
         """A broken device: non-zero exit, FAIL lines naming what broke, no traceback."""
