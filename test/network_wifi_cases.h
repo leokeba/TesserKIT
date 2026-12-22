@@ -108,6 +108,41 @@ TEST(network_handshake_failure_retries_once_then_joins) {
     CHECK_EQ(r.fake.wifi.connects, 2);  // the failure and its retry: the ladder never escalated
 }
 
+// Scenario (hil-handshake-retry-board): the board counterpart of the case
+// above — one stale-session handshake failure (reason 202) on a devkit,
+// then the console line `couldn't join "<ssid>": handshake failed
+// (reason 202)` followed by a re-join within one ladder step. The host
+// timing pin: the failed event and state carry the handshake words with
+// the platform's code, no second connect fires before kHandshakeRetryMs
+// (500 ms) elapses, and the retry — a whole round, scan included — joins
+// once it does, instead of waiting out the ladder's 1 s first step.
+TEST(network_handshake_retry_waits_500ms_not_the_ladder) {
+    NetRig r;
+    r.air("Home", "password1");
+    r.net.defaultNetwork("Home", "password1");
+    r.fake.wifi.connectSilent = true;  // joining, until the failure is posted by hand
+    CHECK(r.dev.begin());
+    r.step();  // joining
+    rig::Events ev(r, "/sys/network/wifi/failed");
+    r.fake.wifi.disconnected(tesserkit::StaReason::Handshake, 202);  // AUTH_FAIL: the stale session
+    r.step();  // the failure is handled; the retry is due 500 ms from this round
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"),
+             "\"\\\"Home\\\": handshake failed (reason 202); retrying\"");
+    std::vector<std::string> got = ev.take();
+    CHECK_EQ(got.size(), size_t(1));
+    if (!got.empty()) CHECK_EQ(got[0], "\"Couldn't join \\\"Home\\\": handshake failed (reason 202)\"");
+    CHECK_EQ(r.fake.wifi.connects, 1);
+
+    r.fake.wifi.connectSilent = false;  // the access point has cleared the stale session
+    r.run(480);  // still inside the 500 ms delay: the ladder would not fire either
+    CHECK_EQ(r.fake.wifi.connects, 1);
+    CHECK(!r.net.connected());
+    r.run(120);  // past 500 ms: the retry scans and joins
+    CHECK(r.net.connected());
+    CHECK_EQ(r.fake.wifi.connects, 2);  // the failure and its retry: the ladder never escalated
+    CHECK_EQ(r.fake.wifi.scans, 2);  // the retry is a whole round, scan included
+}
+
 TEST(network_reconnects_after_a_drop) {
     NetRig r;
     r.air("Home", "password1");
