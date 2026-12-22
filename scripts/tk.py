@@ -880,7 +880,13 @@ def test_repo(repo, filt=None, gcc=False):
                       (['cmake', '--build', build, '-j'], 'build')):
         if run(cmd, path, f'{name} host {what}'):
             return 1
-    cmd = ['ctest', '--test-dir', build, f'-j{CTEST_JOBS}', '--output-on-failure'] + (['-R', filt] if filt else [])
+    cmd = ['ctest', '--test-dir', build, f'-j{CTEST_JOBS}', '--output-on-failure']
+    if filt and name in MAIN_TEST_CASE:
+        # Forward the filter to the binary (after ctest's `--`), as in the
+        # gcc branch; `ctest -R <filter>` would match no ctest case.
+        cmd += ['-R', f'^{MAIN_TEST_CASE[name]}$', '--', filt]
+    elif filt:
+        cmd += ['-R', filt]
     rc = run(cmd, path, f'{name} host tests')
     if name == 'TesserUI' and not filt:
         web = os.path.join(path, 'web')
