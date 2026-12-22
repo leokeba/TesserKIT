@@ -405,6 +405,29 @@ TEST(peers_loss_on_both_endpoints_in_one_tick_is_told_once) {
     if (r.lost.size() == 2) CHECK_EQ(r.lost[1], std::string(1, char(0x7c)) + "restarted");
 }
 
+// The same-tick loss on two endpoints with different reasons (DESIGN §5.19):
+// UDP goes silent and NowTP loses the device before the next pump, so both
+// endpoints queue a loss for the device with different reasons and one
+// pumpAll() drains them. onDeviceLost() should hear the device once, the
+// first reason standing — as the same-reason case above, but through rig
+// traffic alone, without posting DeviceLost events.
+TEST(peers_loss_on_both_endpoints_different_reasons_is_told_once) {
+    PeersRig r;  // no grace(): it stays 0, losses are told at once
+    r.start();
+    r.discoverOverNowTp();
+    CHECK_EQ(r.fromPeer(Op::Set, "/lamp/on", "true").status, Status::Ok);
+    // Lost over both transports in the same tick, with different reasons:
+    // UDP goes silent and NowTP forgets it before the next pump.
+    r.link()->endpoint().forgetPeer(r.other, tesser::PeerLoss::Silent);
+    r.now()->forgetPeer(PeersRig::mac(kPeerMac), tesser::PeerLoss::Lost);
+    r.pumpAll(500);
+    // Told once, not twice: the two losses of one pass dedup by device, the
+    // first reason standing.
+    CHECK_EQ(r.lost.size(), 1u);
+    // The NowTP drain runs first in pumpAll(), so its reason stands.
+    if (!r.lost.empty()) CHECK_EQ(r.lost[0], std::string(1, char(0x7c)) + "lost");
+}
+
 // The dedup is by device, not by reason (DESIGN §5.19): the losses of one
 // event-processing pass dedup on the device, the first reason standing, as
 // the grace path does. Two losses of the device in one pass with another
