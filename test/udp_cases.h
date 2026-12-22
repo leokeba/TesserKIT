@@ -222,6 +222,43 @@ TEST(udp_status_shows_call_table) {
     }
 }
 
+// The other half of the call table's life: a reply drains it. Two requests
+// to the peer stay in flight (calls 2, callsPeak 2); answering one through
+// the fake link should drop calls while callsPeak holds at 2.
+TEST(udp_status_call_table_drains_on_reply) {
+    UdpRig r;
+    // The endpoint's call table holds two calls (maxCalls).
+    r.udp.maxCalls(2);
+    r.online();
+    auto noReply = [](Status, JsonVariantConst) {};
+    // Two requests to the peer stay in flight until delivered: the fake
+    // link keeps the datagrams and nothing answers them yet.
+    CHECK(r.link()->endpoint().request(r.other, Op::Get, "/lamp/on", "", noReply));
+    CHECK(r.link()->endpoint().request(r.other, Op::Get, "/lamp/on", "", noReply));
+    CHECK_EQ(r.value("/sys/udp/status/calls"), "2");
+    CHECK_EQ(r.value("/sys/udp/status/callsPeak"), "2");
+    // Answer only the first: carry its datagram to the peer, let the peer
+    // serve it, and carry the reply back through the fake link. The second
+    // request's datagram stays undelivered, so its call stays in flight.
+    auto out = r.fake.udpApi.take();
+    if (CHECK(!out.empty())) {
+        r.peer->packet(r.self, out[0].data.data(), out[0].data.size());
+        r.peer->tick();
+        auto theirs = std::move(r.peerOut);
+        r.peerOut.clear();
+        if (CHECK(!theirs.empty())) {
+            for (auto& d : theirs) {
+                if (reaches(d.first, r.self)) r.link()->packet(r.other, d.second.data(), d.second.size());
+            }
+            r.pump(20);  // tick both links and step the device
+            // One call drained (2 -> 1); the peak is a high-water mark and
+            // holds at 2.
+            CHECK_EQ(r.value("/sys/udp/status/calls"), "1");
+            CHECK_EQ(r.value("/sys/udp/status/callsPeak"), "2");
+        }
+    }
+}
+
 // A device with an admin account: no longer open to everyone (DESIGN.md
 // section 5.7), so the nodes' level applies.
 struct LockedRig : UdpRig {
