@@ -259,6 +259,21 @@ TEST(udp_status_call_table_drains_on_reply) {
     }
 }
 
+// With UDP off the transport never starts, so there is no link and no
+// endpoint to read: the call-table fields read zero rather than a stale
+// or missing value.
+TEST(udp_status_call_table_is_zero_without_a_link) {
+    UdpRig r;
+    r.udp.enable(false);
+    r.online();
+    r.pump(100);
+    CHECK_EQ(r.fake.udpApi.begins, 0);  // the transport never started
+    CHECK_EQ(r.value("/sys/udp/status/running"), "false");
+    CHECK_EQ(r.value("/sys/udp/status/calls"), "0");
+    CHECK_EQ(r.value("/sys/udp/status/callsFull"), "0");
+    CHECK_EQ(r.value("/sys/udp/status/callsPeak"), "0");
+}
+
 // A device with an admin account: no longer open to everyone (DESIGN.md
 // section 5.7), so the nodes' level applies.
 struct LockedRig : UdpRig {
