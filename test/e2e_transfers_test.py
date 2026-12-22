@@ -483,6 +483,38 @@ class Scripts(unittest.TestCase):
         self.assertIn('PASS serial: download the core dump', out)
         self.assertNotIn('FAIL serial: download the core dump', out)
 
+    def test_transfers_serial_pty_coredump_absent(self):
+        # The serial core dump's refusal wording on a working pty (card
+        # serial-coredump-success): the Server answers
+        # /sys/coredumpPresent false, so test_serial downloads
+        # /sys/coredump expecting the device's own refusal (envelope
+        # status not_found) and reaches its refusal wording ('PASS serial:
+        # no core dump, refused') rather than skipping on a missed HTTP
+        # read.  The working fake answers not_found for /sys/coredump
+        # when coredump_present is false, which is what a device with
+        # no stored dump answers.
+        if importlib.util.find_spec('serial') is None:
+            self.skipTest('pyserial is not installed')
+        line = PtyLine(working=True, coredump_present=False)
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/backup/restartAfter': (200, 'application/json', b'false'),
+                    '/sys/coredumpPresent': (200, 'application/json', b'false')})
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
+                                      '--serial-settle', '0', '--read-gap', '0.05')
+        finally:
+            s.stop()
+            line.stop()
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)  # it went on to the end
+        # The core dump's refusal wording (card
+        # serial-coredump-success): coredumpPresent false and the fake's
+        # not_found make the download check PASS on the refusal, with
+        # no FAIL line for it (a stored dump answering here FAILs).
+        self.assertIn('PASS serial: no core dump, refused', out)
+        self.assertNotIn('FAIL serial: no core dump, refused', out)
+        self.assertNotIn('FAIL serial: download the core dump', out)
+
     def test_transfers_serial_shared_fifo(self):
         # The shared console (card hil-transfers-console-fd): hil owns the
         # port and relays it over two FIFOs (--shared-in/--shared-out,

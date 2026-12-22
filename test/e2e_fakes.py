@@ -1029,15 +1029,21 @@ class PtyLine:
     success wording, and a download of /sys/backup/settings answers a
     JSON dict with its contentType while its upload answers
     restart: false, and a download of /sys/coredump answers a small
-    canned blob; every other envelope keeps its id-only answer."""
+    canned blob (or not_found when coredump_present is false);
+    every other envelope keeps its id-only answer."""
 
-    def __init__(self, silent=False, working=False):
+    def __init__(self, silent=False, working=False, coredump_present=True):
         master, slave = pty.openpty()
         self.path = os.ttyname(slave)
         os.close(slave)  # keep only the master; the test opens the tty by name
         self.master = master
         self.silent = silent
         self.working = working
+        # Whether a /sys/coredump download answers the canned blob (the
+        # device's stored dump) or not_found (no dump stored); the HTTP
+        # side's /sys/coredumpPresent route says the same, and the two
+        # must agree for the check to reach its wording.
+        self.coredump_present = coredump_present
         self.files = {}  # 'working' mode: the uploaded bytes, (path, filename) -> bytes
         self.done = threading.Event()
         self.thread = threading.Thread(target=self._serve, daemon=True)
@@ -1132,7 +1138,7 @@ class PtyLine:
                                     b'{"sys":{"backup":{"restartAfter":false}}}').decode(),
                                 'end': True,
                                 'contentType': 'application/json'}
-                        elif req.get('path') == '/sys/coredump':
+                        elif req.get('path') == '/sys/coredump' and self.coredump_present:
                             blob = b'fake core dump\n'
                             offset = req.get('offset', 0)
                             reply['status'] = 'ok'
