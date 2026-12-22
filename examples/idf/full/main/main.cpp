@@ -330,6 +330,11 @@ extern "C" void app_main() {
 #endif
 
     dev.cors("https://leokeba.github.io");  // the launcher, reaching the device by its address
+    // Hold console log output out of a streaming serial reply before
+    // dev.begin(): the Log service installs its own vprintf hook there,
+    // and it chains to this one, so /sys/log keeps capturing lines.
+    // (serialApi.begin() alone would leave that hook alone.)
+    serialApi.holdLogs();
     dev.begin();
     serialApi.begin();
 }
