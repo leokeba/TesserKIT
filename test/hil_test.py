@@ -473,6 +473,40 @@ class HilMain(unittest.TestCase):
         self.assertLess(self.order.index(('status', 'P')), self.order.index(('wait_up', ['P'])))
         self.assertEqual(self.order[-1], ('check_heap', 'ota'))
 
+    def test_suite_echoes_a_long_fail_line_whole(self):
+        # Scenario: a suite's log holds a FAIL line longer than 200 chars,
+        # carrying a relay leg's (status, body, leg) detail, with the
+        # `after:` probe past the 200-char mark (the relay firmware FAIL line
+        # since ef77cb3 measures ~191 chars on a loaded run, so the `after`
+        # probe can be clipped from the summary that exists to carry the
+        # attribution). suite()'s summary echo must carry the whole line,
+        # `after:` probe included, not a 200-char truncation of it.
+        fail_line = ('FAIL relay: upload to peer took 1234.5 ms (avg 123.4 ms) '
+                     + 'x' * 220 +
+                     ' (status 500, body "boom", leg before: 1234.5 ms, '
+                     'after: peer probe 1234.5 ms, 2 of 4 lost on both probes)')
+        self.assertGreater(len(fail_line), 200)  # the scenario: past the old cut
+        saved = {name: getattr(hil, name) for name in ('run', 'check_heap')}
+
+        def fake_run(cmd, out=None, **kw):
+            with open(out, 'w') as f:
+                f.write('PASS x\n')
+                f.write(fail_line + '\n')
+            return 1
+
+        hil.run = fake_run
+        hil.check_heap = lambda boards, floors, after: None
+        out = io.StringIO()
+        try:
+            hil.suite = self._saved['suite']  # the real one, not setUp's stub
+            board = {'name': 'P', 'url': 'http://127.0.0.1:9', 'build': 'classic'}
+            with contextlib.redirect_stdout(out):
+                hil.suite('transfers', ['true'], [board], lambda b: 8192, self.tmp.name)
+        finally:
+            for name, fn in saved.items():
+                setattr(hil, name, fn)
+        self.assertIn('  ' + fail_line, out.getvalue())  # the whole line, `after:` probe included
+
     def test_ota_without_a_peer_skips(self):
         # Scenario: the boards file holds a gateway but no peer (the ota
         # suite runs against the peer board), and hil runs with --only ota.

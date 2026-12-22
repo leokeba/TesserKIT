@@ -889,7 +889,7 @@ def suite(name, cmd, boards, floors, work, restart_after=None):
     log(f'== {name}: exit {rc}, {passed} passed, {failed} failed ({logf})')
     for line in text.splitlines():
         if line.startswith('FAIL') or line.startswith('SKIP'):
-            log('  ' + line[:200])
+            log('  ' + line)
     if rc:
         FAILURES.append(f'{name}: exit {rc}')
     if restart_after:
