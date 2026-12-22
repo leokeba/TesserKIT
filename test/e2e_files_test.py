@@ -92,6 +92,59 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('SKIP mounted', out)
         self.assertIn('DONE pass=', out)  # it went on to the end
 
+    def test_files_total_miss_recovers(self):
+        # The total check when the /sys/files/total read misses: test_files
+        # reads it once and takes None -- a bench miss, a dropped reply or a
+        # captive portal's error page, which e2e's value() answers None for --
+        # as "no capacity", so check('total', ...) FAILs the run exactly like
+        # the mounted read did (2026-12-06-2200).  The fake serves GARBAGE (a
+        # 200 with a JSON content type and an HTML body, like the captive
+        # portal) first and repeats the last answer, so the first read misses
+        # and every read after it answers a total.  The bounded retry
+        # (get_tries, in the shared test/e2e_http.py) must ride the miss out
+        # and the check PASSes.  The copy: test_files_mounted_miss_recovers
+        # above, the same first-read-misses-then-answers shape.
+        s = Server({'/sys/files/total': [GARBAGE, (200, 'application/json', b'400000')]},
+                   default=GARBAGE)
+        try:
+            rc, out = self.run_script('e2e_files.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The bounded retry rides the leading miss out and reads 400000 on
+        # the retry: the check PASSes where a single read FAILed the run on
+        # the miss (the 2026-12-06-2200 shape, 'FAIL total: None'), and no
+        # SKIP line is printed -- the value is known.
+        self.assertIn('PASS total', out)
+        self.assertNotIn('FAIL total', out)
+        self.assertNotIn('SKIP total', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+
+    def test_files_total_miss_skips(self):
+        # The total check when the /sys/files/total read misses every try:
+        # the route list serves GARBAGE (a 200 with a JSON content type and
+        # an HTML body, like the captive portal of 2026-12-06-2200) and
+        # repeats it, so every read of the bounded retry (get_tries, in the
+        # shared test/e2e_http.py) answers None.  The value is unknown, not
+        # absent: the check SKIPs with a line (hil logs SKIP lines, does not
+        # fail the run on them) rather than FAILing 'total' on the miss --
+        # before this fix the single read FAILed it.  The copy:
+        # test_files_mounted_miss_skips, the same every-read-misses shape.
+        s = Server({'/sys/files/total': [GARBAGE]}, default=GARBAGE)
+        try:
+            rc, out = self.run_script('e2e_files.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # A read that misses every retry is unknown, not absent: the check
+        # SKIPs with a line (hil logs SKIP lines, does not fail the run on
+        # them) instead of FAILing 'total' on the miss, and no PASS line is
+        # printed -- the value is not known -- and the run goes on to the end.
+        self.assertIn('SKIP total: the total read missed', out)
+        self.assertNotIn('FAIL total', out)
+        self.assertNotIn('PASS total', out)
+        self.assertIn('DONE pass=', out)
+
     def test_files_before_restore_miss_recovers(self):
         # The stored-backup check when the /sys/backup/stored read after the
         # restore misses: test_backups reads it once and takes None -- a bench

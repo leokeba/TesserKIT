@@ -107,8 +107,12 @@ def test_files(dev):
               'filesystem is mounted')
     else:
         check('mounted', mounted is True, dev.value('/sys/files'))
-    total = dev.value('/sys/files/total')
-    check('total', total and total > 300000, total)
+    total = get_tries(dev, '/sys/files/total')
+    if total is None:
+        print('SKIP total: the total read missed, unknown whether the '
+              'filesystem has room')
+    else:
+        check('total', total > 300000, total)
     base = '/e2e-' + str(int(time.time()))
     check('mkdir', dev.call('/sys/files/mkdir', base)[0] == 200)
     check('mkdir taken', dev.call('/sys/files/mkdir', base)[0] == 422)
