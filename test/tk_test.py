@@ -236,12 +236,13 @@ class ExampleElfShaDefaults(unittest.TestCase):
                           f'{name}/sdkconfig.defaults')
 
 
-def run_gcc(d, cmake_args, **env_over):
+def run_gcc(d, cmake_args, filt=None, **env_over):
     """`tk test <KIT> --gcc` with a fake docker on PATH: it records its argv
     (one argument per line, the bash script included) to d/docker-argv, so a
     case can check the command tk builds without Docker. cmake_args is the
-    TK_CMAKE_ARGS value the case sets, env_over more TK_* variables; returns
-    the run and the recorded lines (empty if the fake docker never ran)."""
+    TK_CMAKE_ARGS value the case sets, filt the per-case filter to pass, and
+    env_over more TK_* variables; returns the run and the recorded lines
+    (empty if the fake docker never ran)."""
     bindir = os.path.join(d, 'bin')
     os.makedirs(bindir)
     fake = os.path.join(bindir, 'docker')
@@ -252,7 +253,8 @@ def run_gcc(d, cmake_args, **env_over):
     env = {'TK_CMAKE_ARGS': cmake_args, 'DOCKER_LOG': log,
            'PATH': f'{bindir}{os.pathsep}{os.environ["PATH"]}'}
     env.update(env_over)
-    r = run_tk('test', tk.KIT, '--gcc', **env)
+    args = ['test', tk.KIT] + ([filt] if filt else []) + ['--gcc']
+    r = run_tk(*args, **env)
     return r, (open(log).read().splitlines() if os.path.exists(log) else [])
 
 
@@ -511,6 +513,29 @@ class GccImage(unittest.TestCase):
         self.assertIn('export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory', script)
         self.assertIn(f'GIT_CONFIG_VALUE_0={checkout}', script)
         self.assertLess(script.index('safe.directory'), script.index('ctest'))
+
+
+class TestFilter(unittest.TestCase):
+    def test_filtered_run_passes_filter_to_the_test_binary(self):
+        # Scenario: `tk test <repo> <filter>` filters by case name, e.g.
+        # `tk test TesserAPI budget_growfor_bytes_takes_the_middle`. The
+        # repositories register a single ctest case wrapping the whole test
+        # binary (TesserAPI/CMakeLists.txt:152), so `ctest -R <filter>`
+        # matches nothing, prints "No tests were found!!!" and still exits 0.
+        # The test binary itself takes the case-name filter
+        # (TesserAPI/test/test_main.cpp:42), so the filtered run must pass
+        # the filter through to the binary instead of (or besides) `ctest
+        # -R`, and a filter matching no case must exit non-zero.
+        with tempfile.TemporaryDirectory() as d:
+            r, lines = run_gcc(d, '', filt='budget_growfor_bytes_takes_the_middle')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            scripts = [ln for ln in lines if 'cmake -S' in ln]
+            self.assertEqual(len(scripts), 1, f'one script line, got {scripts}')
+            # The filter goes to the test binary, after ctest's `--`, not to
+            # `ctest -R`: the script runs only the repo's main *_tests case
+            # and forwards the case-name filter to it.
+            self.assertIn("-R '^tesserkit_tests$' -- budget_growfor_bytes_takes_the_middle", scripts[0])
+            self.assertNotIn('-R budget_growfor_bytes_takes_the_middle', scripts[0])
 
 
 class FakeSerial:

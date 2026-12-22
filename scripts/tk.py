@@ -824,6 +824,19 @@ def cmake_mounts():
 # (6.5 minutes one by one, 30 s of CPU), so this isn't the core count.
 CTEST_JOBS = 8
 
+# The one ctest case wrapping a repository's test binary, whose cases the
+# binary filters by name (`./build/tesser_tests <filter>`). A per-case
+# filter must be forwarded to the binary, after ctest's `--`, not given to
+# `ctest -R`: that matches ctest case names, and a repository registers a
+# single one, so a case-name filter matched nothing and ctest exited 0.
+# Other repositories (applications) keep `ctest -R`.
+MAIN_TEST_CASE = {
+    'TesserAPI': 'tesser_tests',
+    'TesserKIT': 'tesserkit_tests',
+    'NowTP': 'nowtp_tests',
+    'TesserUI': 'tesserui_tests',
+}
+
 
 def test_repo(repo, filt=None, gcc=False):
     path = repo_dir(repo)
@@ -847,9 +860,15 @@ def test_repo(repo, filt=None, gcc=False):
         checkout = f'/src/{os.path.basename(path)}'
         git_trust = (f'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory '
                      f'GIT_CONFIG_VALUE_0={shlex.quote(checkout)}; ')
+        if filt and name in MAIN_TEST_CASE:
+            tests = (f"ctest --test-dir /b -j{CTEST_JOBS} --output-on-failure "
+                     f"-R '^{MAIN_TEST_CASE[name]}$' -- {shlex.quote(filt)}")
+        else:
+            tests = (f'ctest --test-dir /b -j{CTEST_JOBS} --output-on-failure '
+                     f'{"-R " + shlex.quote(filt) if filt else ""}')
         script = (f'set -e; {git_trust}{install}'
                   f'cmake -S . -B /b -Wno-dev{extra} >/dev/null; cmake --build /b -j"$(nproc)"; '
-                  f'ctest --test-dir /b -j{CTEST_JOBS} --output-on-failure {"-R " + filt if filt else ""}')
+                  f'{tests}')
         # The repository's parent is mounted, so CMake finds the siblings beside it;
         # cmake_mounts() adds the host paths $TK_CMAKE_ARGS names.
         mounts = [x for m in cmake_mounts() for x in ('-v', m)]
@@ -2161,7 +2180,8 @@ def main():
 
     p = sub.add_parser('test', help='a repository\'s host tests')
     p.add_argument('repo', nargs='?', help='TesserKIT (default), TesserAPI, NowTP, or a path')
-    p.add_argument('filter', nargs='?', help='only the ctest cases matching this')
+    p.add_argument('filter', nargs='?',
+                   help='only the cases whose name contains this, forwarded to the test binary')
     p.add_argument('--gcc', action='store_true',
                    help='with GCC 14 in Docker, as CI\'s Linux jobs (stricter than clang); '
                         '$TK_GCC14_IMAGE picks the image, default gcc:14')
