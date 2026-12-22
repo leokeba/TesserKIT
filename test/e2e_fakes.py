@@ -1028,7 +1028,8 @@ class PtyLine:
     delete is answered ok, so a run's round trip and upload reach their
     success wording, and a download of /sys/backup/settings answers a
     JSON dict with its contentType while its upload answers
-    restart: false; every other envelope keeps its id-only answer."""
+    restart: false, and a download of /sys/coredump answers a small
+    canned blob; every other envelope keeps its id-only answer."""
 
     def __init__(self, silent=False, working=False):
         master, slave = pty.openpty()
@@ -1119,7 +1120,11 @@ class PtyLine:
                         # until 'end').  The whole remainder in one answer:
                         # the host test's files are small.  The settings
                         # backup is path-scoped: a small JSON dict with its
-                        # contentType, not whatever the upload kept.
+                        # contentType, not whatever the upload kept.  The
+                        # core dump is path-scoped the same way: a small
+                        # canned blob, so a present dump downloads rather
+                        # than answering not_found like a path nobody
+                        # uploaded.
                         if req.get('path') == '/sys/backup/settings':
                             reply['status'] = 'ok'
                             reply['body'] = {
@@ -1127,6 +1132,12 @@ class PtyLine:
                                     b'{"sys":{"backup":{"restartAfter":false}}}').decode(),
                                 'end': True,
                                 'contentType': 'application/json'}
+                        elif req.get('path') == '/sys/coredump':
+                            blob = b'fake core dump\n'
+                            offset = req.get('offset', 0)
+                            reply['status'] = 'ok'
+                            reply['body'] = {'data': base64.b64encode(blob[offset:]).decode(),
+                                             'end': True}  # the whole remainder in one answer
                         else:
                             if 'filename' in req:
                                 dl_names[req.get('path')] = req['filename']

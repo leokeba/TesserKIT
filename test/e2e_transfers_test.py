@@ -454,6 +454,35 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('FAIL serial: restore them', out)
         self.assertNotIn('FAIL serial: restartAfter put back', out)
 
+    def test_transfers_serial_pty_coredump_present(self):
+        # The serial core dump's success wording on a working pty (card
+        # serial-coredump-success): the Server answers
+        # /sys/coredumpPresent true and the line answers a download of
+        # /sys/coredump with a small canned blob (base64 data, 'end'), so
+        # test_serial's core-dump check reaches its success wording
+        # ('PASS serial: download the core dump') instead of skipping on a
+        # missed HTTP read or failing on the fake's not_found answer.
+        if importlib.util.find_spec('serial') is None:
+            self.skipTest('pyserial is not installed')
+        line = PtyLine(working=True)
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/backup/restartAfter': (200, 'application/json', b'false'),
+                    '/sys/coredumpPresent': (200, 'application/json', b'true')})
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
+                                      '--serial-settle', '0', '--read-gap', '0.05')
+        finally:
+            s.stop()
+            line.stop()
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)  # it went on to the end
+        # The core dump's success wording (card
+        # serial-coredump-success): coredumpPresent true and the fake's
+        # canned blob make the download check PASS, with no FAIL line
+        # for it (a present dump that answers not_found FAILs instead).
+        self.assertIn('PASS serial: download the core dump', out)
+        self.assertNotIn('FAIL serial: download the core dump', out)
+
     def test_transfers_serial_shared_fifo(self):
         # The shared console (card hil-transfers-console-fd): hil owns the
         # port and relays it over two FIFOs (--shared-in/--shared-out,
