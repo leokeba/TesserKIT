@@ -267,6 +267,9 @@ if(TESSERKIT_BUILD_TESTS)
         # DESIGN.md's section references (§5.2, DESIGN §11, DESIGN 5.9), so a
         # renumbered section doesn't leave a reference pointing at nothing.
         add_test(NAME spec_refs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/spec_refs.py)
+        # scanned_files()'s fallback, when `git ls-files` cannot run, against
+        # a checkout-shaped tree with generated directories in it.
+        add_test(NAME spec_refs_fallback COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/spec_refs_test.py)
         # Every caller of tesserkit_example_lto() / tesserkit_example_defaults()
         # includes cmake/example.cmake first, so an unbuilt example (the
         # bluetooth one went unnoticed for 17 days) fails here, not at

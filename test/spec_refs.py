@@ -121,15 +121,18 @@ def scanned_files():
     managed_components (ESP-IDF's downloaded components, gitignored, which
     cite their own specs' sections) and build directories stay out. Outside
     a git checkout (a source archive), every file under the scanned
-    directories."""
+    directories, still staying out of the generated directories
+    (managed_components, build) the tracked listing excludes by name."""
     try:
         out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", *SCAN_DIRS, *SCAN_FILES],
                              capture_output=True, check=True).stdout
         return [ROOT / name for name in sorted(out.decode().split("\0")) if name and (ROOT / name).is_file()]
     except (OSError, subprocess.CalledProcessError):
+        generated = ("managed_components", "build")
         files = []
         for d in SCAN_DIRS:
-            files += sorted(p for p in (ROOT / d).rglob("*") if p.is_file())
+            files += sorted(p for p in (ROOT / d).rglob("*")
+                            if p.is_file() and not any(part in generated for part in p.parts))
         return files + [ROOT / f for f in SCAN_FILES]
 
 
