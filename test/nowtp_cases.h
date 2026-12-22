@@ -925,4 +925,52 @@ TEST(nowtp_status_counts_endpoint_calls) {
     }
 }
 
+// The other half of the call table's life: a reply drains it. Two requests
+// to a silent peer stay in flight (calls 2, callsPeak 2); answering one
+// through DatagramEndpoint::receive() and polling the endpoint should drop
+// calls while callsPeak holds at 2.
+TEST(nowtp_status_call_table_drains_on_reply) {
+    NowTpRig r;
+    // The endpoint's call table holds two calls (maxCalls).
+    r.nowtp.maxCalls(2);
+    CHECK(r.dev.begin());
+    r.settle();
+    // The fake radio's endpoint is a real DatagramEndpoint at maxCalls.
+    CHECK(r.fake.nowtp.ep != nullptr);
+    const uint8_t mac[] = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01};
+    tesser::PeerAddress peer = tesser::PeerAddress::fromBytes(mac, 6);
+    auto noReply = [](Status, JsonVariantConst) {};
+    // Two requests to a silent peer stay in flight (the fake link keeps the
+    // messages; nothing answers them).
+    CHECK(r.fake.nowtp.ep->request(peer, tesser::Op::Get, "/sys/status/heap", "", noReply));
+    CHECK(r.fake.nowtp.ep->request(peer, tesser::Op::Get, "/sys/status/heap", "", noReply));
+    // The table is full: the next call is refused without taking a slot,
+    // and counted.
+    CHECK(!r.fake.nowtp.ep->request(peer, tesser::Op::Get, "/sys/status/heap", "", noReply));
+    // The status object shows the endpoint's counters through the tree: the two
+    // in flight, the refusal (callsFull, one here), and the peak (= maxCalls, 2).
+    CHECK_EQ(r.value("/sys/nowtp/status/calls"), "2");
+    CHECK_EQ(r.value("/sys/nowtp/status/callsPeak"), "2");
+    const std::string full = r.value("/sys/nowtp/status/callsFull");
+    if (CHECK(!full.empty() && full[0] >= '0' && full[0] <= '9')) {  // the value exists
+        CHECK(std::stoi(full) >= 1);
+    }
+    // Answer the first request frame the fake link kept: a reply carrying
+    // its call id, fed back through receive() as the link would. The
+    // refused third request took no slot, so only the two sent frames are
+    // in flight; one reply should drain exactly one call.
+    CHECK(r.fake.nowtp.sent.size() >= 2);
+    if (CHECK(!r.fake.nowtp.sent.empty())) {
+        const uint32_t id = tesser::DatagramEndpoint::callIdOf(r.fake.nowtp.sent[0].text);
+        CHECK(id != 0);
+        const std::string reply = "{\"id\":" + std::to_string(id) + ",\"status\":\"ok\",\"body\":0}";
+        CHECK(r.fake.nowtp.ep->receive(peer, reply.data(), reply.size(), true));
+        r.settle();  // polls the endpoint, which processes the reply
+        // One call drained (2 -> 1); the peak is a high-water mark and
+        // holds at 2.
+        CHECK_EQ(r.value("/sys/nowtp/status/calls"), "1");
+        CHECK_EQ(r.value("/sys/nowtp/status/callsPeak"), "2");
+    }
+}
+
 }  // namespace nowtp_cases
