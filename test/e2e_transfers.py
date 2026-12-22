@@ -34,7 +34,8 @@ chunk timings say which one the evidence points at.
 Saturation (--relay-saturation --peer2): the gateway's HTTP relay fallback
 (relayAsync, taken when both tesser_remote workers are busy) is exercised by
 holding both workers with a download and a status GET of --peer, then PUTting
-a small file to --peer2 and checking it lands there; --peer2 must be a peer
+a small file to --peer2 and checking it lands there and the gateway's
+/sys/nowtp/status/relayFallbacks counter moves +1; --peer2 must be a peer
 no transfer is running against, the relay keeps one transfer per node.
 Prints "E2E pass=<n> fail=<n>".
 """
@@ -550,35 +551,39 @@ def test_relay(dev, host, port, peer, image, timeout=15):
 
 
 def test_relay_saturation(dev, host, port, peer, peer2, timeout=15):
-    # Card relay-saturation-coverage: the gateway's HTTP relay fallback
+    # Card relay-saturation-timing-proxy (re-pointing
+    # relay-saturation-coverage): the gateway's HTTP relay fallback
     # (TesserAPI http_server.cpp:360, relayAsync) runs when dispatchRemote
     # (:343; pool of kRemoteWorkers = 2, http_async.cpp) finds both
     # tesser_remote workers busy: the third file op below /peers is then
-    # served by a tesser_relay task instead of a worker.  saturation.py
-    # proved the path works and is measurable (3 hits in 7 attempts,
-    # tesser_relay stack peak 2172 B); this case turns it into a test, on
-    # the card's scenario:
+    # served by a tesser_relay task instead of a worker.  The timing the
+    # old version ordered (the PUT landing inside the status GET's
+    # measured window) passed without the fallback -- the GET hold
+    # (0.25-0.9 s) is shorter than the counter read plus a fresh
+    # connection the attempt paid inside the window, and the PUT's delay
+    # was channel contention, not worker starvation -- so the observable
+    # is now the gateway's relayFallbacks counter
+    # (/sys/nowtp/status/relayFallbacks, src/tesserkit/nowtp.cpp:611),
+    # read before the holders and after the PUT, delta == 1 on the
+    # attempt that breaks the loop.  The scenario is unchanged:
     #   1. upload a 64 KB file to the peer (the holders' peer) through the
     #      gateway, while the workers are free;
     #   2. start a 64 KB download of it: it takes one tesser_remote worker
     #      for the download's whole duration (~3 s measured);
     #   3. 0.15 s later, a status GET of the same peer: it takes the other
-    #      worker for its duration (0.27-0.5 s measured);
-    #   4. 0.15 s after that, PUT a small file to the second peer: with
+    #      worker for its duration (0.27-0.74 s measured);
+    #   4. 0.15 s after that, PUT a 1 KB file to the second peer: with
     #      both workers held, its dispatchRemote falls through to
-    #      relayAsync, the fallback (the GET's worker is still busy: the
-    #      PUT was issued inside the GET's measured duration);
-    #   5. the PUT gets 200, the file reads back from the second peer byte-
-    #      identical, and the PUT's reply precedes the download's: the
-    #      observable that the fallback ran (the path logs nothing, and no
-    #      HTTP reply distinguishes the two paths; the timing the test
-    #      itself ordered is what shows it).
-    # Bounded retry: an attempt where the numbers miss (a fast GET, a slow
-    # dispatch) is tried again, up to 7; the gap is 0.15 s against the GET's
-    # 0.27 s worst case, so it lands on the first attempt but for jitter.
-    # The relay keeps one transfer per node (remote_relay.cpp's claim), so
-    # the PUT must go to a peer no transfer is running against: the second
-    # peer, as the card says.
+    #      relayAsync, the fallback, and the counter must move +1;
+    #   5. the PUT gets 200 and the file reads back byte-identical.
+    # Bounded retry: an attempt whose PUT did not move the counter is
+    # tried again, up to 7; the counter is read before the attempt's
+    # holders start and after its PUT, so the attempt that took the
+    # fallback is the one that shows +1, and the loop stops there.  The
+    # timing numbers print as the attempt's explanation but are not a
+    # check any more.  The relay keeps one transfer per node
+    # (remote_relay.cpp's claim), so the PUT must go to a peer no
+    # transfer is running against: the second peer, as the card says.
     base = '/peers/' + peer
     other = '/peers/' + peer2
     holder, target = '/e2e-sat-holder.bin', '/e2e-sat-target.bin'
@@ -586,6 +591,11 @@ def test_relay_saturation(dev, host, port, peer, peer2, timeout=15):
     small = os.urandom(1024)  # the third file op's file
     gateway = e2e.Device(dev.base, timeout=60)
     gap = 0.15  # between the two holders, and the GET and the PUT
+    counter = '/sys/nowtp/status/relayFallbacks'  # TesserKIT exposes TesserAPI's counter here
+    count0 = dev.value(counter)
+    check('relay saturation: the gateway exposes relayFallbacks', count0 is not None, count0)
+    if count0 is None:
+        return
 
     def call(method, path, body=None, node=base, timeout=60):
         """(status, payload); (None, b'') after a FAIL line, as request()."""
@@ -613,10 +623,18 @@ def test_relay_saturation(dev, host, port, peer, peer2, timeout=15):
         except (e2e.Unreachable, e2e.BadReply) as e:
             done[what] = (time.time() - t0, None, e2e.describe(e))
 
-    attempts, ran, detail = 0, False, ''
+    attempts, took, detail = 0, False, ''
     for attempt in range(1, 8):
         attempts = attempt
         done = {}
+        # The counter is read BEFORE the holders, not around the PUT:
+        # reading it inside the window cost a request round trip, and
+        # the PUT then a fresh connection, together outlasting the GET's
+        # short hold.  The window below covers the whole attempt, and
+        # only the PUT's file op can move the counter in it: the GET is
+        # not a file op, and the download dispatches to a worker while
+        # the workers are free.
+        c_pre = dev.value(counter)
         # The two holders: a 64 KB download, then a status GET, 0.15 s apart.
         download = threading.Thread(target=timed, args=('GET', '/sys/files/file?filename=' + holder, 'a'),
                                     daemon=True)
@@ -629,20 +647,18 @@ def test_relay_saturation(dev, host, port, peer, peer2, timeout=15):
         t_put = time.time()
         status, _ = call('PUT', '/sys/files/file?filename=' + target, small, node=other)
         t_end = time.time() - t_put
+        # The increment happens at dispatch, before the 200 goes out, so
+        # the read after the PUT already sees it.
+        c_post = dev.value(counter)
         download.join(timeout=30)
         getter.join(timeout=30)
         d1, d2 = done.get('a'), done.get('b')
-        # The fallback ran when both workers were busy at the PUT's
-        # dispatch: the download (d1, ~3 s) held worker 1, and the GET --
-        # issued `gap` before the PUT and measured to outlast it (d2) --
-        # held worker 2.  A miss (d2 short, or the download gone early)
-        # means the PUT went to a free worker; try again.
-        ran = (status == 200 and d1 and d2 and d1[1] == 200 and d1[2] == len(blob)
-               and d2[1] == 200 and t_end < d1[0] - gap
-               and d2[0] > gap + 0.08)
+        delta = None if c_pre is None or c_post is None else c_post - c_pre
+        took = delta == 1 and status == 200
         detail = (f'attempt {attempts}: PUT {status} in {t_end:.2f} s, download '
-                  f'{d1[0]:.2f} s/{d1[1]}/{d1[2]} B, GET {d2[0]:.2f} s/{d2[1]}')
-        if ran:
+                  f'{d1[0]:.2f} s/{d1[1]}/{d1[2]} B, GET {d2[0]:.2f} s/{d2[1]}, '
+                  f'counter {c_pre}->{c_post}')
+        if took:
             break
     print(f'  relay saturation: {detail}')
 
@@ -650,7 +666,10 @@ def test_relay_saturation(dev, host, port, peer, peer2, timeout=15):
     status, payload = call('GET', '/sys/files/file?filename=' + target, node=other)
     check('relay saturation: the file landed on the second peer, bytes identical',
           status == 200 and payload == small, f'{status}, {len(payload or b"")} bytes')
-    check('relay saturation: fallback ran, both workers busy when the PUT arrived', ran, detail)
+    # The counter is the observable: the attempt that broke the loop
+    # showed relayFallbacks +1 around its PUT (took, computed above),
+    # and the timings stay printed detail only, not a check.
+    check('relay saturation: fallback ran, relayFallbacks +1 on the gateway', took, detail)
 
     for node, name in ((base, holder), (other, target)):
         status, _ = call('POST', '/sys/files/delete', name, node=node)
