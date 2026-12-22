@@ -426,6 +426,9 @@ class ArtNetServer(http.server.ThreadingHTTPServer):
             reply.sendto(self._poll_reply(), addr)
         finally:
             reply.close()
+        # Loopback delivers later on macOS: with this port bound again before
+        # that, on a busy machine, the reply came back here, not to the script.
+        time.sleep(0.1)
         return False
 
     @staticmethod

@@ -156,7 +156,7 @@ The everyday commands (`tk`: flashing, serial, backups, tests, lint) and the boa
 **On the host:**
 
 ```sh
-cmake -S . -B build && cmake --build build -j && ctest --test-dir build
+cmake -S . -B build && cmake --build build -j && ctest --test-dir build -j8
 ```
 
 The services are platform-independent and tested against a fake platform.

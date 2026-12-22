@@ -286,6 +286,13 @@ if(TESSERKIT_BUILD_TESTS)
         # The workflow step's bash that picks the previous release, with a
         # fake gh/curl: no gh, no release, no network, no board.
         add_test(NAME firmware_step COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/firmware_step_test.py)
+        # The suite runs in parallel (`ctest -j8`, tk, CI): most of it is
+        # scripts waiting on fake devices, on ports the system picks. These
+        # two hold Art-Net's UDP 6454, which is one per machine.
+        set_tests_properties(e2e_services hil PROPERTIES RESOURCE_LOCK udp_6454)
+        # The longest first, so that none is left to run alone at the end.
+        set_tests_properties(e2e_power PROPERTIES COST 100)
+        set_tests_properties(e2e_services PROPERTIES COST 90)
     endif()
 endif()
 

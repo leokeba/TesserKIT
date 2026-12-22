@@ -36,7 +36,7 @@ jobs:
         run: |
           cmake -S . -B build
           cmake --build build -j
-          ctest --test-dir build --output-on-failure
+          ctest --test-dir build -j8 --output-on-failure
 
   # size_t is 32 bits on every ESP32 target, so a wrap of `received_ + len`
   # or similar is invisible in the 64-bit host build: run the same suite
@@ -57,7 +57,7 @@ jobs:
         run: |
           cmake -S . -B build-m32 -DCMAKE_CXX_FLAGS=-m32
           cmake --build build-m32 -j
-          ctest --test-dir build-m32 --output-on-failure
+          ctest --test-dir build-m32 -j8 --output-on-failure
 
   # Lint what the build jobs never look at: the Python test and tool scripts,
   # the shell scripts, and the workflow files themselves. Versions are pinned

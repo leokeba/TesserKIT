@@ -820,6 +820,11 @@ def cmake_mounts():
     return mounts
 
 
+# Tests at once. Most of TesserKIT's wait on fake devices rather than compute
+# (6.5 minutes one by one, 30 s of CPU), so this isn't the core count.
+CTEST_JOBS = 8
+
+
 def test_repo(repo, filt=None, gcc=False):
     path = repo_dir(repo)
     name = repo_label(path)
@@ -844,7 +849,7 @@ def test_repo(repo, filt=None, gcc=False):
                      f'GIT_CONFIG_VALUE_0={shlex.quote(checkout)}; ')
         script = (f'set -e; {git_trust}{install}'
                   f'cmake -S . -B /b -Wno-dev{extra} >/dev/null; cmake --build /b -j"$(nproc)"; '
-                  f'ctest --test-dir /b --output-on-failure {"-R " + filt if filt else ""}')
+                  f'ctest --test-dir /b -j{CTEST_JOBS} --output-on-failure {"-R " + filt if filt else ""}')
         # The repository's parent is mounted, so CMake finds the siblings beside it;
         # cmake_mounts() adds the host paths $TK_CMAKE_ARGS names.
         mounts = [x for m in cmake_mounts() for x in ('-v', m)]
@@ -856,7 +861,7 @@ def test_repo(repo, filt=None, gcc=False):
                       (['cmake', '--build', build, '-j'], 'build')):
         if run(cmd, path, f'{name} host {what}'):
             return 1
-    cmd = ['ctest', '--test-dir', build, '--output-on-failure'] + (['-R', filt] if filt else [])
+    cmd = ['ctest', '--test-dir', build, f'-j{CTEST_JOBS}', '--output-on-failure'] + (['-R', filt] if filt else [])
     rc = run(cmd, path, f'{name} host tests')
     if name == 'TesserUI' and not filt:
         web = os.path.join(path, 'web')

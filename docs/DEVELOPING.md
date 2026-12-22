@@ -207,6 +207,8 @@ tk build --pinned                         # firmware/ at its deps.lock's commits
 ```
 
 The boards file and the board commands are the same whichever repository you are in.
+Host tests run 8 at a time (`ctest -j8`): most of the suite is scripts waiting on fake devices, 6.5 minutes one by one and under 2 together.
+A test that needs something there is one of per machine (a fixed port) says so with a `RESOURCE_LOCK` in CMakeLists.txt; the others take ports the system picks.
 `$TK_CMAKE_ARGS` adds options to every host configure (`tk test`, `tk check`): the bench uses it for FetchContent's local copies.
 `tk test --gcc` passes them to the gcc:14 container's cmake and mounts the host paths they name, so the container configures from the same local copies.
 `$TK_GCC14_IMAGE` picks the image the gcc step runs in (default `gcc:14`, which installs cmake); the container script installs cmake only when the image lacks it, so a prebuilt image with cmake skips apt.
