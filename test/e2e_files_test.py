@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Host cases for test/e2e_files.py against a device that isn't there or answers garbage: no board needed."""
+import json
 import os
 import subprocess
 import sys
@@ -182,6 +183,61 @@ class Scripts(unittest.TestCase):
         self.assertIn('PASS too large', out)
         self.assertNotIn('FAIL too large', out)
         self.assertNotIn('SKIP too large', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+
+    def test_files_too_large_big_partition(self):
+        # The 'too large' check on a large files partition (the psram
+        # profile's 8 MB table, files partition ~1.9 MB): the fake reports
+        # a total of ~1.9 MB and 100 KB used, so free + 1 is ~1.8 MB.
+        # The fixed 64 KB filler in test_files (test/e2e_files.py) leaves
+        # that refused upload far above the 256 KB the device drains before
+        # closing, so the client is still sending when the connection
+        # drops (BrokenPipeError on s3-1).  The filler must be sized from
+        # total - used, read before it, leaving at most 128 KB free, and
+        # written in pieces of at most 256 KB, then deleted.  The huge
+        # upload's name carries a timestamp, so on_write records its size
+        # as it arrives.  The copy: test_files_too_large_miss_recovers
+        # above, the same fake shape.
+        huge_sizes = []
+        filler_sizes = []
+        deleted = []
+        state = {'used': 102400}
+        s = None
+
+        def on_write(path, method, body):
+            if '/filler-' in path:
+                filler_sizes.append(len(body))
+                # A device's used grows by what a filler write stores.
+                state['used'] += len(body)
+                s.routes['/sys/files/used'] = (200, 'application/json',
+                                                str(state['used']).encode())
+            elif path.endswith('/huge.bin'):
+                huge_sizes.append(len(body))
+                s.routes[path] = (413, 'application/json', b'{}')
+            elif path == '/sys/files/delete':
+                deleted.append(json.loads(body))
+
+        s = Server({'/sys/files/total': (200, 'application/json', b'1992294'),
+                    '/sys/files/used': (200, 'application/json', b'102400')},
+                   default=GARBAGE, on_write=on_write)
+        try:
+            rc, out = self.run_script('e2e_files.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The filler is sized from total - used read before it, leaving at
+        # most 128 KB free: the refused upload is free + 1 after it, at
+        # most 128 KB + 1 (before the fix: ~1.8 MB, past the 256 KB drain).
+        self.assertEqual(len(huge_sizes), 1, out)
+        self.assertLessEqual(huge_sizes[0], 128 * 1024 + 1, huge_sizes)
+        self.assertIn('PASS too large', out)
+        self.assertNotIn('FAIL too large', out)
+        self.assertNotIn('SKIP too large', out)
+        # Filler pieces are at most 256 KB each, and every one is deleted.
+        self.assertTrue(filler_sizes, out)
+        self.assertTrue(all(size <= 256 * 1024 for size in filler_sizes), filler_sizes)
+        self.assertTrue(all(any(d.endswith('/filler-%d.bin' % i) for d in deleted)
+                            for i in range(len(filler_sizes))), (filler_sizes, deleted))
         self.assertIn('DONE pass=', out)  # it went on to the end
 
     def test_files_too_large_miss_skips(self):

@@ -202,13 +202,30 @@ def test_files(dev):
     # Guarded: when both reads failed, maxSize == total would be None == None.
     check('max size', isinstance(schema, dict) and schema.get('maxSize') == total and total is not None, schema)
     # Refused on the announced size. A refused body is drained up to 256 KB
-    # (then the connection is closed before the client reads the reply): a
-    # filler file first, so what is refused is below that.
-    # Smaller than Files keeps for the settings (64 KB) and what's stored, so
-    # it fits a 384 KB partition beside them.
-    filler = b'f' * 64 * 1024
-    got = put(dev, base + '/filler.bin', filler)
-    check('filler', got[0] == 200, got)
+    # (then the connection is closed before the client reads the reply), so
+    # a filler first leaves at most 128 KB free, keeping what is refused
+    # below that drain even on a ~1.9 MB partition (a fixed 64 KB filler
+    # left ~1.8 MB refused on s3-1). Size the filler from what's free,
+    # read before it: free - 128 KB, with a 64 KB floor for small
+    # partitions (and never more than what's free). Write it in pieces of
+    # at most 256 KB, and delete every piece afterwards. The used read
+    # after the filler gives the free room the refused upload exceeds.
+    used = get_tries(dev, '/sys/files/used', gap=0.2)
+    free_before = total - used if total is not None and used is not None else None
+    if free_before is None or free_before <= 0:
+        filler_total = 64 * 1024 if free_before is None else 0
+    else:
+        filler_total = min(max(free_before - 128 * 1024, 64 * 1024), free_before)
+    pieces = []
+    remaining = filler_total
+    index = 0
+    while remaining > 0:
+        piece = b'f' * min(remaining, 256 * 1024)
+        pieces.append(base + f'/filler-{index}.bin')
+        got = put(dev, pieces[-1], piece)
+        check('filler', got[0] == 200, got)
+        remaining -= len(piece)
+        index += 1
     used = get_tries(dev, '/sys/files/used', gap=0.2)
     free = total - used if total is not None and used is not None else None
     if free is None:
@@ -218,7 +235,8 @@ def test_files(dev):
         check('too large', put(dev, base + '/huge.bin', b'x' * (free + 1))[0] == 413, free)
     listing = ls(dev, base)
     check('nothing left behind', listing is not None and 'huge.bin' not in names(listing), listing)
-    dev.call('/sys/files/delete', base + '/filler.bin')
+    for piece in pieces:
+        dev.call('/sys/files/delete', piece)
     check('missing', get(dev, base + '/nope.txt')[0] == 404)
 
     # Replace, move, delete.
