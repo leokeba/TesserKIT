@@ -833,7 +833,16 @@ def test_repo(repo, filt=None, gcc=False):
         # on some networks with no timeout.
         install = ('command -v cmake >/dev/null || { apt-get -qq update >/dev/null; '
                    'apt-get -qq install -y cmake >/dev/null; }; ')
-        script = (f'set -e; {install}'
+        # The container runs as root over a checkout owned by the host user, so
+        # git would refuse it as a dubious ownership and spec_refs.py's
+        # `git ls-files` would fall back to scanning gitignored
+        # managed_components. Trust this checkout for git (an env config, so
+        # it covers every git call in the container and leaves no config
+        # behind) before anything runs git.
+        checkout = f'/src/{os.path.basename(path)}'
+        git_trust = (f'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory '
+                     f'GIT_CONFIG_VALUE_0={shlex.quote(checkout)}; ')
+        script = (f'set -e; {git_trust}{install}'
                   f'cmake -S . -B /b -Wno-dev{extra} >/dev/null; cmake --build /b -j"$(nproc)"; '
                   f'ctest --test-dir /b --output-on-failure {"-R " + filt if filt else ""}')
         # The repository's parent is mounted, so CMake finds the siblings beside it;

@@ -494,6 +494,24 @@ class GccImage(unittest.TestCase):
             self.assertEqual(lines[lines.index('--tmpfs') + 2], 'tesserkit-gcc14')
             self.assertIn('command -v cmake', lines[-1])
 
+    def test_gcc_script_trusts_the_src_mount_for_git(self):
+        # Scenario: the gcc:14 container runs as root over the repository's
+        # parent mounted at /src, whose files are owned by the host user. git
+        # then refuses the checkout as a dubious ownership, so spec_refs.py's
+        # `git ls-files` fails and its rglob fallback scans gitignored
+        # examples/idf/full/managed_components, reporting section references
+        # from dependency specs that are not this repository's. The
+        # in-container script must trust the /src mount for git before ctest
+        # runs spec_refs, so the tracked-files listing succeeds.
+        with tempfile.TemporaryDirectory() as d:
+            r, lines = run_gcc(d, '')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            script = lines[-1]
+            checkout = f'/src/{os.path.basename(tk.KIT)}'
+        self.assertIn('export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory', script)
+        self.assertIn(f'GIT_CONFIG_VALUE_0={checkout}', script)
+        self.assertLess(script.index('safe.directory'), script.index('ctest'))
+
 
 class FakeSerial:
     """tk.ask()'s view of a just-booted board's console. write() takes the
