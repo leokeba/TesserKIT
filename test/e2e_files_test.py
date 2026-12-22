@@ -499,5 +499,53 @@ class Scripts(unittest.TestCase):
              {'name': 'Soak'}, {'name': 'soak2'}, {'dir': True}, {'name': 7}]),
             ['soak', 'gwtest', 'soak2'])
 
+    def test_files_clean_leftovers_deletes_only_leftovers(self):
+        # clean_leftovers against a fake device: the root listing holds a
+        # soak folder, a gwtest file and entries of this run; cleanup must
+        # delete only the soak*/gwtest* top-level paths, in listing order,
+        # return the names it deleted, and go on past a delete that is
+        # refused. A root listing that misses must delete nothing (unknown
+        # is not permission to delete). The copy: the host cases above
+        # driving e2e_files.py through a fake server, but here a fake dev
+        # records the exact delete calls, which a server would not show.
+        import contextlib
+        import io
+        import e2e_files  # noqa: PLC2701  (the script under test, next to this file)
+
+        class FakeDev:
+            """Records calls; serves `listing` for list, `delete_status` per path."""
+            def __init__(self, listing, list_status=200, delete_status=None):
+                self.listing = listing
+                self.list_status = list_status
+                self.delete_status = delete_status or {}
+                self.calls = []
+
+            def call(self, path, body=None):
+                self.calls.append((path, body))
+                if path == '/sys/files/list':
+                    return self.list_status, {'entries': self.listing}
+                return self.delete_status.get(body, 200), {}
+
+        dev = FakeDev([{'name': 'soak', 'dir': True},
+                       {'name': 'gwtest.bin', 'dir': False},
+                       {'name': 'keep.bin', 'dir': False},
+                       {'name': 'e2e-1', 'dir': True},
+                       {'name': 'soak-2', 'dir': False},
+                       {'name': 'gwtest-foo', 'dir': False}],
+                      delete_status={'/soak-2': 500})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            removed = e2e_files.clean_leftovers(dev)
+        self.assertEqual(removed, ['soak', 'gwtest.bin', 'gwtest-foo'])
+        self.assertEqual([body for path, body in dev.calls if path == '/sys/files/delete'],
+                         ['/soak', '/gwtest.bin', '/soak-2', '/gwtest-foo'])
+        self.assertIn('removed /soak', out.getvalue())
+        self.assertIn('removed /gwtest.bin', out.getvalue())
+        self.assertNotIn('removed /keep.bin', out.getvalue())
+        # A root listing that misses: nothing deleted, unknown is not permission.
+        dev = FakeDev(None, list_status=404)
+        self.assertEqual(e2e_files.clean_leftovers(dev), [])
+        self.assertEqual([path for path, _ in dev.calls], ['/sys/files/list'])
+
 if __name__ == '__main__':
     unittest.main()
