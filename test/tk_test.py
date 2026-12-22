@@ -516,10 +516,13 @@ class GccImage(unittest.TestCase):
 
 
 def run_host(d, filt=None):
-    """`tk test <KIT>` with fake cmake and ctest on PATH: each records a
-    `---<tool>` marker and its argv (one argument per line) to d/argv and
-    exits 0, so a case checks the command tk builds without configuring or
-    building anything. Returns the run and the recorded lines."""
+    """`tk test <stand-in repo>` with fake cmake, ctest and test binary:
+    each records a `---<tool>` marker and its argv (one argument per line)
+    to d/argv and exits 0, so a case checks the command tk builds without
+    configuring or building anything. The stand-in repo is d/repo with
+    src/tesserkit (repo_kind's TesserKIT marker) and a fake
+    build/tesserkit_tests; the real checkout is untouched. Returns the run
+    and the recorded lines."""
     bindir = os.path.join(d, 'bin')
     os.makedirs(bindir)
     log = os.path.join(d, 'argv')
@@ -528,21 +531,29 @@ def run_host(d, filt=None):
         with open(fake, 'w') as f:
             f.write("#!/bin/sh\nprintf '%s\\n' \"---$0\" \"$@\" >> \"$STUB_LOG\"\n")
         os.chmod(fake, 0o755)
+    repo = os.path.join(d, 'repo')
+    os.makedirs(os.path.join(repo, 'src', 'tesserkit'))
+    os.makedirs(os.path.join(repo, 'build'))
+    fake_bin = os.path.join(repo, 'build', 'tesserkit_tests')
+    with open(fake_bin, 'w') as f:
+        f.write("#!/bin/sh\nprintf '%s\\n' \"---$0\" \"$@\" >> \"$STUB_LOG\"\n")
+    os.chmod(fake_bin, 0o755)
     env = {'PATH': f'{bindir}{os.pathsep}{os.environ["PATH"]}', 'STUB_LOG': log}
-    args = ['test', tk.KIT] + ([filt] if filt else [])
+    args = ['test', repo] + ([filt] if filt else [])
     r = run_tk(*args, **env)
     return r, (open(log).read().splitlines() if os.path.exists(log) else [])
 
 
-def ctest_argv(lines):
-    """The argv of the (last) ctest call recorded by run_host, or []."""
-    argv, seen = [], False
+def calls(lines):
+    """The recorded calls from run_host, as (tool basename, argv) pairs."""
+    out, tool = [], None
     for ln in lines:
-        if ln.endswith('/ctest'):
-            argv, seen = [], True
-        elif seen:
-            argv.append(ln)
-    return argv if seen else []
+        if ln.startswith('---'):
+            tool = os.path.basename(ln[3:])
+            out.append((tool, []))
+        elif tool:
+            out[-1][1].append(ln)
+    return out
 
 
 class TestFilter(unittest.TestCase):
@@ -561,29 +572,30 @@ class TestFilter(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             scripts = [ln for ln in lines if 'cmake -S' in ln]
             self.assertEqual(len(scripts), 1, f'one script line, got {scripts}')
-            # The filter goes to the test binary, after ctest's `--`, not to
-            # `ctest -R`: the script runs only the repo's main *_tests case
-            # and forwards the case-name filter to it.
-            self.assertIn("-R '^tesserkit_tests$' -- budget_growfor_bytes_takes_the_middle", scripts[0])
-            self.assertNotIn('-R budget_growfor_bytes_takes_the_middle', scripts[0])
+            # The filter goes to the test binary, not to `ctest -R`: the
+            # script runs the binary itself with the case-name filter, and
+            # ctest never runs.
+            self.assertIn('/b/tesserkit_tests budget_growfor_bytes_takes_the_middle', scripts[0])
+            self.assertNotIn('ctest', scripts[0])
 
-    def test_host_filtered_run_forwards_the_filter_after_ctest_separator(self):
+    def test_host_filtered_run_runs_the_binary_with_the_filter(self):
         # Scenario: the host (non-gcc) branch of `tk test <repo> <filter>`,
         # e.g. `tk test TesserAPI budget_growfor_bytes_takes_the_middle`,
         # has the same flaw as the gcc branch: `ctest -R <filter>` matches
         # ctest case names, and TesserAPI registers one `tesser_tests` case,
         # so nothing runs and the exit status is still 0. The host run must
-        # select only the repo's main *_tests case and forward the filter
-        # after ctest's `--` to the binary, which applies it.
+        # run the test binary itself with the filter, and ctest must not
+        # run at all.
         with tempfile.TemporaryDirectory() as d:
             r, lines = run_host(d, filt='budget_growfor_bytes_takes_the_middle')
             self.assertEqual(r.returncode, 0, r.stderr)
-            argv = ctest_argv(lines)
-            self.assertEqual(argv, ['--test-dir', os.path.join(tk.KIT, 'build'),
-                                    f'-j{tk.CTEST_JOBS}', '--output-on-failure',
-                                    '-R', '^tesserkit_tests$',
-                                    '--', 'budget_growfor_bytes_takes_the_middle'],
-                             f'ctest argv: {argv}')
+            by_tool = dict(calls(lines))
+            self.assertEqual(by_tool.get('tesserkit_tests'),
+                             ['budget_growfor_bytes_takes_the_middle'],
+                             f'calls: {calls(lines)}')
+            self.assertNotIn('ctest', by_tool)
+            self.assertEqual(len([1 for t, _ in calls(lines) if t == 'cmake']), 2,
+                             f'configure and build: {calls(lines)}')
 
 
 class FakeSerial:
