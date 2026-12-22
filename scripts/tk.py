@@ -996,6 +996,10 @@ def affected_mapping(name, files, all_cases):
                 picked, why = ['size_delta'], 'size_delta_test'
             elif f == 'test/firmware_step_test.py':
                 picked, why = ['firmware_step'], 'firmware_step_test'
+            elif f == 'test/wait_for_dependencies_test.py':
+                picked, why = ['wait_dependencies'], 'wait_for_dependencies_test'
+            elif f == 'scripts/wait_for_dependencies.py':
+                picked, why = ['wait_dependencies'], 'wait_for_dependencies'
             elif f == 'test/e2e_scripts_test.py':
                 picked, why = ['e2e_scripts_help'], 'e2e_scripts_test'
             elif f.startswith('src/') or (f.startswith('test/') and f.endswith(('.cpp', '.h'))):

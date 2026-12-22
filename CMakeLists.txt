@@ -286,6 +286,9 @@ if(TESSERKIT_BUILD_TESTS)
         # The workflow step's bash that picks the previous release, with a
         # fake gh/curl: no gh, no release, no network, no board.
         add_test(NAME firmware_step COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/firmware_step_test.py)
+        # wait_for_dependencies.py's CI waits, against a fake GitHub API
+        # (and one local HTTP server for the client): no network, no board.
+        add_test(NAME wait_dependencies COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/wait_for_dependencies_test.py)
         # The suite runs in parallel (`ctest -j8`, tk, CI): most of it is
         # scripts waiting on fake devices, on ports the system picks. These
         # two hold Art-Net's UDP 6454, which is one per machine.
