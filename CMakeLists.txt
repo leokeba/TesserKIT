@@ -267,6 +267,11 @@ if(TESSERKIT_BUILD_TESTS)
         # DESIGN.md's section references (§5.2, DESIGN §11, DESIGN 5.9), so a
         # renumbered section doesn't leave a reference pointing at nothing.
         add_test(NAME spec_refs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/spec_refs.py)
+        # Every caller of tesserkit_example_lto() / tesserkit_example_defaults()
+        # includes cmake/example.cmake first, so an unbuilt example (the
+        # bluetooth one went unnoticed for 17 days) fails here, not at
+        # configure time. No ESP-IDF, no board.
+        add_test(NAME example_cmake COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/example_cmake_test.py)
         # Every e2e script's --help and no-args answer: the usage, the exit
         # codes, no traceback, no board and no optional module (the contract
         # d74f3ab pinned). The checks live in test/e2e_scripts_test.py so
