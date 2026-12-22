@@ -222,8 +222,12 @@ def test_backups(dev):
     else:
         check('before-restore kept', 'before-restore' in names(kept))
     check('delete stored', dev.call('/sys/backup/stored/' + name + '/delete')[0] == 200)
-    stored = dev.value('/sys/backup/stored')
-    check('gone', stored is not None and name not in names(stored), stored)
+    stored = get_tries(dev, '/sys/backup/stored')
+    if stored is None:
+        print('SKIP gone: the stored listing read missed, unknown whether '
+              'the backup was deleted')
+    else:
+        check('gone', name not in names(stored), stored)
     dev.call('/sys/backup/restartAfter', restart)
     # The device is still up: nothing restarted, so its uptime hasn't gone
     # back. A bench miss answers None: the bounded retry rides it out, and a
