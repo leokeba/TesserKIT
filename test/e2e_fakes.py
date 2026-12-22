@@ -1026,7 +1026,9 @@ class PtyLine:
     each data chunk with what it has received, the uploaded bytes kept per
     (path, filename) so a download of the same file answers with them and a
     delete is answered ok, so a run's round trip and upload reach their
-    success wording; every other envelope keeps its id-only answer."""
+    success wording, and a download of /sys/backup/settings answers a
+    JSON dict with its contentType while its upload answers
+    restart: false; every other envelope keeps its id-only answer."""
 
     def __init__(self, silent=False, working=False):
         master, slave = pty.openpty()
@@ -1101,27 +1103,41 @@ class PtyLine:
                             self.files[key] = self.files.get(key, b'') + data
                             reply['status'] = 'ok'
                             reply['body'] = {'received': req['offset'] + len(data)}
+                            if req.get('path') == '/sys/backup/settings':
+                                reply['body']['restart'] = False
                         else:
                             open_names[req.get('path')] = req.get('filename')
                             self.files[(req.get('path'), req.get('filename'))] = b''
                             reply['status'] = 'ok'
                             reply['body'] = {'chunk': req.get('size', 0), 'received': 0}
+                            if req.get('path') == '/sys/backup/settings':
+                                reply['body']['restart'] = False
                     elif op == 'download':
                         # The download like a device answers it: the file's
                         # bytes from the offset, base64, the last one ending
                         # it (e2e_transfers.py's download() reads 'data'
                         # until 'end').  The whole remainder in one answer:
-                        # the host test's files are small.
-                        if 'filename' in req:
-                            dl_names[req.get('path')] = req['filename']
-                        blob = self.files.get((req.get('path'), dl_names.get(req.get('path'))))
-                        if blob is None:
-                            reply['status'] = 'not_found'
-                        else:
-                            offset = req.get('offset', 0)
+                        # the host test's files are small.  The settings
+                        # backup is path-scoped: a small JSON dict with its
+                        # contentType, not whatever the upload kept.
+                        if req.get('path') == '/sys/backup/settings':
                             reply['status'] = 'ok'
-                            reply['body'] = {'data': base64.b64encode(blob[offset:]).decode(),
-                                             'end': offset >= len(blob)}
+                            reply['body'] = {
+                                'data': base64.b64encode(
+                                    b'{"sys":{"backup":{"restartAfter":false}}}').decode(),
+                                'end': True,
+                                'contentType': 'application/json'}
+                        else:
+                            if 'filename' in req:
+                                dl_names[req.get('path')] = req['filename']
+                            blob = self.files.get((req.get('path'), dl_names.get(req.get('path'))))
+                            if blob is None:
+                                reply['status'] = 'not_found'
+                            else:
+                                offset = req.get('offset', 0)
+                                reply['status'] = 'ok'
+                                reply['body'] = {'data': base64.b64encode(blob[offset:]).decode(),
+                                                 'end': offset >= len(blob)}
                     elif op == 'set' and (req.get('path') or '').endswith('/sys/files/delete'):
                         # The delete like a device answers it: ok, and the
                         # file is gone (the script's delete set carries the

@@ -330,11 +330,11 @@ class Scripts(unittest.TestCase):
         # pty half-answers every envelope
         # (test_transfers_serial_pty_partial) or stays silent
         # (test_transfers_serial_pty_silent), so only the failure side is
-        # covered.  Every other envelope keeps its id-only answer, so the
-        # settings backup and the core dump still fail or skip with lines and
-        # the run ends non-zero (the file round trip's download and delete
-        # pass now, as WsHandler's working mode answers them too --
-        # test_transfers_serial_pty_roundtrip covers them); the HTTP side
+        # covered.  The file round trip and the settings backup pass now
+        # too (test_transfers_serial_pty_roundtrip and
+        # test_transfers_serial_pty_backup cover them); only the
+        # restartAfter and core-dump HTTP reads miss here, so those two
+        # checks SKIP and the run ends clean.  The HTTP side
         # answers the
         # boot wait's routes (the slot moves after the first read, the reset
         # reason from 'power-on' to 'software'), so the wait for the other
@@ -356,7 +356,7 @@ class Scripts(unittest.TestCase):
             finally:
                 s.stop()
                 line.stop()
-        self.assertNotEqual(rc, 0, out)  # the other serial checks still fail
+        self.assertEqual(rc, 0, out)  # the missed reads SKIP, nothing FAILs
         self.assertNotIn('Traceback', out)
         self.assertIn('E2E pass=', out)  # it went on to the end
         # The success side of the firmware check's wording (card
@@ -381,8 +381,9 @@ class Scripts(unittest.TestCase):
         # (X.X KB/s)', 'PASS serial: download it back (X.X KB/s)',
         # 'PASS serial: delete it'), which has no host case yet: the pty's
         # working mode answers the upload only, so download and delete fail
-        # on id-only answers.  The settings backup and the core dump keep
-        # their id-only answers and fail or skip -- not asserted here; the
+        # on id-only answers.  The settings backup passes too now
+        # (test_transfers_serial_pty_backup covers it); the core dump's
+        # HTTP read misses and skips -- not asserted here; the
         # firmware leg's success wording is
         # test_transfers_serial_pty_working's, so this run carries no
         # --image.
@@ -402,9 +403,9 @@ class Scripts(unittest.TestCase):
         # the upload and the download keep their bytes and throughput in the
         # PASS name (a failed one names the status instead), the delete
         # passes, and no FAIL line for any of the three.  The settings
-        # backup's download fails and the core dump's check skips on the
-        # id-only answers they keep, so the run ends non-zero for them --
-        # not asserted here.
+        # backup passes too (covered by test_transfers_serial_pty_backup)
+        # and the core dump's check skips on the missed HTTP read --
+        # neither asserted here.
         uploaded = [l for l in out.splitlines()
                     if l.startswith('PASS serial: upload 20000 bytes to Files')]
         self.assertEqual(len(uploaded), 1, out)
@@ -417,6 +418,41 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('FAIL serial: upload', out)
         self.assertNotIn('FAIL serial: download failed', out)
         self.assertNotIn('FAIL serial: delete', out)
+
+    def test_transfers_serial_pty_backup(self):
+        # The serial settings backup's success wording on a working pty
+        # (card serial-backup-success): the line answers a download of
+        # /sys/backup/settings with a small JSON dict (base64 data, 'end',
+        # contentType 'application/json') and the restore upload with
+        # restart: false, so test_serial's two backup checks reach their
+        # success wording ('PASS serial: download the settings',
+        # 'PASS serial: restore them, no restart'); the Server answers
+        # /sys/backup/restartAfter false so the put-back check passes too.
+        # The core dump keeps its id-only answer and stays unasserted.
+        if importlib.util.find_spec('serial') is None:
+            self.skipTest('pyserial is not installed')
+        line = PtyLine(working=True)
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/backup/restartAfter': (200, 'application/json', b'false')})
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--serial', line.path,
+                                      '--serial-settle', '0', '--read-gap', '0.05')
+        finally:
+            s.stop()
+            line.stop()
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)  # it went on to the end
+        # The backup's success wording (card serial-backup-success): the
+        # download answers a JSON dict with contentType
+        # 'application/json', the restore answers restart: false, and
+        # the put-back reads the Server's false both times.  The core
+        # dump's check stays unasserted, as in the round-trip case.
+        self.assertIn('PASS serial: download the settings', out)
+        self.assertIn('PASS serial: restore them, no restart', out)
+        self.assertIn('PASS serial: restartAfter put back', out)
+        self.assertNotIn('FAIL serial: download the settings', out)
+        self.assertNotIn('FAIL serial: restore them', out)
+        self.assertNotIn('FAIL serial: restartAfter put back', out)
 
     def test_transfers_serial_shared_fifo(self):
         # The shared console (card hil-transfers-console-fd): hil owns the
