@@ -194,8 +194,12 @@ def test_backups(dev):
     if status != 200 or not isinstance(name, str):  # refused (busy on a short heap): nothing to go on with
         dev.call('/sys/backup/restartAfter', restart)
         return
-    stored = dev.value('/sys/backup/stored')
-    check('stored', name in names(stored), stored)
+    stored = get_tries(dev, '/sys/backup/stored')
+    if stored is None:
+        print('SKIP stored: the stored listing read missed, unknown '
+              'whether the backup was stored')
+    else:
+        check('stored', name in names(stored), stored)
     status, data, headers = dev.download('/sys/backup/stored/' + name + '/content')
     try:
         stored = json.loads(data) if data else None  # an empty or non-JSON body fails the check below

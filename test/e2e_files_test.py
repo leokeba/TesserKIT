@@ -210,6 +210,65 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('PASS too large', out)
         self.assertIn('DONE pass=', out)
 
+    def test_files_stored_miss_recovers(self):
+        # The 'stored' check when the first /sys/backup/stored read misses:
+        # test_backups reads it once and takes None -- a bench miss, a
+        # dropped reply or a captive portal's error page, which e2e's
+        # value() answers None for -- as "the backup is not stored", so
+        # check('stored', ...) FAILs the run exactly like the before-restore
+        # read did.  The fake serves GARBAGE first and repeats the last
+        # answer, so the first read misses and the retry answers a listing
+        # holding the saved name: the bounded retry (get_tries, in the
+        # shared test/e2e_http.py) must ride the miss out and the check
+        # PASSes.  The copy: test_files_total_miss_recovers, the same
+        # first-read-misses-then-answers shape.
+        s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"'),
+                    '/sys/backup/stored': [GARBAGE,
+                                           (200, 'application/json', b'[{"name": "2026-11-27.json"}]')]},
+                   default=GARBAGE)
+        try:
+            rc, out = self.run_script('e2e_files.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The bounded retry rides the leading miss out and reads the listing
+        # with the saved name on the retry: the check PASSes where a single
+        # read FAILed the run on the miss (the 2026-12-06-2200 shape, 'FAIL
+        # stored: None'), and no SKIP line is printed -- the value is known.
+        self.assertIn('PASS stored', out)
+        self.assertNotIn('FAIL stored:', out)  # ':' keeps 'FAIL stored name' out
+        self.assertNotIn('SKIP stored', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+
+    def test_files_stored_miss_skips(self):
+        # The 'stored' check when the /sys/backup/stored read misses every
+        # try: the route list serves GARBAGE (a 200 with a JSON content
+        # type and an HTML body, like the captive portal of
+        # 2026-12-06-2200) and repeats it, so every read of the bounded
+        # retry (get_tries, in the shared test/e2e_http.py) answers None.
+        # The listing is unknown, not empty: the check SKIPs with a line
+        # (hil logs SKIP lines, does not fail the run on them) rather than
+        # FAILing 'stored' on the miss -- before this fix the single read
+        # FAILed it.  The copy: test_files_total_miss_skips, the same
+        # every-read-misses shape.
+        s = Server({'/sys/backup/save': (200, 'application/json', b'"2026-11-27.json"'),
+                    '/sys/backup/stored': [GARBAGE]},
+                   default=GARBAGE)
+        try:
+            rc, out = self.run_script('e2e_files.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # A read that misses every retry is unknown, not absent: the check
+        # SKIPs with a line (hil logs SKIP lines, does not fail the run on
+        # them) instead of FAILing 'stored' on the miss, and no PASS line
+        # is printed -- the value is not known -- and the run goes on to
+        # the end.
+        self.assertIn('SKIP stored: the stored listing read missed', out)
+        self.assertNotIn('FAIL stored:', out)  # ':' keeps 'FAIL stored name' out
+        self.assertNotIn('PASS stored', out)
+        self.assertIn('DONE pass=', out)
+
     def test_files_before_restore_miss_recovers(self):
         # The stored-backup check when the /sys/backup/stored read after the
         # restore misses: test_backups reads it once and takes None -- a bench
