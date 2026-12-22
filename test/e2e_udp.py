@@ -11,11 +11,22 @@ others with /sys/udp/send, and writes to one of them; the first one reads
 the others through /peers. The LEDs are left off.
 """
 import json
+import os
 import sys
 import time
 
 import e2e_http as e2e
 from e2e_http import check
+
+
+def _wait_scale():
+    # E2E_WAIT_SCALE shortens the waits for host runs against fake devices
+    # that never answer (test/e2e_udp_test.py sets it to 0.1); a board run
+    # leaves it unset, so the waits stay as written.
+    try:
+        return float(os.environ.get('E2E_WAIT_SCALE', '1.0'))
+    except ValueError:
+        return 1.0
 
 
 class Device(e2e.Device):
@@ -28,7 +39,7 @@ class Device(e2e.Device):
 
 
 def wait_for(fn, timeout=5.0, step=0.05):
-    end = time.time() + timeout
+    end = time.time() + timeout * _wait_scale()
     while time.time() < end:
         v = fn()
         if v:
@@ -49,7 +60,7 @@ def read_led(dev, timeout=0.25):
     state, so the check that uses it can't be contradicted by its own detail
     (a board's HTTP server occasionally closes a reply; the next read shows
     the LED as it really is)."""
-    end = time.time() + timeout
+    end = time.time() + timeout * _wait_scale()
     v = dev.value('/led')
     while not isinstance(v, dict) and time.time() < end:
         time.sleep(0.05)
@@ -68,7 +79,7 @@ def read_name(dev, timeout=1.0):
     backlog sys-network-host-empty-reply) gets the empty value back: the
     checks that need a name leave that board out and name it by the URL's
     host instead (main)."""
-    end = time.time() + timeout
+    end = time.time() + timeout * _wait_scale()
     while True:
         v = dev.value('/sys/network/host') or dev.value('/sys/network/hostname')
         if (isinstance(v, str) and v) or time.time() >= end:
