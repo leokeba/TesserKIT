@@ -132,7 +132,7 @@ def scanned_files():
         files = []
         for d in SCAN_DIRS:
             files += sorted(p for p in (ROOT / d).rglob("*")
-                            if p.is_file() and not any(part in generated for part in p.parts))
+                            if p.is_file() and not any(part in generated for part in p.relative_to(ROOT).parts))
         return files + [ROOT / f for f in SCAN_FILES]
 
 
