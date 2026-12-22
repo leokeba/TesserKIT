@@ -10,6 +10,7 @@ No ESP-IDF, no board: the check reads the files only.
 """
 import os
 import re
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -65,6 +66,41 @@ class ExampleCmakeIncludes(unittest.TestCase):
             '; '.join(f'{path}:{line}: tesserkit_example_{helper}() without a '
                       f'preceding include of cmake/example.cmake'
                       for path, line, helper in offenders))
+
+    def test_scanner_flags_missing_and_late_includes(self):
+        # Scenario: the scan above is only as good as unincluded_callers()
+        # itself, so pin its behaviour on made-up projects in a temporary
+        # tree, where the real files cannot be changed: a call with no
+        # include at all (the bluetooth bug), a call before its include
+        # (the function is still undefined at the call), and a call with
+        # the include before it must be told apart, as must a project
+        # that calls neither helper. No ESP-IDF, no board.
+        def write(rel, text):
+            path = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(text)
+
+        with tempfile.TemporaryDirectory() as d:
+            write('examples/bad/CMakeLists.txt',
+                  'project(bad)\n'
+                  'tesserkit_example_lto()\n')
+            write('examples/late/CMakeLists.txt',
+                  'project(late)\n'
+                  'tesserkit_example_defaults(X)\n'
+                  'include("${TESSERKIT_PATH}/cmake/example.cmake")\n')
+            write('examples/good/CMakeLists.txt',
+                  'include("${TESSERKIT_PATH}/cmake/example.cmake")\n'
+                  'project(good)\n'
+                  'tesserkit_example_defaults(X)\n'
+                  'tesserkit_example_lto()\n')
+            write('test/plain/CMakeLists.txt',
+                  '# tesserkit_example_lto() is not called here\n'
+                  'project(plain)\n')
+            self.assertEqual(unincluded_callers(d), [
+                (os.path.join('examples', 'bad', 'CMakeLists.txt'), 2, 'lto'),
+                (os.path.join('examples', 'late', 'CMakeLists.txt'), 2, 'defaults'),
+            ])
 
 
 if __name__ == '__main__':
