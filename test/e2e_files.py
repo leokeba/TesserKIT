@@ -160,9 +160,13 @@ def test_files(dev):
     filler = b'f' * 64 * 1024
     got = put(dev, base + '/filler.bin', filler)
     check('filler', got[0] == 200, got)
-    used = dev.value('/sys/files/used')
+    used = get_tries(dev, '/sys/files/used')
     free = total - used if total is not None and used is not None else None
-    check('too large', free is not None and put(dev, base + '/huge.bin', b'x' * (free + 1))[0] == 413, free)
+    if free is None:
+        print('SKIP too large: the used read missed, unknown how much '
+              'room is free')
+    else:
+        check('too large', put(dev, base + '/huge.bin', b'x' * (free + 1))[0] == 413, free)
     listing = ls(dev, base)
     check('nothing left behind', listing is not None and 'huge.bin' not in names(listing), listing)
     dev.call('/sys/files/delete', base + '/filler.bin')

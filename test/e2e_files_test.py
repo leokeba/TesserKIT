@@ -145,6 +145,71 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('PASS total', out)
         self.assertIn('DONE pass=', out)
 
+    def test_files_too_large_miss_recovers(self):
+        # The 'too large' check when the /sys/files/used read misses:
+        # test_files reads it once and takes None -- a bench miss, a dropped
+        # reply or a captive portal's error page, which e2e's value()
+        # answers None for -- as "no free room", so check('too large', ...)
+        # FAILs the run exactly like the total read did.  The fake serves
+        # GARBAGE first and repeats the last answer, so the first used read
+        # misses and the retry answers 1000 against a total of 400000: the
+        # bounded retry (get_tries, in the shared test/e2e_http.py) must
+        # ride the miss out and the huge upload is refused 413, so the
+        # check PASSes.  The huge upload's name carries a timestamp, so
+        # on_write installs its 413 reply for the exact path as it arrives.
+        # The copy: test_files_total_miss_recovers, the same shape.
+        s = None
+
+        def on_write(path, method, body):
+            if path.endswith('/huge.bin'):
+                s.routes[path] = (413, 'application/json', b'{}')
+
+        s = Server({'/sys/files/total': (200, 'application/json', b'400000'),
+                    '/sys/files/used': [GARBAGE, (200, 'application/json', b'1000')]},
+                   default=GARBAGE, on_write=on_write)
+        try:
+            rc, out = self.run_script('e2e_files.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The bounded retry rides the leading miss out and reads 1000 on
+        # the retry: the check PASSes where a single read FAILed the run on
+        # the miss (the 2026-12-06-2200 shape, 'FAIL too large: None'), and
+        # no SKIP line is printed -- the value is known.
+        self.assertIn('PASS too large', out)
+        self.assertNotIn('FAIL too large', out)
+        self.assertNotIn('SKIP too large', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+
+    def test_files_too_large_miss_skips(self):
+        # The 'too large' check when the /sys/files/used read misses every
+        # try: the route list serves GARBAGE (a 200 with a JSON content
+        # type and an HTML body, like the captive portal of
+        # 2026-12-06-2200) and repeats it, so every read of the bounded
+        # retry (get_tries, in the shared test/e2e_http.py) answers None.
+        # The free room is unknown, not zero: the check SKIPs with a line
+        # (hil logs SKIP lines, does not fail the run on them) rather than
+        # FAILing 'too large' on the miss -- before this fix the single
+        # read FAILed it.  The copy: test_files_total_miss_skips, the same
+        # every-read-misses shape.
+        s = Server({'/sys/files/total': (200, 'application/json', b'400000'),
+                    '/sys/files/used': [GARBAGE]},
+                   default=GARBAGE)
+        try:
+            rc, out = self.run_script('e2e_files.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # A read that misses every retry is unknown, not absent: the check
+        # SKIPs with a line (hil logs SKIP lines, does not fail the run on
+        # them) instead of FAILing 'too large' on the miss, and no PASS
+        # line is printed -- the value is not known -- and the run goes on
+        # to the end.
+        self.assertIn('SKIP too large: the used read missed', out)
+        self.assertNotIn('FAIL too large', out)
+        self.assertNotIn('PASS too large', out)
+        self.assertIn('DONE pass=', out)
+
     def test_files_before_restore_miss_recovers(self):
         # The stored-backup check when the /sys/backup/stored read after the
         # restore misses: test_backups reads it once and takes None -- a bench
