@@ -468,5 +468,36 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('PASS mounted', out)
         self.assertIn('DONE pass=', out)
 
+    def test_files_leftover_cleanup_selects_soak_and_gwtest(self):
+        # Other cards leave blobs on the shared filesystem: a soak run's
+        # /soak/loop.bin (128 KB) and a gateway test's /gwtest.bin (64 KB)
+        # took gledopto-c to 245,760/393,216 B used on 2026-12-22, so the
+        # 100 KB blob in test_files (test/e2e_files.py:124) was correctly
+        # refused 413 by the 64 KB settings reserve (src/tesserkit/files.h:91)
+        # and 5 checks failed. The copy: test_files_total_miss_recovers, the
+        # same first-read-then-assert shape, but this case is a host case
+        # against the pure selection helper in e2e_files.py: a root listing
+        # holding soak/gwtest leftovers beside this run's own entries must
+        # select only the soak*/gwtest* top-level names, in listing order,
+        # for cleanup before the 100 KB upload; a missing listing selects
+        # nothing (unknown is not "everything is a leftover").
+        import e2e_files  # noqa: PLC2701  (the script under test, next to this file)
+        listing = [{'name': 'soak', 'dir': True},
+                   {'name': 'gwtest.bin', 'dir': False},
+                   {'name': 'keep.bin', 'dir': False},
+                   {'name': 'e2e-123', 'dir': True},
+                   {'name': 'soak-2', 'dir': False},
+                   {'name': 'gwtest-foo', 'dir': False}]
+        self.assertEqual(e2e_files.leftover_names(listing),
+                         ['soak', 'gwtest.bin', 'soak-2', 'gwtest-foo'])
+        self.assertEqual(e2e_files.leftover_names(None), [])
+        self.assertEqual(e2e_files.leftover_names([]), [])
+        # Glob prefixes: the bare names match, shorter or differently-cased
+        # names do not, and malformed entries are skipped, not crashed on.
+        self.assertEqual(e2e_files.leftover_names(
+            [{'name': 'soak'}, {'name': 'gwtest'}, {'name': 'gwt'},
+             {'name': 'Soak'}, {'name': 'soak2'}, {'dir': True}, {'name': 7}]),
+            ['soak', 'gwtest', 'soak2'])
+
 if __name__ == '__main__':
     unittest.main()

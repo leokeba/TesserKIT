@@ -6,8 +6,9 @@ Usage:
 
 The device runs examples/idf/full (Files on partitions/tesserkit_4mb_files.csv,
 Backup). The test leaves the filesystem as it found it, but for the stored
-backups it makes, which it deletes, and before-restore, which a restore
-leaves. It restores the settings it saved first, with restartAfter off, so
+backups it makes, which it deletes, before-restore, which a restore
+leaves, and other cards' top-level soak*/gwtest* leftovers, which it
+removes before the 100 KB upload (see clean_leftovers). It restores the settings it saved first, with restartAfter off, so
 the device doesn't restart.
 """
 import argparse
@@ -93,6 +94,46 @@ def put(dev, path, data):
     return dev.upload(FILE, data, path)
 
 
+# Top-level names other cards leave behind on a shared filesystem: a soak
+# run's `soak` folder and a gateway test's `gwtest*` files. They are not
+# this run's, and they fill the partition the 100 KB upload below needs.
+LEFTOVER_PREFIXES = ('soak', 'gwtest')
+
+
+def leftover_names(listing):
+    """The top-level names in `listing` other cards left behind (soak*/gwtest*).
+
+    In listing order, duplicates kept as listed; a missing listing selects
+    nothing -- unknown is not "everything is a leftover".
+    """
+    if not listing:
+        return []
+    return [e['name'] for e in listing
+            if isinstance(e, dict) and isinstance(e.get('name'), str)
+            and e['name'].startswith(LEFTOVER_PREFIXES)]
+
+
+def clean_leftovers(dev):
+    """Delete other cards' top-level soak*/gwtest* entries; log what was removed.
+
+    Returns the names deleted (status 200). A root listing that misses
+    leaves the filesystem as found: unknown is not permission to delete.
+    """
+    listing = ls(dev, '/')
+    if listing is None:
+        print('     leftover cleanup: root listing missed, leaving filesystem as found')
+        return []
+    removed = []
+    for name in leftover_names(listing):
+        status = dev.call('/sys/files/delete', '/' + name)[0]
+        if status == 200:
+            removed.append(name)
+            print(f'     leftover cleanup: removed /{name}')
+        else:
+            print(f'     leftover cleanup: could not remove /{name} (status {status})')
+    return removed
+
+
 def test_files(dev):
     print('-- files')
     # A bench miss -- a dropped reply, a captive portal's error page -- answers
@@ -119,6 +160,12 @@ def test_files(dev):
     check('mkdir', dev.call('/sys/files/mkdir', base)[0] == 200)
     check('mkdir taken', dev.call('/sys/files/mkdir', base)[0] == 422)
     check('listed folder', (entry(dev, '/', base[1:]) or {}).get('dir') is True, ls(dev, '/'))
+
+    # Other cards' leftovers (a soak run's 128 KB /soak/loop.bin, a gateway
+    # test's 64 KB /gwtest.bin) fill the partition: on 2026-12-22 gledopto-c
+    # had 245,760/393,216 B used, and the 100 KB blob below was correctly
+    # refused 413 by the 64 KB settings reserve. Clear them first.
+    clean_leftovers(dev)
 
     # A file of several transfer pieces, timed both ways.
     blob = os.urandom(100 * 1024)
