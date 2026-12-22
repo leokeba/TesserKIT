@@ -1157,7 +1157,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
   mountPeers *(p)       boolean (default true): the nodes found on the networks under /peers (at the next restart)
   restartNeeded         hidden; restartWarning, a warning callout while it is true
   send                  action {path, value, to}: a write to every node of the networks at once, or to one
-  status/               running; sent, received, retransmits, failed, dropped, requests, restarts (advanced): dropped counts the datagrams that arrived but were dropped — malformed or headerless, or a new node with no room — which received does not count, and requests the framed requests served
+  status/               running; sent, received, retransmits, failed, dropped, requests, restarts, calls, callsFull, callsPeak (advanced): dropped counts the datagrams that arrived but were dropped — malformed or headerless, or a new node with no room — which received does not count, requests the framed requests served, and calls, callsFull and callsPeak the endpoint's call table (in flight, refused when full, the peak)
   restarts              the transport restarts since the boot: a port or interfaces change, or the bound interface's address changing, ends and begins the transport again (the first start and an enabled change are not restarts)
 ```
 

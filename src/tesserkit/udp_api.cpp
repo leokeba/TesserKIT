@@ -151,6 +151,33 @@ void UdpApi::describe(tesser::Object& o) {
         .doc("Times the transport was ended and begun again: a port or interfaces change, or the bound "
              "interface's address changing")
         .ui("advanced");
+    // The link's endpoint call table (TesserAPI's DatagramEndpoint): the calls
+    // in flight, the ones refused because the table was full (maxCalls), and
+    // the most in flight at once. The refusals are silent, so these are the
+    // only view a running board has of the call table's fullness. Read when
+    // asked: they move with the traffic, and are not part of the refresh()'s
+    // change check.
+    st.value("calls", [this] {
+            tesser::UdpLink* l = link();
+            return l ? static_cast<uint32_t>(l->endpoint().pendingCalls()) : 0u;
+        })
+        .label("Calls in flight")
+        .doc("The endpoint's calls in flight to the nodes nearby")
+        .ui("advanced");
+    st.value("callsFull", [this] {
+            tesser::UdpLink* l = link();
+            return l ? l->endpoint().stats().callsFull : 0u;
+        })
+        .label("Calls refused")
+        .doc("Calls refused because the call table was full (maxCalls)")
+        .ui("advanced");
+    st.value("callsPeak", [this] {
+            tesser::UdpLink* l = link();
+            return l ? l->endpoint().stats().callsPeak : 0u;
+        })
+        .label("Peak calls in flight")
+        .doc("The most calls the endpoint has had in flight at once")
+        .ui("advanced");
 }
 
 void UdpApi::start() {

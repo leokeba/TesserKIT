@@ -192,6 +192,36 @@ TEST(udp_status_counts_served_requests) {
     CHECK_EQ(r.value("/sys/udp/status/requests"), "1");
 }
 
+// The endpoint's call table is nowhere in the status either: DatagramEndpoint
+// counts the calls in flight, the ones refused because the table was full
+// (maxCalls) and the peak in flight, reachable through
+// UdpLink::endpoint(), but /sys/udp/status did not show them — so a full
+// table, whose refusals are silent, could not be told from a quiet network.
+// Fill the table past maxCalls (2) with requests to a peer that never
+// answers, then read calls, callsPeak and callsFull back from the status.
+TEST(udp_status_shows_call_table) {
+    UdpRig r;
+    // The endpoint's call table holds two calls (maxCalls).
+    r.udp.maxCalls(2);
+    r.online();
+    // Requests to a node that never answers stay in flight: the fake link
+    // keeps the datagrams and nothing replies to them.
+    auto noReply = [](Status, JsonVariantConst) {};
+    CHECK(r.link()->endpoint().request(ip(200), Op::Get, "/lamp/on", "", noReply));
+    CHECK(r.link()->endpoint().request(ip(200), Op::Get, "/lamp/on", "", noReply));
+    // The table is full: the next call is refused without taking a slot,
+    // and counted.
+    CHECK(!r.link()->endpoint().request(ip(200), Op::Get, "/lamp/on", "", noReply));
+    // The status object shows the endpoint's counters through the tree: the
+    // two in flight, the refusal (callsFull, one here), and the peak (= 2).
+    CHECK_EQ(r.value("/sys/udp/status/calls"), "2");
+    CHECK_EQ(r.value("/sys/udp/status/callsPeak"), "2");
+    const std::string full = r.value("/sys/udp/status/callsFull");
+    if (CHECK(!full.empty() && full[0] >= '0' && full[0] <= '9')) {  // the value exists
+        CHECK(std::stoi(full) >= 1);
+    }
+}
+
 // A device with an admin account: no longer open to everyone (DESIGN.md
 // section 5.7), so the nodes' level applies.
 struct LockedRig : UdpRig {
