@@ -900,6 +900,161 @@ def test_repo(repo, filt=None, gcc=False):
     return rc
 
 
+# ---- tk check --affected -----------------------------------------------------
+# The ctest cases a change can reach, against origin/main. A file the mapping
+# does not know (or any CMake file, deps.lock, or no change at all) falls back
+# to everything: --affected must never run less than it should without saying
+# so. The case names come from the build's own add_test() calls, so a renamed
+# case falls back instead of silently matching nothing.
+
+def ctest_cases(path):
+    """The add_test(NAME ...) cases of every CMakeLists.txt under path
+    (build/, managed_components/ and .git excluded), in first-seen order."""
+    found = []
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d not in ('build', 'managed_components', '.git', '__pycache__')]
+        if 'CMakeLists.txt' not in files:
+            continue
+        text = open(os.path.join(root, 'CMakeLists.txt'), errors='replace').read()
+        # foreach(s device dmx ...) add_test(NAME e2e_${s} ...) registers one
+        # case per item: expand ${var} before collecting, or the loop's
+        # cases never appear and every e2e change falls back.
+        loops = {m.group(1): m.group(2).split() for m in re.finditer(r'foreach\((\w+)\s+([^)]+)\)', text)}
+        for m in re.finditer(r'add_test\s*\(\s*NAME\s+([^\s)]+)', text):
+            name = m.group(1)
+            for var, items in loops.items():
+                if '${' + var + '}' in name:
+                    for item in items:
+                        expanded = name.replace('${' + var + '}', item)
+                        if expanded not in found:
+                            found.append(expanded)
+                    name = None
+                    break
+            if name and name not in found:
+                found.append(name)
+    return found
+
+
+def changed_files(path):
+    """Files changed against origin/main: committed, staged and unstaged
+    (`git diff origin/main`) plus untracked ones. None when origin/main is
+    not there (no base to diff against)."""
+    p = subprocess.run(['git', 'diff', '--name-only', 'origin/main'], cwd=path,
+                       capture_output=True, text=True)
+    if p.returncode:
+        return None
+    files = {ln for ln in p.stdout.splitlines() if ln}
+    p = subprocess.run(['git', 'ls-files', '--others', '--exclude-standard'], cwd=path,
+                       capture_output=True, text=True)
+    if p.returncode:
+        return None
+    files |= {ln for ln in p.stdout.splitlines() if ln}
+    return sorted(files)
+
+
+def affected_mapping(name, files, all_cases):
+    """(cases, reasons) for changed `files`, or None to run everything.
+
+    cases are ctest case names, except the sentinels '__bridge__' (TesserUI's
+    bridge, node --test) and '__web__' (TesserUI's web, pnpm test) when only
+    that part changed. reasons: one (file, why) per file, printed with the
+    plan so a skipped case is never silent."""
+    if not files or not all_cases:
+        return None
+
+    if name == 'TesserKIT':
+        reasons, cases = [], []
+        for f in sorted(files):
+            base = os.path.basename(f)
+            if base == 'CMakeLists.txt' or f.startswith('cmake/') or f == 'deps.lock' \
+                    or f.startswith('examples/'):
+                return None
+            m = re.fullmatch(r'test/e2e_([a-z]+)(?:_test)?\.py', f)
+            if f in ('test/e2e_http.py', 'test/e2e_fakes.py'):
+                picked = [c for c in all_cases if c.startswith('e2e_')]
+                why = 'shared by every e2e case'
+            elif m:
+                picked, why = [f'e2e_{m.group(1)}'], 'its own e2e case'
+            elif f in ('test/hil.py', 'test/hil_test.py'):
+                picked, why = ['hil'], 'hil.py'
+            elif f == 'test/tk_test.py':
+                picked, why = ['tk', 'hil'], 'hil_test imports tk_test'
+            elif f == 'scripts/tk.py':
+                picked, why = ['tk', 'hil'], 'hil.py imports tk'
+            elif f == 'scripts/arduino_check.sh':
+                picked, why = ['arduino_check'], 'arduino_check.sh'
+            elif f == 'test/arduino_check_test.py':
+                picked, why = ['arduino_check'], 'arduino_check_test'
+            elif f == 'test/spec_refs.py':
+                picked, why = ['spec_refs', 'spec_refs_fallback'], 'spec_refs.py'
+            elif f == 'test/spec_refs_test.py':
+                picked, why = ['spec_refs_fallback'], 'spec_refs_test'
+            elif f == 'test/example_cmake_test.py':
+                picked, why = ['example_cmake'], 'example_cmake_test'
+            elif f == 'test/size_delta_test.py':
+                picked, why = ['size_delta'], 'size_delta_test'
+            elif f == 'test/firmware_step_test.py':
+                picked, why = ['firmware_step'], 'firmware_step_test'
+            elif f == 'test/e2e_scripts_test.py':
+                picked, why = ['e2e_scripts_help'], 'e2e_scripts_test'
+            elif f.startswith('src/') or (f.startswith('test/') and f.endswith(('.cpp', '.h'))):
+                picked, why = ['tesserkit_tests', 'tesserkit_fixtures'], 'C++ sources/tests'
+            elif f.startswith('docs/'):
+                picked, why = ['spec_refs'], 'DESIGN.md references'
+            else:
+                return None
+            if any(c not in all_cases for c in picked):
+                return None
+            cases += [c for c in picked if c not in cases]
+            reasons.append((f, why))
+        return cases, reasons
+    # Other repositories: one C++ binary (TesserAPI, NowTP), or TesserUI's
+    # three, so a source change runs every ctest case. Only a change wholly
+    # inside TesserUI's bridge/ or web/ skips the rest: plainly unrelated.
+    if any(os.path.basename(f) == 'CMakeLists.txt' or f.startswith('cmake/') or f == 'deps.lock'
+           for f in files):
+        return None
+    if name == 'TesserUI' and all(f.startswith('bridge/') for f in files):
+        return ['__bridge__'], [(f, 'bridge only: node tests') for f in sorted(files)]
+    if name == 'TesserUI' and all(f.startswith('web/') for f in files):
+        return ['__web__'], [(f, 'web only: pnpm test') for f in sorted(files)]
+    return list(all_cases), [(f, 'single C++ test binary: every case') for f in sorted(files)]
+
+
+def ctest_pattern(cases):
+    """An anchored ctest -R pattern: a substring match could pick a case that
+    was not asked for, and `ctest` exits 0 when nothing matches."""
+    return '^(' + '|'.join(re.escape(c) for c in cases) + ')$'
+
+
+def selected_cases(build, pattern):
+    """The case names `ctest -N -R <pattern>` lists in build (empty if none)."""
+    p = subprocess.run(['ctest', '--test-dir', build, '-N', '-R', pattern],
+                       capture_output=True, text=True)
+    return [ln.split(':', 1)[1].strip() for ln in p.stdout.splitlines()
+            if re.match(r'\s*Test\s+#\d+:', ln)]  # ctest pads: "Test  #9:"
+
+
+def test_repo_cases(path, cases):
+    """Build, then run only `cases` (ctest case names). Fails when ctest
+    selects anything other than exactly those cases: `ctest` alone exits 0
+    on an empty match, which must not pass."""
+    name = repo_label(path)
+    build = os.path.join(path, 'build')
+    for cmd, what in ((['cmake', '-S', '.', '-B', build, '-Wno-dev', *cmake_extra()], 'configure'),
+                      (['cmake', '--build', build, '-j'], 'build')):
+        if run(cmd, path, f'{name} host {what}'):
+            return 1
+    pattern = ctest_pattern(cases)
+    got = selected_cases(build, pattern)
+    if sorted(got) != sorted(cases):
+        say(f'{name} host tests, affected: ctest selected {got}, expected {sorted(cases)}: '
+            'running nothing rather than passing on an empty match')
+        return 1
+    return run(['ctest', '--test-dir', build, f'-j{CTEST_JOBS}', '--output-on-failure', '-R', pattern],
+               path, f'{name} host tests, affected: {", ".join(cases)}')
+
+
 def tracked(path, *patterns):
     p = subprocess.run(['git', 'ls-files', '-z', '--', *patterns], cwd=path, capture_output=True)
     return [f for f in p.stdout.decode().split('\0') if f]
@@ -1023,6 +1178,30 @@ def cmd_check(a):
         os.chmod(hook, 0o755)
         say(f'{hook}: `tk check --quick` runs before each push (`git push --no-verify` skips it)')
         return
+    if getattr(a, 'affected', False):
+        # --affected is a --quick run (lint, then the reachable cases): the
+        # full suite, GCC 14 and the Xtensa check still run on the finished
+        # branch, as the runner checks it. It never runs less silently: the
+        # plan prints which cases were chosen and why, or "everything".
+        if not a.quick:
+            say('--- --affected: lint and affected host tests only (the full suite runs on the finished branch)')
+        files = changed_files(path)
+        plan = affected_mapping(repo_label(path), files, ctest_cases(path)) if files else None
+        if plan is None:
+            why = 'no origin/main to diff against' if files is None else \
+                'no changed files' if not files else 'a changed file the mapping does not know, a CMake file or deps.lock'
+            say(f'--- affected: everything ({why})')
+            steps = [('lint', lambda: lint_repo(path)), ('host tests (everything)', lambda: test_repo(path))]
+        else:
+            cases, reasons = plan
+            for f, why in reasons:
+                say(f'--- affected: {f}: {why}')
+            say(f'--- affected: {", ".join(cases)}')
+            steps = [('lint', lambda: lint_repo(path)),
+                     ('affected host tests', lambda: run_affected(path, cases))]
+        failed = [n for n, fn in steps if fn()]
+        say(f'check {repo_label(path)}: ' + ('failed: ' + ', '.join(failed) if failed else 'all passed'))
+        sys.exit(1 if failed else 0)
     steps = [('lint', lambda: lint_repo(path)), ('host tests', lambda: test_repo(path))]
     if not a.quick:
         steps += [('host tests, gcc:14', lambda: test_repo(path, gcc=True))]
@@ -1035,6 +1214,33 @@ def cmd_check(a):
     failed = [n for n, fn in steps if fn()]
     say(f'check {repo_label(path)}: ' + ('failed: ' + ', '.join(failed) if failed else 'all passed'))
     sys.exit(1 if failed else 0)
+
+
+def run_affected(path, cases):
+    """The affected plan's test step: ctest cases via test_repo_cases, or
+    TesserUI's bridge/web-only sentinels. A missing node/pnpm falls back to
+    the whole suite rather than skipping the part that did change."""
+    if cases == ['__bridge__']:
+        if not shutil.which('node'):
+            say('--- affected: no node: running everything instead')
+            return test_repo(path)
+        return run(['node', '--test', 'test/*.test.mjs'], os.path.join(path, 'bridge'),
+                   'TesserUI bridge tests (affected)')
+    if cases == ['__web__']:
+        if not shutil.which('pnpm'):
+            say('--- affected: no pnpm: running everything instead')
+            return test_repo(path)
+        return test_repo_web(path)
+    return test_repo_cases(path, cases)
+
+
+def test_repo_web(path):
+    """TesserUI's web tests alone (pnpm install first if needed)."""
+    web = os.path.join(path, 'web')
+    if not os.path.isdir(os.path.join(web, 'node_modules')):
+        if run(['pnpm', 'install', '--frozen-lockfile'], web, 'TesserUI: pnpm install'):
+            return 1
+    return run(['pnpm', 'test'], web, 'TesserUI web tests (affected)')
 
 
 # ---- Wi-Fi, updates, logs ---------------------------------------------------
@@ -2201,6 +2407,9 @@ def main():
     p = sub.add_parser('check', help='before pushing: lint, host tests, gcc:14, the Xtensa syntax check')
     p.add_argument('repo', nargs='?', help='TesserKIT (default), TesserAPI, NowTP, or a path')
     p.add_argument('--quick', action='store_true', help='lint and host tests only')
+    p.add_argument('--affected', action='store_true',
+                   help='lint, then only the host tests the changes against origin/main can reach '
+                        '(everything, said aloud, when a change is not mapped)')
     p.add_argument('--install-hook', action='store_true', help='run `tk check --quick` before each git push')
     p.set_defaults(fn=cmd_check)
 

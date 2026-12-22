@@ -30,6 +30,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
@@ -1018,6 +1019,140 @@ class FleetBridge(unittest.TestCase):
         self.assertIn('last chunk', msg)
         offsets = [c['offset'] for c in bridge.calls if 'offset' in c]
         self.assertEqual(offsets, [0, 1000, 2000])
+
+ALL_CASES = ['tesserkit_tests', 'tesserkit_fixtures', 'e2e_http', 'e2e_device',
+             'e2e_dmx', 'e2e_ethernet', 'e2e_files', 'e2e_github', 'e2e_power',
+             'e2e_secure', 'e2e_services', 'e2e_transfers', 'e2e_udp', 'hil', 'tk',
+             'arduino_check', 'spec_refs', 'spec_refs_fallback', 'example_cmake',
+             'e2e_scripts_help', 'size_delta', 'firmware_step']
+
+
+class AffectedMapping(unittest.TestCase):
+    """tk check --affected's mapping from changed files to ctest cases.
+
+    The cases are the real add_test names from CMakeLists.txt (ALL_CASES);
+    the mapping must never pick a case the build does not register, and any
+    file it does not know must fall back to everything (None)."""
+
+    def map(self, files, name='TesserKIT', cases=None):
+        got = tk.affected_mapping(name, files, ALL_CASES if cases is None else cases)
+        return None if got is None else got[0]
+
+    def test_e2e_script_and_its_test_run_its_own_case(self):
+        self.assertEqual(self.map(['test/e2e_udp.py']), ['e2e_udp'])
+        self.assertEqual(self.map(['test/e2e_udp_test.py']), ['e2e_udp'])
+        self.assertEqual(self.map(['test/e2e_device.py', 'test/e2e_dmx_test.py']),
+                         ['e2e_device', 'e2e_dmx'])
+
+    def test_shared_e2e_helpers_run_every_e2e_case(self):
+        # Every e2e_*_test.py imports e2e_fakes, and every e2e_*.py imports
+        # e2e_http (hil.py too, via e2e_http and tk).
+        for f in ('test/e2e_http.py', 'test/e2e_fakes.py'):
+            got = self.map([f])
+            self.assertEqual(got, [c for c in ALL_CASES if c.startswith('e2e_')])
+
+    def test_hil_tk_and_spec_refs_dependencies(self):
+        self.assertEqual(self.map(['test/hil.py']), ['hil'])
+        self.assertEqual(self.map(['test/hil_test.py']), ['hil'])
+        self.assertEqual(self.map(['test/tk_test.py']), (['tk', 'hil']))  # hil_test imports tk_test
+        self.assertEqual(self.map(['scripts/tk.py']), (['tk', 'hil']))     # hil.py imports tk
+        self.assertEqual(self.map(['scripts/arduino_check.sh']), ['arduino_check'])
+        self.assertEqual(self.map(['test/spec_refs.py']), (['spec_refs', 'spec_refs_fallback']))
+        self.assertEqual(self.map(['test/spec_refs_test.py']), ['spec_refs_fallback'])
+        self.assertEqual(self.map(['docs/DESIGN.md']), ['spec_refs'])
+
+    def test_cpp_sources_run_the_cpp_binaries(self):
+        self.assertEqual(self.map(['src/tesserkit/device.cpp']),
+                         ['tesserkit_tests', 'tesserkit_fixtures'])
+        self.assertEqual(self.map(['test/mqtt_cases.h']),
+                         ['tesserkit_tests', 'tesserkit_fixtures'])
+        self.assertEqual(self.map(['test/test_main.cpp']),
+                         ['tesserkit_tests', 'tesserkit_fixtures'])
+
+    def test_unknown_cmake_and_deps_lock_run_everything(self):
+        for files in ([], ['README.md'], ['CMakeLists.txt'], ['cmake/example.cmake'],
+                      ['deps.lock'], ['examples/idf/full/main/main.cpp'],
+                      ['test/bench.py'], ['scripts/pin.sh'], ['.github/workflows/release.yml']):
+            self.assertIsNone(self.map(files), files)
+
+    def test_case_not_in_the_build_falls_back(self):
+        self.assertIsNone(self.map(['test/e2e_udp.py'], cases=['tesserkit_tests']))
+
+    def test_other_repos_run_all_ctest_except_tesserui_parts(self):
+        self.assertEqual(self.map(['src/tesser/api.cpp'], name='TesserAPI'), ALL_CASES)
+        self.assertIsNone(self.map(['CMakeLists.txt'], name='TesserAPI'))
+        self.assertEqual(self.map(['bridge/bridge.mjs'], name='TesserUI', cases=['tesserui_tests']),
+                         ['__bridge__'])
+        self.assertEqual(self.map(['web/src/main.ts'], name='TesserUI', cases=['tesserui_tests']),
+                         ['__web__'])
+        self.assertEqual(self.map(['src/tesserui/x.cpp'], name='TesserUI', cases=['tesserui_tests']),
+                         ['tesserui_tests'])
+
+
+class CtestCases(unittest.TestCase):
+    def test_foreach_expands_into_one_case_per_item(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, 'CMakeLists.txt'), 'w').write(
+                'add_test(NAME tesserkit_tests COMMAND tesserkit_tests)\n'
+                'foreach(s device dmx udp)\n'
+                '    add_test(NAME e2e_${s} COMMAND test.py)\n'
+                'endforeach()\n')
+            self.assertEqual(tk.ctest_cases(d),
+                             ['tesserkit_tests', 'e2e_device', 'e2e_dmx', 'e2e_udp'])
+
+    def test_build_and_managed_components_are_skipped(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'build'))
+            open(os.path.join(d, 'build', 'CMakeLists.txt'), 'w').write('add_test(NAME bogus COMMAND x)\n')
+            open(os.path.join(d, 'CMakeLists.txt'), 'w').write('add_test(NAME real COMMAND x)\n')
+            self.assertEqual(tk.ctest_cases(d), ['real'])
+
+
+class AffectedGit(unittest.TestCase):
+    def test_changed_files_unions_committed_staged_unstaged_untracked(self):
+        with tempfile.TemporaryDirectory() as d:
+            def git(*a):
+                subprocess.run(['git', *a], cwd=d, check=True, capture_output=True)
+            git('init', '-q', '-b', 'main')
+            git('config', 'user.email', 't@t'); git('config', 'user.name', 't')
+            open(os.path.join(d, 'a.txt'), 'w').write('1\n')
+            git('add', '.'); git('commit', '-qm', 'base')
+            git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+            open(os.path.join(d, 'a.txt'), 'w').write('2\n')          # unstaged
+            open(os.path.join(d, 'b.txt'), 'w').write('b\n')
+            git('add', 'b.txt')                                        # staged
+            git('commit', '-qm', 'work')                               # committed
+            open(os.path.join(d, 'c.txt'), 'w').write('c\n')           # untracked
+            self.assertEqual(sorted(tk.changed_files(d)), ['a.txt', 'b.txt', 'c.txt'])
+
+    def test_changed_files_without_origin_main_is_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(tk.changed_files(d))
+
+
+class AffectedCtest(unittest.TestCase):
+    def test_pattern_is_anchored(self):
+        self.assertEqual(tk.ctest_pattern(['e2e_udp', 'hil']), r'^(e2e_udp|hil)$')
+
+    def test_selected_cases_parses_ctest_N(self):
+        def fake_run(cmd, **kw):
+            class R: pass
+            r = R(); r.returncode = 0
+            r.stdout = 'Test project /b\n  Test  #9: e2e_udp\n  Test #11: hil\n'
+            return r
+        with unittest.mock.patch.object(tk.subprocess, 'run', fake_run):
+            self.assertEqual(tk.selected_cases('/b', r'^(e2e_udp|hil)$'), ['e2e_udp', 'hil'])
+
+    def test_test_repo_cases_fails_when_nothing_is_selected(self):
+        with tempfile.TemporaryDirectory() as d:
+            bindir = os.path.join(d, 'bin'); os.makedirs(bindir)
+            for name, body in (('cmake', "#!/bin/sh\nexit 0\n"),
+                               ('ctest', "#!/bin/sh\necho 'No tests were found!!!'\nexit 0\n")):
+                p = os.path.join(bindir, name); open(p, 'w').write(body); os.chmod(p, 0o755)
+            repo = os.path.join(d, 'repo'); os.makedirs(os.path.join(repo, 'src', 'tesserkit'))
+            with unittest.mock.patch.dict(os.environ, {'PATH': bindir + os.pathsep + os.environ['PATH']}):
+                self.assertEqual(tk.test_repo_cases(repo, ['e2e_nope']), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
