@@ -5,6 +5,7 @@ import io
 import os
 import subprocess
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -16,9 +17,32 @@ import e2e_power  # noqa: E402
 
 class Scripts(unittest.TestCase):
     def run_script(self, *args, timeout=120):
+        # Host runs sit out wait_for's timeouts against fake devices that
+        # never answer: scale them to a tenth; board runs keep the defaults.
+        env = os.environ.copy()
+        env['E2E_WAIT_SCALE'] = '0.1'
         p = subprocess.run([sys.executable, os.path.join(HERE, args[0])] + list(args[1:]),
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           timeout=timeout, env=env)
         return p.returncode, p.stdout
+
+    def test_wait_for_scales_with_env(self):
+        # wait_for honours E2E_WAIT_SCALE: a never-true check with a 5 s
+        # timeout at 0.1 gives up after about half a second, not 5 s.
+        old = os.environ.get('E2E_WAIT_SCALE')
+        os.environ['E2E_WAIT_SCALE'] = '0.1'
+        try:
+            start = time.time()
+            self.assertIsNone(e2e_power.wait_for(lambda: None, timeout=5.0))
+            self.assertLess(time.time() - start, 2.0)
+            start = time.time()
+            e2e_power.sleep(1.0)
+            self.assertLess(time.time() - start, 0.5)
+        finally:
+            if old is None:
+                del os.environ['E2E_WAIT_SCALE']
+            else:
+                os.environ['E2E_WAIT_SCALE'] = old
 
     def assert_failed_cleanly(self, rc, out, path):
         self.assertNotEqual(rc, 0, out)

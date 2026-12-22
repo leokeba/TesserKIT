@@ -18,6 +18,7 @@ gone between runs. The device sleeps once, for a few seconds.
 """
 import argparse
 import json
+import os
 import socket
 import sys
 import threading
@@ -28,14 +29,28 @@ import e2e_http as e2e
 from e2e_http import check, field, mqtt_begin, mqtt_end
 
 
+def _wait_scale():
+    # E2E_WAIT_SCALE shortens the waits for host runs against fake devices
+    # that never stream (test/e2e_power_test.py sets it to 0.1); a board run
+    # leaves it unset, so the waits stay as written.
+    try:
+        return float(os.environ.get('E2E_WAIT_SCALE', '1.0'))
+    except ValueError:
+        return 1.0
+
+
 def wait_for(fn, timeout=5.0, step=0.2):
-    end = time.time() + timeout
+    end = time.time() + timeout * _wait_scale()
     while time.time() < end:
         v = fn()
         if v:
             return v
         time.sleep(step)
     return fn()
+
+
+def sleep(seconds):
+    time.sleep(seconds * _wait_scale())
 
 
 class Stream:
@@ -134,7 +149,7 @@ def test_log(dev):
     # discovery's: unreadable settings, or a run left pointing here, mean
     # off at the end; found uri, enabled and prefix come back.
     s = Stream(dev, '/sys/log')
-    time.sleep(0.5)
+    sleep(0.5)
     token = mqtt_begin(dev, 'mqtt://nowhere.invalid:1883',
                        ours=('mqtt://nowhere.invalid:1883', 'mqtt://nowhere.invalid'), name='log')
     got = wait_for(lambda: [e for e in s.take() if isinstance(e, str)] or None, timeout=20)
@@ -224,7 +239,7 @@ def test_sleep(dev):
     check('sleep_bad_pin', dev.set('/sys/sleep/wakePin', 6) == 422)  # flash pins can't wake it
     dev.set('/sys/sleep/wakePin', pin)
     dev.set('/led/on', True)
-    time.sleep(2.5)  # saved
+    sleep(2.5)  # saved
     t = time.time()
     accepted = dev.set('/sys/sleep/sleep', 8) == 200
     check('sleep_accepted', accepted)
@@ -272,7 +287,7 @@ def test_battery(dev):
     check('battery_voltage', isinstance(voltage, (int, float)) and voltage >= 0, bat)
     samples = []
     for _ in range(5):
-        time.sleep(1.1)
+        sleep(1.1)
         v = dev.value('/sys/battery/voltage')
         if v is not None:
             samples.append(v)
