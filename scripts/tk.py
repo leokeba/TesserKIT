@@ -2226,6 +2226,13 @@ def cmd_build(a):
                                                                  else '; --pinned builds what CI releases'))
     if a.example and repo_label(top) in locked:
         env[dep_vars(repo_label(top))[1]] = top  # the example's own repository is the checkout it is in
+    # Forward any other <NAME>_PATH already in the environment whose directory
+    # exists (TSESP_PATH for TAILSCALE=y, ...), so a checkout outside
+    # deps.lock reaches the example's CMake the same way the siblings do.
+    # deps.lock siblings (and the example's own repository) win on a clash.
+    for key in sorted(os.environ):
+        if key.endswith('_PATH') and key not in env and os.path.isdir(os.environ[key]):
+            env[key] = os.environ[key]
     root = os.environ.get('TK_BUILD_ROOT') or os.path.join(CACHE, 'build')
     bdir = os.path.abspath(a.dir or os.path.join(root, f"build-{a.profile}-{target}{'-pinned' if a.pinned else ''}"))
     os.makedirs(bdir, exist_ok=True)

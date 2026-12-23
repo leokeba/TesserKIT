@@ -28,6 +28,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import types
 import time
 import unittest
 import unittest.mock
@@ -314,6 +315,59 @@ class GccCmakeArgs(unittest.TestCase):
             # no option names a host path, so cmake_mounts() adds nothing.
             mounts = [lines[i + 1] for i, ln in enumerate(lines) if ln == '-v']
             self.assertEqual(mounts, [f'{os.path.dirname(tk.KIT)}:/src'])
+
+
+def run_cmd_build(d, env_over):
+    """`tk.cmd_build` for the psram profile with `idf_shell` stubbed: it
+    records the idf.py command line instead of running ESP-IDF and leaves an
+    empty tk-build.log (which cmd_build reads on success). kit_here() and
+    pins() are stubbed to a stand-in TesserKIT checkout (examples/idf/full
+    with a CMakeLists.txt) and a one-entry deps.lock (TesserAPI); the
+    TesserAPI checkout is a plain directory, so sibling() finds it through
+    TESSERAPI_PATH in env_over. Returns the recorded idf.py commands."""
+    kit = os.path.join(d, 'kit')
+    example = os.path.join(kit, 'examples', 'idf', 'full')
+    os.makedirs(example)
+    write_file(example, 'CMakeLists.txt', b'# stand-in\n')
+    os.makedirs(os.path.join(d, 'TesserAPI'))
+    bdir = os.path.join(d, 'build')
+    commands = []
+
+    def fake_idf_shell(command, cwd=None):
+        commands.append(command)
+        open(os.path.join(bdir, 'tk-build.log'), 'w').close()
+        return 0
+
+    a = types.SimpleNamespace(example=None, profile='psram', target=None,
+                              pinned=False, dir=bdir, config=[],
+                              define=['-DTAILSCALE=y'], verbose=False, flash=None)
+    with unittest.mock.patch.dict(os.environ, env_over), \
+            unittest.mock.patch.object(tk, 'kit_here', return_value=kit), \
+            unittest.mock.patch.object(tk, 'pins', return_value={'TesserAPI': '0' * 40}), \
+            unittest.mock.patch.object(tk, 'idf_shell', side_effect=fake_idf_shell):
+        with contextlib.redirect_stdout(io.StringIO()):
+            tk.cmd_build(a)
+    return commands
+
+
+class BuildPathEnv(unittest.TestCase):
+    def test_build_forwards_tsesp_path(self):
+        # Scenario: TSESP_PATH names an existing tsesp checkout, but tsesp is
+        # not in deps.lock. `tk build psram -D TAILSCALE=y` must forward
+        # TSESP_PATH into the idf.py command's exports (as the sibling
+        # <NAME>_PATH vars are), so CMake's ENV{TSESP_PATH} check in
+        # examples/idf/full/CMakeLists.txt finds that clone instead of
+        # defaulting to a checkout beside TesserKIT. The deps.lock sibling
+        # (TesserAPI, found through TESSERAPI_PATH) keeps its own entry.
+        with tempfile.TemporaryDirectory() as d:
+            tsesp = os.path.join(d, 'tsesp')
+            os.makedirs(tsesp)
+            api = os.path.join(d, 'TesserAPI')
+            commands = run_cmd_build(d, {'TSESP_PATH': tsesp, 'TESSERAPI_PATH': api})
+            self.assertEqual(len(commands), 1, f'one idf.py command, got {commands}')
+            self.assertIn(f'TSESP_PATH="{tsesp}"', commands[0])
+            self.assertIn(f'TESSERAPI_PATH="{api}"', commands[0])
+            self.assertIn('-DTAILSCALE=y', commands[0])
 
 
 def run_syntax(d, cmake_args, files=('a.cpp',)):
