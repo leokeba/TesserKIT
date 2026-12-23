@@ -56,6 +56,20 @@ import e2e_http as e2e
 from e2e_http import check, get_tries, wait_event
 
 
+def _wait_scale():
+    # E2E_WAIT_SCALE shortens the waits for host runs against fake devices
+    # that never answer (test/e2e_transfers_test.py sets it to 0.1); a board
+    # run leaves it unset, so the waits stay as written.
+    try:
+        return float(os.environ.get('E2E_WAIT_SCALE', '1.0'))
+    except ValueError:
+        return 1.0
+
+
+def sleep(seconds):
+    time.sleep(seconds * _wait_scale())
+
+
 def b64(data):
     return base64.b64encode(data).decode()
 
@@ -85,7 +99,8 @@ def wait_reason(dev, path, timeout=60):
         found[0] = dev.value(path)
         return found[0] is not None
 
-    return found[0] if wait_event(dev, path, answered, timeout, f'the {path} answer') else None
+    return found[0] if wait_event(dev, path, answered, timeout * _wait_scale(),
+                                  f'the {path} answer', gap=1.0 * _wait_scale()) else None
 
 
 def wait_boot(dev, base, slot, timeout, what):
@@ -113,7 +128,8 @@ def wait_boot(dev, base, slot, timeout, what):
         return (dev.value(base + '/sys/firmware/slot') not in (None, slot)
                 and (moved or (away and state == 'online')))
 
-    return wait_event(dev, base + '/sys/firmware/slot', booted, timeout, what)
+    return wait_event(dev, base + '/sys/firmware/slot', booted, timeout * _wait_scale(), what,
+                      gap=1.0 * _wait_scale())
 
 
 class Serial:
@@ -141,7 +157,7 @@ class Serial:
                 except OSError as e:
                     if e.errno != errno.ENXIO or time.time() >= end:
                         raise
-                    time.sleep(0.05)
+                    sleep(0.05)
             self.s = None
         else:
             self.s = e2e.open_serial(port, mode, write_timeout=timeout)
@@ -152,16 +168,16 @@ class Serial:
             # Drop what the console said since the line was taken: read until
             # 0.2 s of quiet, bounded at 2 s (a busy console must not hold the
             # suite here for ever).
-            deadline, last = time.time() + 2, time.time()
+            deadline, last = time.time() + 2 * _wait_scale(), time.time()
             while time.time() < deadline:
                 readable, _, _ = select.select([self.f_in], [], [], 0.05)
                 if readable:
                     if os.read(self.f_in, 65536):
                         last = time.time()
-                elif time.time() - last > 0.2:
+                elif time.time() - last > 0.2 * _wait_scale():
                     break
         else:
-            time.sleep(0.2)
+            sleep(0.2)
             self.s.reset_input_buffer()
         self.buf = b''
         self._write(b'\n')
@@ -180,7 +196,7 @@ class Serial:
                 except BlockingIOError:
                     select.select([], [self.f_out], [], min(0.05, max(0.0, end - time.time())))
                 except BrokenPipeError:
-                    time.sleep(0.02)  # hil's relay is not reading yet
+                    sleep(0.02)  # hil's relay is not reading yet
                 except OSError:
                     return 'write_failed'
             return None
@@ -209,7 +225,7 @@ class Serial:
                     if chunk:
                         self.buf += chunk
                     else:
-                        time.sleep(0.01)  # hil's relay has not opened its side: no spin
+                        sleep(0.01)  # hil's relay has not opened its side: no spin
             else:
                 self.buf += self.s.read(max(1, self.s.in_waiting))
             while b'\n' in self.buf:
@@ -330,7 +346,7 @@ def upload(send, path, data, filename=None, label='', progress=False):
             status, body = send({'op': 'upload', 'path': path, 'offset': received, 'data': b64(part)})
             if status != 'busy':
                 break
-            time.sleep(1)
+            sleep(1)
         times.append((received, time.time() - t0))
         if status != 'ok':
             return status, body, times
@@ -640,10 +656,10 @@ def test_relay_saturation(dev, host, port, peer, peer2, timeout=15):
         download = threading.Thread(target=timed, args=('GET', '/sys/files/file?filename=' + holder, 'a'),
                                     daemon=True)
         download.start()
-        time.sleep(gap)
+        sleep(gap)
         getter = threading.Thread(target=timed, args=('GET', '/sys/status/state', 'b'), daemon=True)
         getter.start()
-        time.sleep(gap)
+        sleep(gap)
         # The third file op, to the second peer, while both holders run.
         t_put = time.time()
         status, _ = call('PUT', '/sys/files/file?filename=' + target, small, node=other)
@@ -764,10 +780,10 @@ def test_relay_fallback_counter(dev, host, port, peer, peer2, timeout=15):
         download = threading.Thread(target=timed, args=('GET', '/sys/files/file?filename=' + holder, 'a'),
                                     daemon=True)
         download.start()
-        time.sleep(gap)
+        sleep(gap)
         getter = threading.Thread(target=timed, args=('GET', '/sys/status/state', 'b'), daemon=True)
         getter.start()
-        time.sleep(gap)
+        sleep(gap)
         # The third file op, to the second peer, while both holders run.
         t_put = time.time()
         status, _ = call('PUT', '/sys/files/file?filename=' + target, small, node=other)
@@ -920,7 +936,7 @@ def test_relay_large_page(dev, host, port, peer, timeout=15):
         arrived = False
         try:
             gateway.set(base + '/sys/backup/restartAfter', target)
-            end = time.time() + timeout
+            end = time.time() + timeout * _wait_scale()
             while time.time() < end:
                 if conn.sock is not None:
                     conn.sock.settimeout(max(0.1, min(2.0, end - time.time())))
@@ -951,7 +967,7 @@ def test_relay_large_page(dev, host, port, peer, timeout=15):
             for _ in range(3):  # a busy gateway must not leave the pads behind
                 if gateway.request('POST', base + '/sequencer/steps', original_steps)[0] == 200:
                     break
-                time.sleep(0.2)
+                sleep(0.2)
 
 
 def ensure_peer_mounted(dev, peer, line=None):
@@ -1052,27 +1068,32 @@ def main():
                       shared_in=args.shared_in, shared_out=args.shared_out)
         if args.serial:
             # Opening the port may have reset the board (with --serial-open release, most do).
-            time.sleep(args.serial_settle)
+            sleep(args.serial_settle)
         state = '/sys/status/state'
-        if not check('device online', wait_event(dev, state, lambda: dev.value(state) == 'online', 60,
-                                                 'the device')):
+        if not check('device online', wait_event(dev, state, lambda: dev.value(state) == 'online',
+                                                 60 * _wait_scale(), 'the device',
+                                                 gap=1.0 * _wait_scale())):
             return 1
         line.drain()
-        test_serial(line, dev, None if args.no_serial_firmware else args.image, read_gap=args.read_gap)
+        test_serial(line, dev, None if args.no_serial_firmware else args.image,
+                    read_gap=args.read_gap * _wait_scale())
     if args.relay_fallback_counter:
         if not args.peer or not args.peer2:
             print('--relay-fallback-counter needs --peer and --peer2')
             return 2
         ensure_peer_mounted(dev, args.peer, line)
         state = f'/peers/{args.peer}/sys/status/state'
-        if not check('peer online', wait_event(dev, state, lambda: dev.value(state) is not None, 90,
-                                               'the peer under /peers')):
+        if not check('peer online', wait_event(dev, state, lambda: dev.value(state) is not None,
+                                               90 * _wait_scale(), 'the peer under /peers',
+                                               gap=1.0 * _wait_scale())):
             return 1
         ensure_peer_mounted(dev, args.peer2, line)
         state2 = f'/peers/{args.peer2}/sys/status/state'
         if not check('second peer online', wait_event(dev, state2,
-                                                      lambda: dev.value(state2) is not None, 90,
-                                                      'the second peer under /peers')):
+                                                      lambda: dev.value(state2) is not None,
+                                                      90 * _wait_scale(),
+                                                      'the second peer under /peers',
+                                                      gap=1.0 * _wait_scale())):
             return 1
         test_relay_fallback_counter(dev, host, port, args.peer, args.peer2, args.envelope_timeout)
         print(f'E2E pass={e2e.PASS} fail={e2e.FAIL}')
@@ -1082,8 +1103,9 @@ def main():
             print('--relay-large-page needs --peer')
             return 2
         state = f'/peers/{args.peer}/sys/status/state'
-        if not check('peer online', wait_event(dev, state, lambda: dev.value(state) is not None, 90,
-                                               'the peer under /peers')):
+        if not check('peer online', wait_event(dev, state, lambda: dev.value(state) is not None,
+                                               90 * _wait_scale(), 'the peer under /peers',
+                                               gap=1.0 * _wait_scale())):
             return 1
         test_relay_large_page(dev, host, port, args.peer, args.envelope_timeout)
         print(f'E2E pass={e2e.PASS} fail={e2e.FAIL}')
@@ -1094,15 +1116,18 @@ def main():
     if args.peer:
         ensure_peer_mounted(dev, args.peer, line)
         state = f'/peers/{args.peer}/sys/status/state'
-        if not check('peer online', wait_event(dev, state, lambda: dev.value(state) is not None, 90,
-                                               'the peer under /peers')):
+        if not check('peer online', wait_event(dev, state, lambda: dev.value(state) is not None,
+                                               90 * _wait_scale(), 'the peer under /peers',
+                                               gap=1.0 * _wait_scale())):
             return 1
         if args.relay_saturation:
             ensure_peer_mounted(dev, args.peer2, line)
             state2 = f'/peers/{args.peer2}/sys/status/state'
             if not check('second peer online', wait_event(dev, state2,
-                                                          lambda: dev.value(state2) is not None, 90,
-                                                          'the second peer under /peers')):
+                                                          lambda: dev.value(state2) is not None,
+                                                          90 * _wait_scale(),
+                                                          'the second peer under /peers',
+                                                          gap=1.0 * _wait_scale())):
                 return 1
         test_relay(dev, host, port, args.peer, args.peer_image or args.image, args.envelope_timeout)
         if args.relay_saturation:

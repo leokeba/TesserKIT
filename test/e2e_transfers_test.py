@@ -96,9 +96,37 @@ class SharedLine:
 
 class Scripts(unittest.TestCase):
     def run_script(self, *args, timeout=120):
+        # Host runs sit out wait_event's timeouts against fake devices that
+        # never answer: scale them to a tenth; board runs keep the defaults.
+        env = os.environ.copy()
+        env['E2E_WAIT_SCALE'] = '0.1'
         p = subprocess.run([sys.executable, os.path.join(HERE, args[0])] + list(args[1:]),
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           timeout=timeout, env=env)
         return p.returncode, p.stdout
+
+    def test_wait_for_scales_with_env(self):
+        # wait_boot honours E2E_WAIT_SCALE through wait_event: a device
+        # that never boots with a 5 s timeout at 0.1 gives up after about
+        # half a second, not 5 s. (The SlotWait cases below call wait_boot
+        # in-process, where the variable is unset, so their bounds stay.)
+        old = os.environ.get('E2E_WAIT_SCALE')
+        os.environ['E2E_WAIT_SCALE'] = '0.1'
+        try:
+            start = time.time()
+            self.assertFalse(e2e_transfers.wait_boot(e2e_transfers.Http(dead_url()), '',
+                                                     'ota_0', 5.0, 'the device'))
+            self.assertLess(time.time() - start, 2.0)
+            start = time.time()
+            e2e_transfers.sleep(1.0)
+            self.assertLess(time.time() - start, 0.5)
+            os.environ['E2E_WAIT_SCALE'] = 'not-a-float'
+            self.assertEqual(e2e_transfers._wait_scale(), 1.0)
+        finally:
+            if old is None:
+                del os.environ['E2E_WAIT_SCALE']
+            else:
+                os.environ['E2E_WAIT_SCALE'] = old
 
     def test_transfers_http_dead(self):
         # --http only (no serial line on the host): no check runs yet, but the
@@ -1092,6 +1120,10 @@ class SlotWait(unittest.TestCase):
     SOFTWARE = [(200, 'application/json', b'"software"')]
 
     def boot(self, routes, timeout):
+        # Host-only: scale the wait like run_script does, so the polling
+        # fallback's 1 s gap and the timeout shrink together (0.1x).
+        old = os.environ.get('E2E_WAIT_SCALE')
+        os.environ['E2E_WAIT_SCALE'] = '0.1'
         s = Server(routes)
         try:
             dev = e2e_transfers.Http(s.url)
@@ -1100,6 +1132,10 @@ class SlotWait(unittest.TestCase):
             return got, time.time() - t0
         finally:
             s.stop()
+            if old is None:
+                del os.environ['E2E_WAIT_SCALE']
+            else:
+                os.environ['E2E_WAIT_SCALE'] = old
 
     def test_spurious_flip_without_reboot(self):
         # The card's case: the slot changes, but nothing rebooted -- the
@@ -1205,14 +1241,24 @@ class SlotWaitUnderLoad(unittest.TestCase):
             return {}
 
     def boot(self, routes, timeout):
+        # Host-only: scale like run_script, and scale the simulated read
+        # pace with the timeout, so the 30 s bound keeps its ~2.5x headroom
+        # over the ~12 s the three polls need at SLOW (3 s vs ~1.2 s at
+        # 0.1x) instead of sitting out the unscaled pace in the suite.
+        old = os.environ.get('E2E_WAIT_SCALE')
+        os.environ['E2E_WAIT_SCALE'] = '0.1'
         s = Server(routes)
         try:
-            dev = self.LoadedDevice(s.url, self.SLOW)
+            dev = self.LoadedDevice(s.url, self.SLOW * e2e_transfers._wait_scale())
             t0 = time.time()
             got = e2e_transfers.wait_boot(dev, '', 'ota_0', timeout, 'the device')
             return got, time.time() - t0
         finally:
             s.stop()
+            if old is None:
+                del os.environ['E2E_WAIT_SCALE']
+            else:
+                os.environ['E2E_WAIT_SCALE'] = old
 
     def test_state_gone_and_back_slow(self):
         # Scenario: as SlotWait.test_state_gone_and_back -- the reason was
