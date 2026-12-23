@@ -33,6 +33,7 @@
 #include "clock_cases.h"
 #include "timeline_cases.h"
 #include "tailscale_cases.h"
+#include "fixtures_cases.h"
 
 int main(int argc, char** argv) {
     const char* env = getenv("CHECK_VERBOSE");
