@@ -317,14 +317,15 @@ class GccCmakeArgs(unittest.TestCase):
             self.assertEqual(mounts, [f'{os.path.dirname(tk.KIT)}:/src'])
 
 
-def run_cmd_build(d, env_over):
+def run_cmd_build(d, env_over, sibling_dir=None):
     """`tk.cmd_build` for the psram profile with `idf_shell` stubbed: it
     records the idf.py command line instead of running ESP-IDF and leaves an
     empty tk-build.log (which cmd_build reads on success). kit_here() and
     pins() are stubbed to a stand-in TesserKIT checkout (examples/idf/full
     with a CMakeLists.txt) and a one-entry deps.lock (TesserAPI); the
     TesserAPI checkout is a plain directory, so sibling() finds it through
-    TESSERAPI_PATH in env_over. Returns the recorded idf.py commands."""
+    TESSERAPI_PATH in env_over, unless sibling_dir stubs sibling() itself.
+    Returns the recorded idf.py commands."""
     kit = os.path.join(d, 'kit')
     example = os.path.join(kit, 'examples', 'idf', 'full')
     os.makedirs(example)
@@ -341,10 +342,14 @@ def run_cmd_build(d, env_over):
     a = types.SimpleNamespace(example=None, profile='psram', target=None,
                               pinned=False, dir=bdir, config=[],
                               define=['-DTAILSCALE=y'], verbose=False, flash=None)
-    with unittest.mock.patch.dict(os.environ, env_over), \
-            unittest.mock.patch.object(tk, 'kit_here', return_value=kit), \
-            unittest.mock.patch.object(tk, 'pins', return_value={'TesserAPI': '0' * 40}), \
-            unittest.mock.patch.object(tk, 'idf_shell', side_effect=fake_idf_shell):
+    patches = [unittest.mock.patch.object(tk, 'kit_here', return_value=kit),
+               unittest.mock.patch.object(tk, 'pins', return_value={'TesserAPI': '0' * 40}),
+               unittest.mock.patch.object(tk, 'idf_shell', side_effect=fake_idf_shell)]
+    if sibling_dir is not None:
+        patches.append(unittest.mock.patch.object(tk, 'sibling', return_value=sibling_dir))
+    with unittest.mock.patch.dict(os.environ, env_over), contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
         with contextlib.redirect_stdout(io.StringIO()):
             tk.cmd_build(a)
     return commands
@@ -368,6 +373,36 @@ class BuildPathEnv(unittest.TestCase):
             self.assertIn(f'TSESP_PATH="{tsesp}"', commands[0])
             self.assertIn(f'TESSERAPI_PATH="{api}"', commands[0])
             self.assertIn('-DTAILSCALE=y', commands[0])
+
+    def test_build_does_not_override_deps_lock_paths(self):
+        # Scenario: TESSERAPI_PATH in the environment names a directory, but
+        # cmd_build resolves deps.lock siblings through sibling() (a beside
+        # checkout, not the environment variable). Forwarding *_PATH vars
+        # must not clobber a deps.lock entry already resolved that way.
+        with tempfile.TemporaryDirectory() as d:
+            decoy = os.path.join(d, 'decoy-api')
+            os.makedirs(decoy)
+            real = os.path.join(d, 'real-api')
+            os.makedirs(real)
+            commands = run_cmd_build(d, {'TESSERAPI_PATH': decoy}, sibling_dir=real)
+            self.assertEqual(len(commands), 1, f'one idf.py command, got {commands}')
+            self.assertIn(f'TESSERAPI_PATH="{real}"', commands[0])
+            self.assertNotIn(decoy, commands[0])
+
+    def test_build_forwards_any_existing_path_var(self):
+        # Scenario: the forwarding is generic, not TSESP_PATH special-cased:
+        # any other <NAME>_PATH in the environment whose directory exists
+        # reaches idf.py, and one naming a missing directory is left out.
+        with tempfile.TemporaryDirectory() as d:
+            other = os.path.join(d, 'other')
+            os.makedirs(other)
+            missing = os.path.join(d, 'missing')
+            api = os.path.join(d, 'TesserAPI')
+            commands = run_cmd_build(d, {'OTHER_PATH': other, 'MISSING_PATH': missing,
+                                         'TESSERAPI_PATH': api})
+            self.assertEqual(len(commands), 1, f'one idf.py command, got {commands}')
+            self.assertIn(f'OTHER_PATH="{other}"', commands[0])
+            self.assertNotIn('MISSING_PATH', commands[0])
 
 
 def run_syntax(d, cmake_args, files=('a.cpp',)):
