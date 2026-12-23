@@ -18,8 +18,11 @@ namespace tesserkit {
 // the auth key.
 class Tailscale : public Service, private TailscaleHost {
 public:
-    // The engine task's stack: tsesp's control task had 12 KB.
-    static constexpr uint32_t kTaskStack = 12 * 1024;
+    // The engine task's stack: measured on an S3 (psram, 2026-12-23) at
+    // most 4,196 B used, under a WireGuard handshake in a ping burst; join,
+    // DERP rejoin, disable/enable and logout peaked at 3,956 B or less, so
+    // 6 KB keeps about half again the worst peak.
+    static constexpr uint32_t kTaskStack = 6 * 1024;
     // What a plain connection to the control server reserves from
     // TesserAPI's byte budget (its connecting task's stack and lwIP's
     // buffers); a relay's TLS reserves kTlsBytes.
