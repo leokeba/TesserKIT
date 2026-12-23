@@ -2136,12 +2136,15 @@ def pins(repo=None):
     return out
 
 
-def pinned_sources(owner):
+def pinned_sources(owner, skip=frozenset()):
     """`owner`'s deps.lock commits as clean trees under ~/.cache/tesserkit/src: a
     directory named after the repository (NowTP's transport is built only
-    for a component named NowTP)."""
+    for a component named NowTP). `skip` names pins no build needs (tsesp,
+    when Tailscale isn't requested) whose checkout may not exist."""
     env = {}
     for repo, sha in pins(owner).items():
+        if repo in skip:
+            continue
         dest = os.path.join(CACHE, 'src', sha[:12], repo)
         if not os.path.isdir(dest):
             src = sibling(repo, owner)
@@ -2207,14 +2210,33 @@ def cmd_build(a):
     # application's), else TesserKIT's (its examples, a sibling's test firmware).
     owner = top if top and os.path.exists(os.path.join(top, 'deps.lock')) else kit
     locked = pins(owner)
+    # tsesp is the one deps.lock pin only some builds need: the Tailscale
+    # service's engine, asked for with -D TAILSCALE=y (or the sdkconfig
+    # option). Without it, a build goes on with no tsesp checkout at all.
+    def wants_tailscale():
+        for d in a.define or []:
+            name, _, value = (d[2:] if d.startswith('-D') else d).partition('=')
+            if name == 'TAILSCALE' and value.lower() not in ('n', '0', 'off', 'false', 'no'):
+                return True
+        return any(c.startswith('CONFIG_TESSERKIT_TAILSCALE=') and c.rsplit('=', 1)[1] != 'n'
+                   for c in a.config or [])
+    needs_tsesp = wants_tailscale()
     if a.pinned:
-        env = pinned_sources(owner)
+        if needs_tsesp and 'tsesp' in locked and not os.path.isdir(sibling('tsesp', owner)):
+            die(f'tsesp: no checkout at {sibling("tsesp", owner)} (clone leokeba/tsesp beside '
+                f'{repo_label(owner)}, or set TSESP_PATH, to build with -D TAILSCALE=y)')
+        env = pinned_sources(owner, skip=frozenset({'tsesp'}) if not needs_tsesp else frozenset())
         say('dependencies: deps.lock\'s commits (' + ', '.join(f'{r} {s[:7]}' for r, s in locked.items()) + ')')
     else:
         env, notes = {}, []
         for repo, pin in locked.items():
             path = sibling(repo, owner)
             if not os.path.isdir(path):
+                if repo == 'tsesp' and not needs_tsesp:
+                    continue  # optional: only a Tailscale build needs it
+                if repo == 'tsesp':
+                    die(f'tsesp: no checkout at {path} (clone leokeba/tsesp beside '
+                        f'{repo_label(owner)}, or set TSESP_PATH, to build with -D TAILSCALE=y)')
                 die(f'{repo}: no checkout at {path} (clone it beside {repo_label(owner)}, set {dep_vars(repo)[1]}, '
                     'or build --pinned)')
             env[dep_vars(repo)[1]] = path

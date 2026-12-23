@@ -317,41 +317,72 @@ class GccCmakeArgs(unittest.TestCase):
             self.assertEqual(mounts, [f'{os.path.dirname(tk.KIT)}:/src'])
 
 
-def run_cmd_build(d, env_over, sibling_dir=None):
+def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
+                         defines=None, pinned=False):
     """`tk.cmd_build` for the psram profile with `idf_shell` stubbed: it
     records the idf.py command line instead of running ESP-IDF and leaves an
     empty tk-build.log (which cmd_build reads on success). kit_here() and
     pins() are stubbed to a stand-in TesserKIT checkout (examples/idf/full
-    with a CMakeLists.txt) and a one-entry deps.lock (TesserAPI); the
-    TesserAPI checkout is a plain directory, so sibling() finds it through
-    TESSERAPI_PATH in env_over, unless sibling_dir stubs sibling() itself.
-    Returns the recorded idf.py commands."""
+    with a CMakeLists.txt) and a deps.lock (TesserAPI, plus tsesp when
+    `lock` names it); the TesserAPI checkout is a plain directory, so
+    sibling() finds it through TESSERAPI_PATH in env_over, unless
+    sibling_dir stubs sibling() itself. With `pinned`, pinned_sources is
+    stubbed to record its `skip` argument and return a TSESP_PATH only
+    when tsesp is not skipped. Returns (commands, exit code or 0, stderr,
+    pinned_sources `skip` calls)."""
     kit = os.path.join(d, 'kit')
     example = os.path.join(kit, 'examples', 'idf', 'full')
     os.makedirs(example)
-    write_file(example, 'CMakeLists.txt', b'# stand-in\n')
-    os.makedirs(os.path.join(d, 'TesserAPI'))
+    api = os.path.join(d, 'TesserAPI')
+    os.makedirs(api)
     bdir = os.path.join(d, 'build')
     commands = []
+    pinned_calls = []
 
     def fake_idf_shell(command, cwd=None):
         commands.append(command)
         open(os.path.join(bdir, 'tk-build.log'), 'w').close()
         return 0
 
+    def fake_pinned_sources(owner, skip=frozenset()):
+        pinned_calls.append(skip)
+        env = {'TESSERAPI_PATH': api}
+        if 'tsesp' not in skip:
+            env['TSESP_PATH'] = os.path.join(d, 'tsesp')
+        return env
+
     a = types.SimpleNamespace(example=None, profile='psram', target=None,
-                              pinned=False, dir=bdir, config=[],
-                              define=['-DTAILSCALE=y'], verbose=False, flash=None)
+                              pinned=pinned, dir=bdir, config=[],
+                              define=['-DTAILSCALE=y'] if defines is None else defines,
+                              verbose=False, flash=None)
     patches = [unittest.mock.patch.object(tk, 'kit_here', return_value=kit),
-               unittest.mock.patch.object(tk, 'pins', return_value={'TesserAPI': '0' * 40}),
+               unittest.mock.patch.object(tk, 'pins', return_value=lock or {'TesserAPI': '0' * 40}),
                unittest.mock.patch.object(tk, 'idf_shell', side_effect=fake_idf_shell)]
+    if pinned:
+        patches.append(unittest.mock.patch.object(tk, 'pinned_sources',
+                                                  side_effect=fake_pinned_sources))
     if sibling_dir is not None:
         patches.append(unittest.mock.patch.object(tk, 'sibling', return_value=sibling_dir))
-    with unittest.mock.patch.dict(os.environ, env_over), contextlib.ExitStack() as stack:
+    err = io.StringIO()
+    with unittest.mock.patch.dict(os.environ, env_over, clear=True), \
+            contextlib.ExitStack() as stack:
         for patch in patches:
             stack.enter_context(patch)
-        with contextlib.redirect_stdout(io.StringIO()):
-            tk.cmd_build(a)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(err):
+                tk.cmd_build(a)
+            code = 0
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 1
+    return commands, code, err.getvalue(), pinned_calls
+
+
+def run_cmd_build(d, env_over, sibling_dir=None, lock=None, defines=None, pinned=False):
+    commands, code, err, _ = run_cmd_build_result(d, env_over, sibling_dir, lock,
+                                                  defines, pinned)
+    if code:
+        raise SystemExit(code)
     return commands
 
 
@@ -388,6 +419,73 @@ class BuildPathEnv(unittest.TestCase):
             self.assertEqual(len(commands), 1, f'one idf.py command, got {commands}')
             self.assertIn(f'TESSERAPI_PATH="{real}"', commands[0])
             self.assertNotIn(decoy, commands[0])
+
+class BuildTsespOptional(unittest.TestCase):
+    """deps.lock pins tsesp, but only Tailscale builds need it: a missing
+    checkout stops a `-D TAILSCALE=y` build and lets any other build go on,
+    with or without `--pinned`."""
+
+    LOCK = {'TesserAPI': '0' * 40, 'tsesp': '1' * 40}
+
+    def test_no_tsesp_checkout_without_tailscale_builds(self):
+        with tempfile.TemporaryDirectory() as d:
+            commands = run_cmd_build(d, {'TESSERAPI_PATH': os.path.join(d, 'TesserAPI')},
+                                     lock=self.LOCK, defines=[])
+            self.assertEqual(len(commands), 1, f'one idf.py command, got {commands}')
+            self.assertNotIn('TSESP_PATH', commands[0])
+
+    def test_no_tsesp_checkout_with_tailscale_dies(self):
+        with tempfile.TemporaryDirectory() as d:
+            commands, code, err, _ = run_cmd_build_result(
+                d, {'TESSERAPI_PATH': os.path.join(d, 'TesserAPI')},
+                lock=self.LOCK, defines=['-DTAILSCALE=y'])
+            self.assertNotEqual(code, 0, f'no build should run, got {commands}')
+            self.assertIn('tsesp', err)
+            self.assertIn('clone', err.lower())
+
+    def test_tsesp_checkout_beside_is_exported(self):
+        with tempfile.TemporaryDirectory() as d:
+            tsesp = os.path.join(d, 'tsesp')
+            os.makedirs(tsesp)
+            commands = run_cmd_build(d, {'TESSERAPI_PATH': os.path.join(d, 'TesserAPI')},
+                                     lock=self.LOCK, defines=['-DTAILSCALE=y'])
+            self.assertIn(f'TSESP_PATH="{tsesp}"', commands[0])
+
+    def test_explicit_tsesp_path_wins_over_beside(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'tsesp'))
+            explicit = os.path.join(d, 'explicit-tsesp')
+            os.makedirs(explicit)
+            commands = run_cmd_build(d, {'TESSERAPI_PATH': os.path.join(d, 'TesserAPI'),
+                                         'TSESP_PATH': explicit},
+                                     lock=self.LOCK, defines=['-DTAILSCALE=y'])
+            self.assertIn(f'TSESP_PATH="{explicit}"', commands[0])
+            self.assertNotIn(f'"{os.path.join(d, "tsesp")}"', commands[0])
+
+    def test_pinned_without_tailscale_skips_tsesp(self):
+        with tempfile.TemporaryDirectory() as d:
+            commands, code, _, pinned_calls = run_cmd_build_result(
+                d, {}, lock=self.LOCK, defines=[], pinned=True)
+            self.assertEqual(code, 0)
+            self.assertEqual(pinned_calls, [frozenset({'tsesp'})])
+            self.assertNotIn('TSESP_PATH', commands[0])
+
+    def test_pinned_with_tailscale_uses_tsesp(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'tsesp'))
+            commands, code, _, pinned_calls = run_cmd_build_result(
+                d, {}, lock=self.LOCK, defines=['-DTAILSCALE=y'], pinned=True)
+            self.assertEqual(code, 0)
+            self.assertEqual(pinned_calls, [frozenset()])
+            self.assertIn(f'TSESP_PATH="{os.path.join(d, "tsesp")}"', commands[0])
+
+    def test_pinned_with_tailscale_no_checkout_dies(self):
+        with tempfile.TemporaryDirectory() as d:
+            commands, code, err, pinned_calls = run_cmd_build_result(
+                d, {}, lock=self.LOCK, defines=['-DTAILSCALE=y'], pinned=True)
+            self.assertNotEqual(code, 0)
+            self.assertEqual(pinned_calls, [])
+            self.assertIn('clone', err.lower())
 
     def test_build_forwards_any_existing_path_var(self):
         # Scenario: the forwarding is generic, not TSESP_PATH special-cased:
