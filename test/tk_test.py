@@ -355,7 +355,11 @@ def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
                               pinned=pinned, dir=bdir, config=[],
                               define=['-DTAILSCALE=y'] if defines is None else defines,
                               verbose=False, flash=None)
+    # DEV is the beside-checkouts fallback (sibling()): point it at the
+    # stand-in, so a real tsesp checkout beside the repository under test
+    # can't leak into a "no checkout" case.
     patches = [unittest.mock.patch.object(tk, 'kit_here', return_value=kit),
+               unittest.mock.patch.object(tk, 'DEV', d),
                unittest.mock.patch.object(tk, 'pins', return_value=lock or {'TesserAPI': '0' * 40}),
                unittest.mock.patch.object(tk, 'idf_shell', side_effect=fake_idf_shell)]
     if pinned:
