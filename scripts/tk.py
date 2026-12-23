@@ -1039,6 +1039,21 @@ def affected_mapping(name, files, all_cases):
             cases += [c for c in picked if c not in cases]
             reasons.append((f, why))
         return cases, reasons
+    if name not in MARKERS:  # an application: any name but the four libraries
+        # (repo_dir only accepts applications beside them, known by layout,
+        # not by name). Its host tests are test/<name>_test.py, registered by
+        # add_test(NAME <name>) in firmware/ or the root CMakeLists.txt,
+        # which ctest_cases already lists. Changing one runs only its own
+        # case; anything else falls back, as above (a CMake file or
+        # deps.lock already returned None).
+        reasons, cases = [], []
+        for f in sorted(files):
+            m = re.fullmatch(r'test/([A-Za-z0-9_-]+)_test\.py', f)
+            if not m or m.group(1) not in all_cases:
+                return None
+            cases += [m.group(1)] if m.group(1) not in cases else []
+            reasons.append((f, m.group(1) + ': its own Python case'))
+        return cases, reasons
     return list(all_cases), [(f, 'single C++ test binary: every case') for f in sorted(files)]
 
 

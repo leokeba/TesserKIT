@@ -1140,6 +1140,24 @@ class AffectedMapping(unittest.TestCase):
                          ['tesserui_tests', '__web__'])
 
 
+    def test_application_python_tests_run_their_own_case(self):
+        # An application (known by layout: deps.lock plus firmware/, not by
+        # name) registers its host tests as ctest cases named after the
+        # test file -- add_test(NAME foo ...) for test/foo_test.py, in
+        # firmware/ or the repo root, which ctest_cases already finds.
+        # Changing test/foo_test.py should run only `foo`, with the same
+        # fallbacks as the libraries: unknown files, CMake files and
+        # deps.lock run everything, as does a case the build lacks.
+        self.assertEqual(self.map(['test/foo_test.py'], name='MyApp', cases=['foo', 'bar']),
+                          ['foo'])
+        self.assertEqual(self.map(['test/foo_test.py', 'test/bar_test.py'], name='MyApp',
+                                   cases=['foo', 'bar']),
+                          ['bar', 'foo'])
+        self.assertEqual(self.map(['test/led_state_test.py'], name='MyApp',
+                                   cases=['led_state', 'foo']),
+                          ['led_state'])
+
+
 class CtestCases(unittest.TestCase):
     def test_foreach_expands_into_one_case_per_item(self):
         with tempfile.TemporaryDirectory() as d:
