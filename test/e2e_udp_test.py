@@ -127,6 +127,29 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('FAIL ', out)
 
     @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
+    def test_udp_status_call_table_missing_field(self):
+        # Copy of test_udp_status_call_table, with one device's
+        # /sys/udp/status missing a call-table field (callsPeak, as if its
+        # registration were removed): the script must fail
+        # udp_status_call_table_<label> for that device only, and go on to
+        # the end.
+        fakes = []
+        for ip, name in (('127.0.0.1', 'a'), ('127.0.0.2', 'b'), ('127.0.0.3', 'c')):
+            fakes.append(UdpFake(ip, name))
+        for f in fakes:
+            f.peers = [o for o in fakes if o is not f]
+        fakes[1].drop_status_field = 'callsPeak'
+        try:
+            rc, out = self.run_script('e2e_udp.py', *(f.url for f in fakes), timeout=300)
+        finally:
+            for f in fakes:
+                f.stop()
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertTrue(any(line.startswith('FAIL udp_status_call_table_b') for line in out.splitlines()), out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+
+    @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
     def test_udp_empty_host_reply(self):
         # Soak 2026-11-29-2018, run 17: tesserkit-ce48's /sys/network/host
         # answered an empty body once, while the broadcast traffic ran. The

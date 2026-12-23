@@ -912,7 +912,9 @@ class UdpFake(http.server.ThreadingHTTPServer):
     dead to one read and answering the next run. `dead_end_status` closes one
     /sys/udp/status GET once the fake has taken a /sys/udp/send (the
     script's mid-run broadcasts come first, the end-of-run status reads
-    last), the same transient at the end of the run."""
+    last), the same transient at the end of the run. `drop_status_field`
+    omits one field from every /sys/udp/status reply: a device whose
+    registration for it was removed."""
 
     daemon_threads = True
 
@@ -931,6 +933,7 @@ class UdpFake(http.server.ThreadingHTTPServer):
         self.empty_host_forever = False
         self.dead_status = 0
         self.dead_end_status = 0
+        self.drop_status_field = None
         self.sends = 0  # /sys/udp/send POSTs taken, for dead_end_status
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -1008,7 +1011,9 @@ class UdpFake(http.server.ThreadingHTTPServer):
             elif path == '/sys/network/hostname':
                 payload = b'""'  # the setting, empty by default, as on a board
             elif path == '/sys/udp/status':
-                payload = b'{"running": true, "failed": 0, "calls": 0, "callsFull": 0, "callsPeak": 0}'
+                st = {'running': True, 'failed': 0, 'calls': 0, 'callsFull': 0, 'callsPeak': 0}
+                st.pop(dev.drop_status_field, None)
+                payload = json.dumps(st).encode()
             elif path == '/peers?depth=1':
                 payload = json.dumps({d.name: {} for d in [dev] + dev.peers}).encode()
             elif path.startswith('/peers/') and path.endswith('/sys/status/state'):
