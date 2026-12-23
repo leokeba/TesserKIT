@@ -1087,6 +1087,14 @@ class AffectedMapping(unittest.TestCase):
                          ['__web__'])
         self.assertEqual(self.map(['src/tesserui/x.cpp'], name='TesserUI', cases=['tesserui_tests']),
                          ['tesserui_tests'])
+        # A mixed change must not drop the web or bridge tests because the
+        # other part changed too.
+        self.assertEqual(self.map(['web/src/main.ts', 'bridge/bridge.mjs'], name='TesserUI',
+                                  cases=['tesserui_tests']),
+                         ['__bridge__', '__web__'])
+        self.assertEqual(self.map(['web/src/main.ts', 'src/tesserui/x.cpp'], name='TesserUI',
+                                  cases=['tesserui_tests']),
+                         ['tesserui_tests', '__web__'])
 
 
 class CtestCases(unittest.TestCase):

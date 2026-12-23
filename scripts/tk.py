@@ -1019,10 +1019,21 @@ def affected_mapping(name, files, all_cases):
     if any(os.path.basename(f) == 'CMakeLists.txt' or f.startswith('cmake/') or f == 'deps.lock'
            for f in files):
         return None
-    if name == 'TesserUI' and all(f.startswith('bridge/') for f in files):
-        return ['__bridge__'], [(f, 'bridge only: node tests') for f in sorted(files)]
-    if name == 'TesserUI' and all(f.startswith('web/') for f in files):
-        return ['__web__'], [(f, 'web only: pnpm test') for f in sorted(files)]
+    if name == 'TesserUI':
+        # Each touched part runs its own tests; a mixed change unions them
+        # rather than dropping the web or bridge tests because the other
+        # part also changed.
+        reasons, cases = [], []
+        for f in sorted(files):
+            if f.startswith('bridge/'):
+                picked, why = ['__bridge__'], 'bridge: node tests'
+            elif f.startswith('web/'):
+                picked, why = ['__web__'], 'web: pnpm test'
+            else:
+                picked, why = list(all_cases), 'C++ test binary: every case'
+            cases += [c for c in picked if c not in cases]
+            reasons.append((f, why))
+        return cases, reasons
     return list(all_cases), [(f, 'single C++ test binary: every case') for f in sorted(files)]
 
 
@@ -1222,21 +1233,25 @@ def cmd_check(a):
 
 
 def run_affected(path, cases):
-    """The affected plan's test step: ctest cases via test_repo_cases, or
-    TesserUI's bridge/web-only sentinels. A missing node/pnpm falls back to
-    the whole suite rather than skipping the part that did change."""
-    if cases == ['__bridge__']:
-        if not shutil.which('node'):
-            say('--- affected: no node: running everything instead')
-            return test_repo(path)
-        return run(['node', '--test', 'test/*.test.mjs'], os.path.join(path, 'bridge'),
-                   'TesserUI bridge tests (affected)')
-    if cases == ['__web__']:
-        if not shutil.which('pnpm'):
-            say('--- affected: no pnpm: running everything instead')
-            return test_repo(path)
-        return test_repo_web(path)
-    return test_repo_cases(path, cases)
+    """The affected plan's test step: ctest cases via test_repo_cases, and
+    TesserUI's bridge/web sentinels (alone or mixed with the C++ cases). A
+    missing node/pnpm falls back to the whole suite rather than skipping the
+    part that did change."""
+    bridge = '__bridge__' in cases
+    web = '__web__' in cases
+    ctests = [c for c in cases if c not in ('__bridge__', '__web__')]
+    if (bridge and not shutil.which('node')) or (web and not shutil.which('pnpm')):
+        say(f'--- affected: no {"node" if bridge else "pnpm"}: running everything instead')
+        return test_repo(path)
+    rc = 0
+    if ctests:
+        rc = test_repo_cases(path, ctests) or rc
+    if bridge:
+        rc = run(['node', '--test', 'test/*.test.mjs'], os.path.join(path, 'bridge'),
+                 'TesserUI bridge tests (affected)') or rc
+    if web:
+        rc = test_repo_web(path) or rc
+    return rc
 
 
 def test_repo_web(path):
