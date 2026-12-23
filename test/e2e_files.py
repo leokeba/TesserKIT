@@ -25,6 +25,20 @@ import e2e_http as e2e
 from e2e_http import check, get_tries
 
 
+def _wait_scale():
+    # E2E_WAIT_SCALE shortens the waits for host runs against fake devices
+    # that never answer (test/e2e_files_test.py sets it to 0.1); a board
+    # run leaves it unset, so the waits stay as written.
+    try:
+        return float(os.environ.get('E2E_WAIT_SCALE', '1.0'))
+    except ValueError:
+        return 1.0
+
+
+def sleep(seconds):
+    time.sleep(seconds * _wait_scale())
+
+
 class Device(e2e.Device):
     def __init__(self, base):
         super().__init__(base, timeout=20)
@@ -152,7 +166,7 @@ def first_blob_size(dev, total):
     read misses, so the caller SKIPs the blob checks."""
     if not isinstance(total, int) or isinstance(total, bool):
         return None
-    used = get_tries(dev, '/sys/files/used', gap=0.2)
+    used = get_tries(dev, '/sys/files/used', gap=0.2 * _wait_scale())
     if not isinstance(used, int) or isinstance(used, bool):
         return None
     room = total - used - SETTINGS_RESERVE
@@ -171,13 +185,13 @@ def test_files(dev):
     # fail the run on them) rather than FAIL on it.
     # gap 0.2: these are LAN reads, answered in milliseconds; the retry
     # rides a dropped reply out, it is not waiting on the device.
-    mounted = get_tries(dev, '/sys/files/mounted', gap=0.2)
+    mounted = get_tries(dev, '/sys/files/mounted', gap=0.2 * _wait_scale())
     if mounted is None:
         print('SKIP mounted: the mounted read missed, unknown whether the '
               'filesystem is mounted')
     else:
         check('mounted', mounted is True, dev.value('/sys/files'))
-    total = get_tries(dev, '/sys/files/total', gap=0.2)
+    total = get_tries(dev, '/sys/files/total', gap=0.2 * _wait_scale())
     if total is None:
         print('SKIP total: the total read missed, unknown whether the '
               'filesystem has room')
@@ -245,7 +259,7 @@ def test_files(dev):
     # partitions (and never more than what's free). Write it in pieces of
     # at most 256 KB, and delete every piece afterwards. The used read
     # after the filler gives the free room the refused upload exceeds.
-    used = get_tries(dev, '/sys/files/used', gap=0.2)
+    used = get_tries(dev, '/sys/files/used', gap=0.2 * _wait_scale())
     free_before = total - used if total is not None and used is not None else None
     if free_before is None or free_before <= 0:
         filler_total = 64 * 1024 if free_before is None else 0
@@ -261,7 +275,7 @@ def test_files(dev):
         check('filler', got[0] == 200, got)
         remaining -= len(piece)
         index += 1
-    used = get_tries(dev, '/sys/files/used', gap=0.2)
+    used = get_tries(dev, '/sys/files/used', gap=0.2 * _wait_scale())
     free = total - used if total is not None and used is not None else None
     if free is None:
         print('SKIP too large: the used read missed, unknown how much '
@@ -297,7 +311,7 @@ def test_backups(dev):
     if status != 200 or not isinstance(name, str):  # refused (busy on a short heap): nothing to go on with
         dev.call('/sys/backup/restartAfter', restart)
         return
-    stored = get_tries(dev, '/sys/backup/stored', gap=0.2)
+    stored = get_tries(dev, '/sys/backup/stored', gap=0.2 * _wait_scale())
     if stored is None:
         print('SKIP stored: the stored listing read missed, unknown '
               'whether the backup was stored')
@@ -310,7 +324,7 @@ def test_backups(dev):
         stored = None
     check('download stored', status == 200 and isinstance(stored, dict) and stored.get('sys') is not None, status)
     check('stored name', name + '.json"' in headers.get('Content-Disposition', ''), headers)
-    before = get_tries(dev, '/sys/status/uptime', gap=0.2)  # 'still up' compares with it
+    before = get_tries(dev, '/sys/status/uptime', gap=0.2 * _wait_scale())  # 'still up' compares with it
     status, body = dev.call('/sys/backup/stored/' + name + '/restore')
     check('restore stored', status == 200 and body == {'skipped': [], 'restart': False}, (status, body))
     # A bench miss answers None and reads as absence: a single read here
@@ -318,14 +332,14 @@ def test_backups(dev):
     # (2026-12-06-2200).  The bounded retry rides the miss out; None after
     # the tries is unknown, not absent: SKIP the check with a line (hil logs
     # SKIP lines, does not fail the run on them) rather than FAIL on it.
-    kept = get_tries(dev, '/sys/backup/stored', gap=0.2)
+    kept = get_tries(dev, '/sys/backup/stored', gap=0.2 * _wait_scale())
     if kept is None:
         print('SKIP before-restore: the stored listing read missed after the '
               'restore, unknown whether before-restore was kept')
     else:
         check('before-restore kept', 'before-restore' in names(kept))
     check('delete stored', dev.call('/sys/backup/stored/' + name + '/delete')[0] == 200)
-    stored = get_tries(dev, '/sys/backup/stored', gap=0.2)
+    stored = get_tries(dev, '/sys/backup/stored', gap=0.2 * _wait_scale())
     if stored is None:
         print('SKIP gone: the stored listing read missed, unknown whether '
               'the backup was deleted')
@@ -337,10 +351,10 @@ def test_backups(dev):
     # device that did restart answers again within seconds, with a lower
     # uptime, so a miss is asked again for up to 20 s before it SKIPs (not
     # when the uptime before is unknown too: there is nothing to compare).
-    up = get_tries(dev, '/sys/status/uptime', gap=0.2)
-    deadline = time.time() + 20
+    up = get_tries(dev, '/sys/status/uptime', gap=0.2 * _wait_scale())
+    deadline = time.time() + 20 * _wait_scale()
     while up is None and before is not None and time.time() < deadline:
-        time.sleep(2)
+        sleep(2)
         up = dev.value('/sys/status/uptime')
     if up is None or before is None:
         print('SKIP still up: the uptime read missed, unknown whether the '
