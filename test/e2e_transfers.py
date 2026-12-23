@@ -840,13 +840,15 @@ def _contains_leaf(body, key, value):
 
 
 def _open_subscription(host, port, path, snapshot, timeout=15):
-    """(conn, resp, status, body) for GET <path>?sub&snapshot=<bool> on the
-    gateway.  On a stream (status 200) body is ''; on a refusal the response
-    was read, conn is None, and body is its text.  A connection failure
-    gives (None, None, None, '')."""
+    """(conn, resp, status, body) for GET <path> with sub&snapshot=<bool>
+    on the gateway.  A path that already carries a query (?view=schema,
+    ?depth=) joins with '&' instead of a second '?'.  On a stream (status
+    200) body is ''; on a refusal the response was read, conn is None, and
+    body is its text.  A connection failure gives (None, None, None, '')."""
     conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
-        conn.request('GET', '/api' + path + f'?sub&snapshot={"true" if snapshot else "false"}')
+        sep = '&' if '?' in path else '?'
+        conn.request('GET', '/api' + path + f'{sep}sub&snapshot={"true" if snapshot else "false"}')
         resp = conn.getresponse()
     except (OSError, http.client.HTTPException):
         conn.close()
@@ -866,8 +868,10 @@ def test_relay_large_page(dev, host, port, peer, timeout=15):
     # fit one relayed reply (maxResponse, 8192 bytes by default), with
     # snapshot: false, and check a change on the peer arrives; the same
     # subscription with a snapshot is refused with an error naming the size.
-    # The page is chosen by measuring it (the peer's /sys, or its root), and
-    # the case SKIPps with the size when the page fits after all.  Copied from
+    # The page is chosen by measuring it (/sys, the root, then the
+    # ?view=schema and ?depth= views of both, which only grow at depth),
+    # and the case SKIPps with the measured sizes when all of them fit
+    # after all -- no padding of the peer's sequencer steps.  Copied from
     # test_relay above: the gateway is reached over HTTP and the peer is
     # mounted under /peers.  The change is driven on /sys/backup/restartAfter
     # (a leaf small enough to set through the relay) and watched for in the
@@ -891,83 +895,71 @@ def test_relay_large_page(dev, host, port, peer, timeout=15):
 
     size, large = measured(base + '/sys')
     page = '/sys'
-    original_steps = None
     if not large:
         root_size, root_large = measured(base + '/')
         if root_large:
             size, large, page = root_size, True, '/'
         elif size is not None or root_size is not None:
-            # Stock builds' pages fit: pad the root with reversible
-            # sequencer steps (never played) until it does not, then
-            # measure again -- the page is still chosen by measuring.
-            original_steps = dev.value(base + '/sequencer/steps')
-            if not isinstance(original_steps, list):
-                print(f'SKIP relay large page: /sys {size} bytes, root {root_size} bytes, '
-                      f'both fit a {RELAY_REPLY_LIMIT}-byte relayed reply')
-                return
-            nxt = original_steps[0].get('name') if original_steps and isinstance(original_steps[0], dict) else '+1'
-            padded = original_steps + [{'name': f'e2e-pad-{i:02d}', 'path': '/led/on', 'value': 'false',
-                                        'wait': 'time', 'ms': 1, 'next': nxt} for i in range(12)]
-            if gateway.request('POST', base + '/sequencer/steps', padded)[0] != 200:
-                print(f'SKIP relay large page: /sys {size} bytes, root {root_size} bytes, '
-                      f'both fit a {RELAY_REPLY_LIMIT}-byte relayed reply, steps not settable')
-                return
-            size, large = measured(base + '/')
-            page = '/'
+            # A plain page can fit while its schema or deeper views do
+            # not: measure those before giving up.  Schema first (the
+            # largest view), then deeper values of ?depth=.
+            views = ['/sys?view=schema', '/?view=schema', '/sys?depth=2',
+                     '/?depth=2', '/sys?depth=3', '/?depth=3']
+            measured_views = []
+            for view in views:
+                view_size, view_large = measured(base + view)
+                measured_views.append(f'{view} {view_size if view_size is not None else "?"} bytes')
+                if view_large:
+                    size, large, page = view_size, True, view
+                    break
             if not large:
-                print(f'SKIP relay large page: padded root {size} bytes still fits a '
-                      f'{RELAY_REPLY_LIMIT}-byte relayed reply')
-                gateway.request('POST', base + '/sequencer/steps', original_steps)
+                # Record that depth/schema stay under the limit on this
+                # build instead of padding the peer to force a large page.
+                print(f'SKIP relay large page: /sys {size} bytes, root {root_size} bytes, '
+                      f'{", ".join(measured_views)} all fit a {RELAY_REPLY_LIMIT}-byte relayed reply')
                 return
         else:
             print('SKIP relay large page: could not measure the peer page')
             return
     where = f'{size} bytes' if size is not None else 'too_large'
+    current = dev.value(base + '/sys/backup/restartAfter')
+    if current is None:
+        check('relay large page: read restartAfter', False, base)
+        return
+    target = not bool(current)
+    conn, resp, status, body = _open_subscription(host, port, base + page, False, timeout)
+    if conn is None:
+        check(f'relay large page: subscribe without snapshot ({where})', False, (status, body[:200]))
+        return
+    arrived = False
     try:
-        current = dev.value(base + '/sys/backup/restartAfter')
-        if current is None:
-            check('relay large page: read restartAfter', False, base)
-            return
-        target = not bool(current)
-        conn, resp, status, body = _open_subscription(host, port, base + page, False, timeout)
-        if conn is None:
-            check(f'relay large page: subscribe without snapshot ({where})', False, (status, body[:200]))
-            return
-        arrived = False
-        try:
-            gateway.set(base + '/sys/backup/restartAfter', target)
-            end = time.time() + timeout * _wait_scale()
-            while time.time() < end:
-                if conn.sock is not None:
-                    conn.sock.settimeout(max(0.1, min(2.0, end - time.time())))
-                try:
-                    line = resp.readline()
-                except (TimeoutError, socket.timeout, OSError, http.client.HTTPException):
-                    continue
-                if not line:
-                    break  # the stream ended
-                try:
-                    note = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(note, dict) and note.get('op') == 'change' \
-                        and _contains_leaf(note.get('body'), 'restartAfter', target):
-                    arrived = True
-                    break
-        finally:
-            conn.close()
-            gateway.set(base + '/sys/backup/restartAfter', current)
-        check(f'relay large page: change arrives without snapshot ({page} {where} > {RELAY_REPLY_LIMIT})',
-              arrived)
-        _, _, status, body = _open_subscription(host, port, base + page, True, timeout)
-        check('relay large page: snapshot refused naming too_large', status not in (None, 200) and 'too_large' in body,
-              (status, body[:200]))
+        gateway.set(base + '/sys/backup/restartAfter', target)
+        end = time.time() + timeout * _wait_scale()
+        while time.time() < end:
+            if conn.sock is not None:
+                conn.sock.settimeout(max(0.1, min(2.0, end - time.time())))
+            try:
+                line = resp.readline()
+            except (TimeoutError, socket.timeout, OSError, http.client.HTTPException):
+                continue
+            if not line:
+                break  # the stream ended
+            try:
+                note = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(note, dict) and note.get('op') == 'change' \
+                    and _contains_leaf(note.get('body'), 'restartAfter', target):
+                arrived = True
+                break
     finally:
-        if original_steps is not None:
-            for _ in range(3):  # a busy gateway must not leave the pads behind
-                if gateway.request('POST', base + '/sequencer/steps', original_steps)[0] == 200:
-                    break
-                sleep(0.2)
+        conn.close()
+        gateway.set(base + '/sys/backup/restartAfter', current)
+    check(f'relay large page: change arrives without snapshot ({page} {where} > {RELAY_REPLY_LIMIT})',
+          arrived)
+    _, _, status, body = _open_subscription(host, port, base + page, True, timeout)
+    check('relay large page: snapshot refused naming too_large', status not in (None, 200) and 'too_large' in body,
+          (status, body[:200]))
 
 
 def ensure_peer_mounted(dev, peer, line=None):

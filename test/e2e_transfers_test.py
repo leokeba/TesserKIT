@@ -1003,6 +1003,49 @@ class Scripts(unittest.TestCase):
         self.assertIn('PASS relay large page: snapshot refused naming too_large', out)
         self.assertNotIn('FAIL relay large page', out)
 
+    def test_transfers_relay_large_page_depth_schema(self):
+        # /sys and the root fit a relayed reply, but the schema view of
+        # /sys does not.  The case must measure ?view=schema (then
+        # ?depth= views) through the gateway, pick the large schema
+        # page, subscribe without a snapshot, and see the restartAfter
+        # change arrive; a snapshot ask is refused too_large.  No
+        # sequencer steps are written: the large page is measured, not
+        # padded into existence.
+        changed = threading.Event()
+        writes = []
+
+        def on_write(path, method, body):
+            writes.append((method, path))
+            if path.endswith('/sys/backup/restartAfter'):
+                changed.set()
+
+        def page_stream(server, h):
+            changed.wait(5)
+            h.chunk(json.dumps({'op': 'change', 'path': '/peers/x/sys',
+                                'body': {'backup': {'restartAfter': True}}}).encode() + b'\n')
+
+        big = json.dumps({'pad': 'x' * 9000}).encode()
+        small = b'{"a": 1}'
+        s = Server({'/peers/x/sys/status/state': JSON,
+                    '/peers/x/sys': (200, 'application/json', small),
+                    '/peers/x/': (200, 'application/json', small),
+                    '/peers/x/sys?view=schema': (200, 'application/json', big),
+                    '/peers/x/sys/backup/restartAfter': (200, 'application/json', b'false')},
+                   on_write=on_write, streams={'/peers/x/sys': page_stream},
+                   stream_refusals={'/peers/x/sys': (413, {'error': 'too_large', 'path': '/peers/x/sys',
+                                                           'message': 'response too large'})})
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x',
+                                      '--relay-large-page', '--envelope-timeout', '5')
+        finally:
+            s.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn(f'PASS relay large page: change arrives without snapshot (/sys?view=schema {len(big)} bytes > 8192)', out)
+        self.assertIn('PASS relay large page: snapshot refused naming too_large', out)
+        self.assertNotIn('FAIL relay large page', out)
+        self.assertNotIn('sequencer/steps', [path for _, path in writes])
+
     def test_transfers_relay_large_page_fail(self):
         # The same large page, but the stream ends without the change: the
         # snapshot: false check must FAIL with a line, not pass on silence.
