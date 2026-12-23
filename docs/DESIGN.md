@@ -1954,6 +1954,9 @@ So `examples/idf/full` comes in three profiles, chosen with `-DPROFILE=<name>`, 
   With the profile's memory settings the gateway had 88–92 KB free at rest and 42.9 KB at its lowest (through relayed transfers), the peer 67 KB at its lowest; before them, 101 KB and 54.6 KB.
   The ten receive buffers cost about 10 KB at rest on both.
   The gateway keeps the default message limits (NowTP's and UDP's 16 KB): the floor holds with them.
+- **Flash in quad mode on the ESP32-S3 (2026-12-23):** `psram.defaults.esp32s3` sets `CONFIG_ESPTOOLPY_FLASHMODE_QIO=y`, the one cache/flash option that costs no internal RAM.
+  Measured on s3-1 at 160 MHz with `test/perf_tailscale.py` (3 rounds × 5 s, pooled over the runs of each build): the tunnel's raw TCP median rose from 220 KB/s to 262 KB/s (file tunnel 176 to 192 KB/s), with DIRAM, image size, heap and minHeap unchanged (DIRAM 155,772 B, image 1,946,784 B).
+  The bootloader enabled QIO ("qio_mode: Enabling default flash chip QIO") and the board booted, joined and connected through the tunnel after a reset; the other options measured that night (32 KB instruction cache, tsesp's crypto in IRAM, lwIP IRAM) each traded internal RAM for a smaller or no gain, and stay off pending Leo's decision.
 - **Link-time optimisation** of TesserKIT, TesserAPI and NowTP (`tesserkit_lto()` in `cmake/lto.cmake`): on in the examples since 2026-12-05, `-D LTO=n` to build without it; an application opts in by calling `tesserkit_lto()` after its `project()`.
   −47 to −49 KB on every profile and target, ESP32-C3 included (local ESP-IDF 6.1).
   The nightly HIL passed in every suite on LTO builds of `classic` and `classic-gledopto` (2026-12-04), with the gateway's lowest heap 3 KB higher than without.

@@ -1,2 +1,8 @@
 # Octal PSRAM, as on N8R8 modules.
 CONFIG_SPIRAM_MODE_OCT=y
+# Flash in quad mode (2026-12-23, measured on s3-1 with Tailscale):
+# no internal RAM, and the tunnel's raw TCP rose from a 220 KB/s median
+# to 262 KB/s, with heap and minHeap unchanged.
+# The bootloader enabled it on s3-1 ("qio_mode: Enabling default flash
+# chip QIO", SPI Mode QIO at 80 MHz), and the board booted and joined.
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
