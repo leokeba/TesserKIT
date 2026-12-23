@@ -162,6 +162,28 @@ TEST(network_handshake_202_after_hard_reset_retries_and_joins) {
     CHECK_EQ(r.fake.wifi.scans, 2);  // the retry is a whole round, scan included
 }
 
+// Scenario: the stale session survives the first retry too. The handshake
+// retry is once only: the second 202 failure escalates to the ladder, so
+// the station is still waiting at 900 ms and joins on the ladder's next
+// attempt, with three connects in all.
+TEST(network_handshake_202_retry_is_once_then_ladder_joins) {
+    NetRig r;
+    r.air("Home", "password1");
+    r.fake.wifi.air.back().handshakeFails = 2;  // two 202 failures in a row
+    r.net.defaultNetwork("Home", "password1");
+    CHECK(r.dev.begin());
+    // The retry (500 ms) fails with 202 as well; the ladder's first step
+    // is 1 s after that failure, so the station is still waiting at 900 ms.
+    // A repeated handshake retry would have joined by then.
+    r.run(900);
+    CHECK(!r.net.connected());
+    CHECK_EQ(r.fake.wifi.connects, 2);  // the failure and its one retry
+    r.run(2000);  // the ladder's next attempt joins
+    CHECK(r.net.connected());
+    CHECK_EQ(r.fake.wifi.connects, 3);  // two 202 failures and the ladder's join
+    CHECK_EQ(r.fake.wifi.scans, 3);  // every attempt is a whole round
+}
+
 TEST(network_reconnects_after_a_drop) {
     NetRig r;
     r.air("Home", "password1");
