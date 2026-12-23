@@ -61,10 +61,15 @@ class FakeApi:
     """Commits by ref, runs by sha, and jobs snapshots by run id.
 
     A run id's snapshots are consumed one per jobs() call; the last one
-    repeats, so a run still going turns green after its first snapshot.
+    repeats, so a run still going turns green after its first snapshot. The
+    run itself completes with its last snapshot, unless `runs_by_id` gives
+    its states (consumed the same way).
     """
 
-    def __init__(self, commits=None, runs_by_sha=None, jobs_by_run=None):
+    def __init__(self, commits=None, runs_by_sha=None, jobs_by_run=None,
+                 runs_by_id=None):
+        self.runs_by_id = {key: list(value)
+                           for key, value in (runs_by_id or {}).items()}
         self.commits = commits or {}
         self.runs_by_sha = runs_by_sha or {}
         self.jobs_by_run = {key: list(value)
@@ -82,6 +87,18 @@ class FakeApi:
     def runs(self, repo, sha):
         self.runs_calls.append((repo, sha))
         return list(self.runs_by_sha.get(sha, []))
+
+    def run(self, repo, run_id):
+        states = self.runs_by_id.get(run_id)
+        if states:
+            return states.pop(0) if len(states) > 1 else states[0]
+        for runs in self.runs_by_sha.values():
+            for r in runs:
+                if r['id'] == run_id:
+                    done = all(j['status'] == 'completed'
+                               for j in self.jobs_by_run[run_id][0])
+                    return dict(r, status='completed') if done else r
+        raise KeyError(run_id)
 
     def jobs(self, repo, run_id):
         self.jobs_calls.append((repo, run_id))
@@ -126,6 +143,21 @@ class Green(unittest.TestCase):
         clock = FakeClock()
         self.assertEqual(wait_for(api, clock), [(REPO, SHA)])
         self.assertEqual(clock.sleeps, [1])
+
+
+    def test_waits_for_jobs_not_listed_yet(self):
+        # A job that needs another isn't listed until that one is done: all
+        # the listed jobs being green isn't the run being green.
+        going = run(status='in_progress', conclusion=None)
+        api = FakeApi(commits={SHA: commit('a change')},
+                      runs_by_sha={SHA: [going]},
+                      runs_by_id={1: [going, run(conclusion='failure')]},
+                      jobs_by_run={1: [[job('idf-versions')],
+                                       [job('idf-versions'),
+                                        job('esp-idf', conclusion='failure')]]})
+        with self.assertRaises(wait.WaitError) as caught:
+            wait_for(api, FakeClock())
+        self.assertIn('esp-idf', str(caught.exception))
 
 
 class Failed(unittest.TestCase):
@@ -233,6 +265,33 @@ class Parsing(unittest.TestCase):
         self.assertEqual(wait.parse_ignore_jobs(''), frozenset())
 
 
+class Retry(unittest.TestCase):
+    def test_a_failed_read_is_asked_again(self):
+        clock = FakeClock()
+        api = wait.GitHubApi(sleep=clock.sleep)
+        answers = [wait.ApiError('HTTP 502'), wait.ApiError('HTTP 502'), {'id': 1}]
+
+        def get_once(path):
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        api.get_once = get_once
+        self.assertEqual(api.get('/x'), {'id': 1})
+        self.assertEqual(clock.sleeps, [5, 10])
+
+    def test_a_read_that_keeps_failing_fails(self):
+        clock = FakeClock()
+        api = wait.GitHubApi(sleep=clock.sleep)
+
+        def get_once(path):
+            raise wait.ApiError('HTTP 502')
+        api.get_once = get_once
+        with self.assertRaises(wait.ApiError):
+            api.get('/x')
+        self.assertEqual(len(clock.sleeps), 4)
+
+
 class CommandLine(unittest.TestCase):
     def test_cli_against_a_local_api(self):
         """The urllib client, end to end, against a fake GitHub server."""
@@ -247,8 +306,16 @@ class CommandLine(unittest.TestCase):
                     body = {'sha': parts[4],
                             'commit': {'message': 'a change'}, 'parents': []}
                 elif len(parts) == 5 and parts[3] == 'actions':
+                    if 'event=push' not in parsed.query:
+                        # Newest first: a nightly fuzz run at the same commit.
+                        self.send_response(500)
+                        self.end_headers()
+                        return
                     body = {'workflow_runs': [{'id': 7, 'status': 'completed',
                                                'conclusion': 'success'}]}
+                elif len(parts) == 6 and parts[4] == 'runs':
+                    body = {'id': 7, 'status': 'completed',
+                            'conclusion': 'success'}
                 elif len(parts) == 7 and parts[6] == 'jobs':
                     body = {'jobs': [{'name': 'host-tests',
                                       'status': 'completed',

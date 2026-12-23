@@ -2100,6 +2100,7 @@ TesserKIT/
   `dependencies` checks out repositories next to the project, where a developer's siblings are (`owner/repo`, `owner/repo@ref`), and `dependencies-file` lists more of them the same way (`deps.lock`); each ref is resolved to a commit once, so every target builds the same commits, and the release's notes begin with them ("Built with: leokeba/TesserAPI `390dd57`…"), as does the run's summary.
   The workflow's `dependencies` output gives them as `{"owner/repo": "sha"}`.
   With `wait-for-dependencies` on (off by default), a `wait-dependencies` job reads `dependencies-file` and waits for each pinned commit's CI run to pass, polling the GitHub API once a minute for up to 60 minutes per dependency, while the builds run; only the `release` job needs it.
+  Only the run a push started counts (a nightly fuzz run at the same commit doesn't), once it has completed.
   A run is judged by its jobs, not its conclusion, so a failed job named in `wait-ignore-jobs` (TesserKIT's `release.yml` ignores `pages`, a failed Pages deployment of TesserUI) holds nothing.
   A `[skip ci]` commit has no run of its own, so the search walks first parents to the first ancestor that does; no run after five minutes, a failed job, or the time-out fails the release, naming the repository, the commit and the job.
   The polling is `scripts/wait_for_dependencies.py`, host-tested against a fake GitHub API (`test/wait_for_dependencies_test.py`).

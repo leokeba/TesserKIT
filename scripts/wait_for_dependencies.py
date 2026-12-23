@@ -5,11 +5,12 @@ firmware.yml's `wait-dependencies` job runs this when its caller turns
 `wait-for-dependencies` on (release.yml does, ignoring `pages`: a failed
 deployment of TesserUI's Pages site must not hold a release). It reads the
 pinned commits from `dependencies-file` (deps.lock) and, for each one, waits
-for the GitHub Actions run at that commit, polling once a minute for up to
-60 minutes.
+for the GitHub Actions run its push started, polling once a minute for up
+to 60 minutes. Scheduled runs at the same commit (nightly fuzzing) don't
+count.
 
 A run is judged by its jobs, not its conclusion: a completed run passes
-when every job completed and none failed (skipped jobs pass), so a failed
+when none of its jobs failed (skipped jobs pass), so a failed
 job named in `--ignore-jobs` does not hold the release. A commit whose
 message says `[skip ci]` has no run of its own, so the search walks first
 parents to the first ancestor that does. No run after the discovery grace,
@@ -132,15 +133,17 @@ def wait_for_run(api, repo, sha, ignore_jobs=frozenset(),
     while True:
         runs = api.runs(repo, sha)
         if runs:
-            run = runs[0]
+            run_id = runs[0].get('id')
             break
         if clock() >= discovery_deadline:
             raise WaitError(
                 '%s %s: no CI run found within %d s (job: none)'
                 % (repo, sha, discovery_timeout))
         sleep(interval)
-    run_id = run.get('id')
     while True:
+        # The run before its jobs: one that waits for another isn't listed
+        # until that one is done, so only a completed run has them all.
+        run = api.run(repo, run_id)
         jobs = api.jobs(repo, run_id)
         failed = [job for job in jobs
                   if job.get('status') == 'completed'
@@ -151,9 +154,9 @@ def wait_for_run(api, repo, sha, ignore_jobs=frozenset(),
             raise WaitError(
                 "%s %s: job '%s' %s in CI run %s"
                 % (repo, sha, job.get('name'), job.get('conclusion'), run_id))
-        if jobs and all(job.get('status') == 'completed' for job in jobs):
-            return run
-        if not jobs and run.get('status') == 'completed':
+        if run.get('status') == 'completed':
+            if jobs:
+                return run
             # The run is done but lists no jobs: fall back to its conclusion.
             if run.get('conclusion') == 'success':
                 return run
@@ -194,11 +197,23 @@ def wait_for_dependencies(api, entries, ignore_jobs=frozenset(),
 class GitHubApi:
     """The GitHub REST calls the waits need, with the job's token."""
 
-    def __init__(self, token=None, base_url='https://api.github.com'):
+    def __init__(self, token=None, base_url='https://api.github.com',
+                 sleep=time.sleep):
+        self.sleep = sleep
         self.token = token
         self.base_url = base_url.rstrip('/')
 
     def get(self, path):
+        """The reply's JSON; a failed read is asked again, up to 5 times."""
+        for attempt in range(5):
+            try:
+                return self.get_once(path)
+            except ApiError:
+                if attempt == 4:
+                    raise
+                self.sleep(5 * 2 ** attempt)
+
+    def get_once(self, path):
         headers = {'Accept': 'application/vnd.github+json',
                    'User-Agent': 'wait_for_dependencies'}
         if self.token:
@@ -218,8 +233,11 @@ class GitHubApi:
                         % (repo, urllib.parse.quote(ref, safe='')))
 
     def runs(self, repo, sha):
-        return self.get('/repos/%s/actions/runs?head_sha=%s&per_page=10'
+        return self.get('/repos/%s/actions/runs?head_sha=%s&event=push&per_page=10'
                         % (repo, sha)).get('workflow_runs', [])
+
+    def run(self, repo, run_id):
+        return self.get('/repos/%s/actions/runs/%s' % (repo, run_id))
 
     def jobs(self, repo, run_id):
         return self.get('/repos/%s/actions/runs/%s/jobs?per_page=100'
