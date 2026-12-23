@@ -1092,11 +1092,13 @@ def main():
         print('--relay-saturation needs --peer and --peer2')
         return 2
     if args.peer:
+        ensure_peer_mounted(dev, args.peer, line)
         state = f'/peers/{args.peer}/sys/status/state'
         if not check('peer online', wait_event(dev, state, lambda: dev.value(state) is not None, 90,
                                                'the peer under /peers')):
             return 1
         if args.relay_saturation:
+            ensure_peer_mounted(dev, args.peer2, line)
             state2 = f'/peers/{args.peer2}/sys/status/state'
             if not check('second peer online', wait_event(dev, state2,
                                                           lambda: dev.value(state2) is not None, 90,
