@@ -869,9 +869,13 @@ def test_relay_large_page(dev, host, port, peer, timeout=15):
     # snapshot: false, and check a change on the peer arrives; the same
     # subscription with a snapshot is refused with an error naming the size.
     # The page is chosen by measuring it (/sys, the root, then the
-    # ?view=schema and ?depth= views of both, which only grow at depth),
+    # ?depth= views of both, the only views a subscription can take),
     # and the case SKIPps with the measured sizes when all of them fit
-    # after all -- no padding of the peer's sequencer steps.  Copied from
+    # after all -- no padding of the peer's sequencer steps.  The
+    # ?view=schema views are measured too, for the record: they can
+    # exceed the limit while the value pages fit, but subscriptions
+    # are on values, so a schema view can never be subscribed to.
+    # Copied from
     # test_relay above: the gateway is reached over HTTP and the peer is
     # mounted under /peers.  The change is driven on /sys/backup/restartAfter
     # (a leaf small enough to set through the relay) and watched for in the
@@ -900,23 +904,32 @@ def test_relay_large_page(dev, host, port, peer, timeout=15):
         if root_large:
             size, large, page = root_size, True, '/'
         elif size is not None or root_size is not None:
-            # A plain page can fit while its schema or deeper views do
-            # not: measure those before giving up.  Schema first (the
-            # largest view), then deeper values of ?depth=.
-            views = ['/sys?view=schema', '/?view=schema', '/sys?depth=2',
-                     '/?depth=2', '/sys?depth=3', '/?depth=3']
+            # A plain page can fit while a ?depth= view does not:
+            # measure those before giving up (depth views are value
+            # views, so a subscription can take them).
+            def recorded(view, view_size, view_large):
+                if view_size is not None:
+                    return f'{view} {view_size} bytes'
+                return f'{view} {"too_large" if view_large else "?"}'
             measured_views = []
-            for view in views:
+            for view in ['/sys?depth=2', '/?depth=2', '/sys?depth=3', '/?depth=3']:
                 view_size, view_large = measured(base + view)
-                measured_views.append(f'{view} {view_size if view_size is not None else "?"} bytes')
+                measured_views.append(recorded(view, view_size, view_large))
                 if view_large:
                     size, large, page = view_size, True, view
                     break
             if not large:
-                # Record that depth/schema stay under the limit on this
-                # build instead of padding the peer to force a large page.
+                # Record the schema views too -- they may exceed the
+                # limit (too_large) while every subscribable page
+                # fits, but subscriptions are on values, so they are
+                # evidence, not candidates.  No padding of the peer.
+                schema_views = []
+                for view in ['/sys?view=schema', '/?view=schema']:
+                    view_size, view_large = measured(base + view)
+                    schema_views.append(recorded(view, view_size, view_large))
                 print(f'SKIP relay large page: /sys {size} bytes, root {root_size} bytes, '
-                      f'{", ".join(measured_views)} all fit a {RELAY_REPLY_LIMIT}-byte relayed reply')
+                      f'{", ".join(measured_views)} fit a {RELAY_REPLY_LIMIT}-byte relayed reply; '
+                      f'schema: {", ".join(schema_views)} (not subscribable)')
                 return
         else:
             print('SKIP relay large page: could not measure the peer page')

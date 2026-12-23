@@ -1004,13 +1004,44 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('FAIL relay large page', out)
 
     def test_transfers_relay_large_page_depth_schema(self):
-        # /sys and the root fit a relayed reply, but the schema view of
-        # /sys does not.  The case must measure ?view=schema (then
-        # ?depth= views) through the gateway, pick the large schema
-        # page, subscribe without a snapshot, and see the restartAfter
-        # change arrive; a snapshot ask is refused too_large.  No
-        # sequencer steps are written: the large page is measured, not
-        # padded into existence.
+        # /sys and the root fit a relayed reply, and so do the
+        # subscribable ?depth= views, but the schema view of /sys
+        # does not.  Subscriptions are on values, so the large
+        # schema view can never be subscribed to: the case must
+        # SKIP, record its size in the SKIP line, and write
+        # nothing -- no subscription, no sequencer-step padding.
+        # (Measured on the bench: both schema views answer 413
+        # too_large while /sys is 6165 bytes and ?depth=3 is 5946.)
+        writes = []
+
+        def on_write(path, method, body):
+            writes.append((method, path))
+
+        big = json.dumps({'pad': 'x' * 9000}).encode()
+        small = b'{"a": 1}'
+        s = Server({'/peers/x/sys/status/state': JSON,
+                    '/peers/x/sys': (200, 'application/json', small),
+                    '/peers/x/': (200, 'application/json', small),
+                    '/peers/x/sys?view=schema': (200, 'application/json', big)},
+                   on_write=on_write)
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x',
+                                      '--relay-large-page', '--envelope-timeout', '5')
+        finally:
+            s.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn(f'/sys?view=schema {len(big)} bytes, /?view=schema 4 bytes (not subscribable)', out)
+        self.assertIn('SKIP relay large page: /sys 8 bytes, root 8 bytes,', out)
+        self.assertNotIn('FAIL relay large page', out)
+        self.assertEqual(writes, [])
+
+    def test_transfers_relay_large_page_depth_only(self):
+        # Plain pages and both schema views fit, but the ?depth=2 view
+        # of /sys does not.  The case must measure the depth views
+        # after the schema views, pick /sys?depth=2, and subscribe to
+        # it without a snapshot (snapshot refused too_large), without
+        # writing any sequencer steps.
         changed = threading.Event()
         writes = []
 
@@ -1029,7 +1060,9 @@ class Scripts(unittest.TestCase):
         s = Server({'/peers/x/sys/status/state': JSON,
                     '/peers/x/sys': (200, 'application/json', small),
                     '/peers/x/': (200, 'application/json', small),
-                    '/peers/x/sys?view=schema': (200, 'application/json', big),
+                    '/peers/x/sys?view=schema': (200, 'application/json', small),
+                    '/peers/x/?view=schema': (200, 'application/json', small),
+                    '/peers/x/sys?depth=2': (200, 'application/json', big),
                     '/peers/x/sys/backup/restartAfter': (200, 'application/json', b'false')},
                    on_write=on_write, streams={'/peers/x/sys': page_stream},
                    stream_refusals={'/peers/x/sys': (413, {'error': 'too_large', 'path': '/peers/x/sys',
@@ -1041,10 +1074,51 @@ class Scripts(unittest.TestCase):
             s.stop()
         self.assertEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
-        self.assertIn(f'PASS relay large page: change arrives without snapshot (/sys?view=schema {len(big)} bytes > 8192)', out)
+        self.assertIn(f'PASS relay large page: change arrives without snapshot (/sys?depth=2 {len(big)} bytes > 8192)', out)
         self.assertIn('PASS relay large page: snapshot refused naming too_large', out)
         self.assertNotIn('FAIL relay large page', out)
         self.assertNotIn('sequencer/steps', [path for _, path in writes])
+
+    def test_transfers_relay_large_page_all_fit(self):
+        # Every measured page -- /sys, the root, both schema views
+        # and the depth 2/3 views -- fits a relayed reply.  The case
+        # must SKIP, recording each depth/schema size in the SKIP
+        # line, and must not pad sequencer steps.  Distinct sizes per
+        # view prove each one was actually measured.
+        writes = []
+
+        def on_write(path, method, body):
+            writes.append((method, path))
+
+        views = {'/sys?view=schema': b'{"s": 1}',
+                 '/?view=schema': b'{"s": 12}',
+                 '/sys?depth=2': b'{"d": 2}',
+                 '/?depth=2': b'{"d": 2}',
+                 '/sys?depth=3': b'{"d": 33}',
+                 '/?depth=3': b'{"d": 33}'}
+        routes = {'/peers/x/sys/status/state': JSON,
+                  '/peers/x/sys': (200, 'application/json', b'{"a": 1}'),
+                  '/peers/x/': (200, 'application/json', b'{"a": 1}')}
+        for view, payload in views.items():
+            routes['/peers/x' + view] = (200, 'application/json', payload)
+        s = Server(routes, on_write=on_write)
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x',
+                                      '--relay-large-page', '--envelope-timeout', '5')
+        finally:
+            s.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        depth_views = {k: v for k, v in views.items() if 'depth=' in k}
+        schema_views = {k: v for k, v in views.items() if 'view=' in k}
+        expected = ('SKIP relay large page: /sys 8 bytes, root 8 bytes, '
+                    + ', '.join(f'{view} {len(payload)} bytes' for view, payload in depth_views.items())
+                    + ' fit a 8192-byte relayed reply; schema: '
+                    + ', '.join(f'{view} {len(payload)} bytes' for view, payload in schema_views.items())
+                    + ' (not subscribable)')
+        self.assertIn(expected, out)
+        self.assertNotIn('FAIL relay large page', out)
+        self.assertEqual(writes, [])
 
     def test_transfers_relay_large_page_fail(self):
         # The same large page, but the stream ends without the change: the
