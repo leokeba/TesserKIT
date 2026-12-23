@@ -1565,7 +1565,8 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   The first version targets the `psram` profile; tsesp's estimate for the default limits (32 peers, 8 sessions, 64 filter entries, 16 flows, 1 relay, 4 staged packets) is 45–50 KB, plus the relay's TLS session.
 - **Build:** `CONFIG_TESSERKIT_TAILSCALE` requires tsesp as a component named `tsesp` (its repository's root), found among the build's components and linked as TesserAPI is, since a requirement on a Kconfig option isn't known when ESP-IDF resolves requirements; without it the service says `not in this firmware`.
   The full example builds it with `-DTAILSCALE=y`, from `TSESP_PATH` (default `../tsesp`), and enables it when `secrets.h` defines `TS_AUTH_KEY`: about 67 KB of flash on the psram profile (2026-12-21, tsesp 68f9671).
-  deps.lock and CI follow once tsesp is pushed *(later)*.
+  `deps.lock` pins tsesp (scripts/pin.sh updates it from `../tsesp`), but only Tailscale builds need it: `tk build` and `tk build --pinned` go on without a checkout unless `-D TAILSCALE=y` asks for it, and then stop asking for the clone; `test/hil.py` fetches the pin like the others and exports `TSESP_PATH`.
+   CI checks the pin out beside the repository and waits for its CI before releasing, but the released images never pass `-DTAILSCALE=y`, so they stay without Tailscale.
 - **Not yet** *(later)*: MagicDNS answers for other services (an lwIP DNS hook calling `resolve()`), a list of peers in the tree, Headscale (another control server and key), IPv6, subnet routes, the classic profile without PSRAM, the strict `Host` check accepting `<host>.<tailnet>.ts.net`.
 
 ### 5.17 Later

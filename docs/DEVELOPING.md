@@ -123,7 +123,7 @@ tk flash gledopto-c ~/build/classic-gledopto --wait
 - Keep build directories outside the repository, one per profile and target: a profile's settings apply to a new sdkconfig, and a reused build directory whose options disagree stops the build.
 - The examples find the siblings beside this repository, or through `TESSERAPI_PATH`, `TESSERUI_PATH` and `NOWTP_PATH`, read when CMake configures.
   After changing one, run `idf.py ... reconfigure build`, or the old one stays.
-- The siblings CI builds against are pinned in `deps.lock`.
+- The siblings CI builds against are pinned in `deps.lock`, tsesp included, but only Tailscale builds need it: `tk build` (and `--pinned`) goes on without a tsesp checkout unless `-D TAILSCALE=y`, and then stops asking for the clone beside this repository (or `TSESP_PATH`); the released images never ask for it.
   `tk build --pinned` builds exactly what CI releases: it `git archive`s those commits into `~/.cache/tesserkit/src/<sha>/<Repository>`.
   The directory must be named after the repository: TesserAPI builds its NowTP transport only for a component named `NowTP`, so a copy named otherwise builds without it, and looks 87 KB smaller.
 - A push can carry a sibling's push and its new pin together: `release.yml` turns on `wait-for-dependencies` for `firmware.yml`, so a `wait-dependencies` job polls each pinned commit's CI run (once a minute, up to 60 minutes) while the images build, and only the release waits on it.
