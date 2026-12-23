@@ -510,15 +510,20 @@ def ask(s, op, path, body=None, timeout=8.0, seen=None):
     return None
 
 
-def envelope(b, op, path, body=None, timeout=8.0):
-    """One request over the console UART (TesserAPI's serial envelopes)."""
+def envelope(b, op, path, body=None, timeout=4.0):
+    """One request over the console UART (TesserAPI's serial envelopes).
+
+    Four seconds, so a port whose firmware does not serve envelopes --
+    an older firmware, say, without the USB-Serial-JTAG transport --
+    fails at once instead of hanging the caller."""
     s = open_serial(b)
     try:
         msg = ask(s, op, path, body, timeout)
     finally:
         s.close()
     if msg is None:
-        die(f'{b.port}: no reply in {timeout:.0f} s (does its firmware serve the console UART?)')
+        die(f'{b.port}: no reply in {timeout:.0f} s: its firmware may be older than the '
+            f'USB-Serial-JTAG transport, or not serving envelopes on this port')
     return msg
 
 

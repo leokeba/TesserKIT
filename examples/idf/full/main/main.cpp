@@ -32,8 +32,16 @@
 
 #include "TesserKIT.h"
 #include "driver/ledc.h"
+#include "esp_idf_version.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
+#include "soc/soc_caps.h"
+
+#if defined(SOC_USB_SERIAL_JTAG_SUPPORTED) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 1, 0)
+#define FULL_HAVE_USB_SERIAL_JTAG 1
+#else
+#define FULL_HAVE_USB_SERIAL_JTAG 0
+#endif
 
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -201,6 +209,11 @@ tesserkit::Board board(dev, &net);    // the status LED and the function button
 // The launcher's USB way: envelopes on the console's UART, Admin (physical
 // access). Logs stay at warnings (sdkconfig.defaults).
 tesser::UartTransport serialApi(dev.api(), UART_NUM_0);
+#if FULL_HAVE_USB_SERIAL_JTAG
+// The same, on the chip's own USB-Serial-JTAG port (S3, C3): nothing is
+// wired to UART0 on those boards, so this is the way in over USB.
+tesser::UsbSerialJtagTransport usbApi(dev.api());
+#endif
 
 }  // namespace
 
@@ -335,6 +348,12 @@ extern "C" void app_main() {
     // and it chains to this one, so /sys/log keeps capturing lines.
     // (serialApi.begin() alone would leave that hook alone.)
     serialApi.holdLogs();
+#if FULL_HAVE_USB_SERIAL_JTAG
+    usbApi.holdLogs();
+#endif
     dev.begin();
     serialApi.begin();
+#if FULL_HAVE_USB_SERIAL_JTAG
+    usbApi.begin();
+#endif
 }
