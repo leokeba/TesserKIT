@@ -1140,5 +1140,11 @@ Alarm* espAlarm();
 Tunnel* espTunnel();
 TcpClient* espTcpClient();
 TailscaleNode* espTailscale();  // null if the build has no tsesp (CONFIG_TESSERKIT_TAILSCALE)
+// A tunnel queue packet's buffer: PSRAM when the chip has some, else
+// internal RAM (a plain malloc would land in internal RAM under the
+// psram profile's CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL). Paired: free the
+// result with packetBufferFree.
+void* packetBufferAlloc(size_t len);
+void packetBufferFree(void* buffer);
 
 }  // namespace tesserkit

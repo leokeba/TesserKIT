@@ -72,7 +72,7 @@ Tailscale::~Tailscale() {
         tesser::MutexGuard e(engineMutex_);
         if (running_) bringDown();
     }
-    for (Packet& p : queue_) free(p.data);
+    for (Packet& p : queue_) packetBufferFree(p.data);
 }
 
 Tailscale& Tailscale::enable(bool on) {
@@ -387,7 +387,7 @@ void Tailscale::bringDown() {
     datagram_ = scratch_ = nullptr;
     tesser::MutexGuard q(queueMutex_);
     for (Packet& p : queue_) {
-        free(p.data);
+        packetBufferFree(p.data);
         p = Packet();
     }
     queueHead_ = queueLen_ = 0;
@@ -416,7 +416,7 @@ void Tailscale::queuePacket(const uint8_t* packet, size_t len) {
             return;
         }
         Packet& p = queue_[(queueHead_ + queueLen_) % kQueuedPackets];
-        if (!p.data) p.data = static_cast<uint8_t*>(malloc(kMtu));
+        if (!p.data) p.data = static_cast<uint8_t*>(packetBufferAlloc(kMtu));
         if (!p.data) {
             queueDropped_++;
             return;

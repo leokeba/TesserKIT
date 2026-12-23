@@ -41,4 +41,15 @@ config TESSERKIT_TAILSCALE
         component of the build named tsesp, in EXTRA_COMPONENT_DIRS). Without
         it, a Tailscale service says "not in this firmware".
 
+config TESSERKIT_TAILSCALE_QUEUE_PACKETS
+    int "Tunnel queue packets (Tailscale)"
+    default 8
+    range 1 64
+    help
+        Packets the IP stack queues for the Tailscale engine task (DESIGN.md
+        5.28). A larger TCP window needs a longer queue, or packets are
+        dropped while the engine is busy; each packet's 1280-byte buffer
+        comes from PSRAM when the chip has some. The psram profile raises
+        it; other profiles keep 8.
+
 endmenu

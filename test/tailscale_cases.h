@@ -142,12 +142,18 @@ TEST(tailscale_tunnel_queue_is_bounded) {
     };
     r.pass();
     CHECK_EQ(r.value("/sys/tailscale/status/queueDropped"), "0");
+    // One packet past the queue's configured length, each payload distinct:
+    // the first kQueuedPackets arrive in order, the rest are dropped.
     for (size_t i = 0; i < tesserkit::Tailscale::kQueuedPackets + 3; i++) {
-        r.fake.tunnel.out(reinterpret_cast<const uint8_t*>("p"), 1);
+        const char payload = static_cast<char>('a' + i);
+        r.fake.tunnel.out(reinterpret_cast<const uint8_t*>(&payload), 1);
     }
     CHECK_EQ(r.value("/sys/tailscale/status/queueDropped"), "3");
     r.pass();
     CHECK_EQ(r.node.packets.size(), tesserkit::Tailscale::kQueuedPackets);
+    for (size_t i = 0; i < tesserkit::Tailscale::kQueuedPackets; i++) {
+        CHECK_EQ(r.node.packets[i], std::string(1, static_cast<char>('a' + i)));
+    }
     CHECK_EQ(r.value("/sys/tailscale/status/queueDropped"), "3");  // draining doesn't clear it
 }
 

@@ -8,6 +8,10 @@
 #include "tesserkit/device.h"
 #include "tesserkit/fingerprint.h"
 
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
+
 namespace tesserkit {
 
 // /sys/tailscale: the device as a node of a tailnet (docs/DESIGN.md section
@@ -27,8 +31,15 @@ public:
     // TesserAPI's byte budget (its connecting task's stack and lwIP's
     // buffers); a relay's TLS reserves kTlsBytes.
     static constexpr size_t kPlainBytes = 6 * 1024;
-    // The packets the IP stack hands the tunnel, queued for the engine task.
+    // The packets the IP stack hands the tunnel, queued for the engine task
+    // (CONFIG_TESSERKIT_TAILSCALE_QUEUE_PACKETS, default 8). Their buffers
+    // come from PSRAM when there is some (packetBufferAlloc), so a longer
+    // queue does not take internal RAM.
+#ifdef CONFIG_TESSERKIT_TAILSCALE_QUEUE_PACKETS
+    static constexpr size_t kQueuedPackets = CONFIG_TESSERKIT_TAILSCALE_QUEUE_PACKETS;
+#else
     static constexpr size_t kQueuedPackets = 8;
+#endif
     // The largest datagram the UDP socket hands the engine: WireGuard's
     // 1280-byte packets with their headers, and DERP-sized disco messages.
     static constexpr size_t kDatagramBytes = 1500;

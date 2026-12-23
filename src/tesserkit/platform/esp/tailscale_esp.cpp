@@ -265,4 +265,17 @@ TailscaleNode* espTailscale() { return nullptr; }
 }  // namespace tesserkit
 
 #endif
+
+#include "esp_heap_caps.h"
+
+namespace tesserkit {
+// PSRAM when there is some, else internal RAM: the tunnel queue's buffers
+// never need DMA, and a plain malloc(1280) would stay internal under the
+// psram profile's CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096.
+void* packetBufferAlloc(size_t len) {
+    void* buffer = heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return buffer ? buffer : heap_caps_malloc(len, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+void packetBufferFree(void* buffer) { heap_caps_free(buffer); }
+}  // namespace tesserkit
 #endif

@@ -729,6 +729,8 @@ Alarm* espAlarm() { return nullptr; }
 Tunnel* espTunnel() { return nullptr; }
 TcpClient* espTcpClient() { return nullptr; }
 TailscaleNode* espTailscale() { return nullptr; }
+void* packetBufferAlloc(size_t len) { return malloc(len); }
+void packetBufferFree(void* buffer) { free(buffer); }
 #endif
 
 }  // namespace tesserkit
