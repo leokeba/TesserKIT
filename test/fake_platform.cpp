@@ -106,6 +106,17 @@ void Core::runTasks() {
 
 bool Wifi::scan() {
     scans++;
+    scanned.push_back(0);
+    scanChannel = 0;
+    if (!scanStarts) return false;
+    if (!scanSilent) post(Event::Type::ScanDone);
+    return true;
+}
+
+bool Wifi::scan(uint8_t channel) {
+    scans++;
+    scanned.push_back(channel);
+    scanChannel = channel;
     if (!scanStarts) return false;
     if (!scanSilent) post(Event::Type::ScanDone);
     return true;
@@ -116,6 +127,7 @@ std::vector<tesserkit::ScanResult> Wifi::scanResults() {
     std::vector<tesserkit::ScanResult> out;
     for (Air& a : air) {
         if (a.hidden) continue;
+        if (scanChannel && a.channel != scanChannel) continue;
         if (a.missed > 0) {
             a.missed--;
             continue;

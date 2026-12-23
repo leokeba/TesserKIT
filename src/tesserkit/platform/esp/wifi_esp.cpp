@@ -84,6 +84,12 @@ public:
         return esp_wifi_scan_start(&config, false) == ESP_OK;
     }
 
+    bool scan(uint8_t channel) override {
+        wifi_scan_config_t config = {};
+        config.channel = channel;  // one channel: 5.3+ and 6.x alike
+        return esp_wifi_scan_start(&config, false) == ESP_OK;
+    }
+
     std::vector<ScanResult> scanResults() override {
         uint16_t n = 0;
         esp_wifi_scan_get_ap_num(&n);

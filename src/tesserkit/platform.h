@@ -193,6 +193,11 @@ public:
     // point heard, hidden networks left out. Called once per ScanDone,
     // wanted or not: the platform frees its own list then.
     virtual bool scan() = 0;
+    // One channel only: the same ScanDone/scanResults() contract, the
+    // results only from that channel. Network steps channel by channel
+    // beside a service that needs the station awake (docs/DESIGN.md
+    // section 5.2), gathering the results before it reads any of them.
+    virtual bool scan(uint8_t channel) = 0;
     virtual std::vector<ScanResult> scanResults() = 0;
     // Asynchronous: Event::StaAssociated then Event::StaGotIp, or
     // Event::StaDisconnected.

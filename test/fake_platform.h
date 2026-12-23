@@ -242,6 +242,8 @@ struct Wifi : tesserkit::Wifi {
     bool scanSilent = false;  // a scan that never ends
     int resultsRead = 0;      // scanResults() calls: the platform frees its list then
     int scans = 0;
+    uint8_t scanChannel = 0;             // the last scan's channel: 0, every channel
+    std::vector<uint8_t> scanned;        // each scan's channel, in order: 0, every channel
     bool connectSilent = false;  // connections that never answer
     bool dhcpSilent = false;     // associated, but no address comes (giveAddress())
     int connects = 0;
@@ -266,6 +268,7 @@ struct Wifi : tesserkit::Wifi {
         psSets++;
     }
     bool scan() override;
+    bool scan(uint8_t channel) override;
     std::vector<tesserkit::ScanResult> scanResults() override;
     bool connect(const tesserkit::StaConfig& c) override;
     void disconnect() override;
