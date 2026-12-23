@@ -216,10 +216,9 @@ TEST(udp_status_shows_call_table) {
     // two in flight, the refusal (callsFull, one here), and the peak (= 2).
     CHECK_EQ(r.value("/sys/udp/status/calls"), "2");
     CHECK_EQ(r.value("/sys/udp/status/callsPeak"), "2");
-    const std::string full = r.value("/sys/udp/status/callsFull");
-    if (CHECK(!full.empty() && full[0] >= '0' && full[0] <= '9')) {  // the value exists
-        CHECK(std::stoi(full) >= 1);
-    }
+    // The fill above is two requests plus one refusal, so callsFull is
+    // exactly 1: no background request runs in this rig to add another.
+    CHECK_EQ(r.value("/sys/udp/status/callsFull"), "1");
 }
 
 // The other half of the call table's life: a reply drains it. Two requests
