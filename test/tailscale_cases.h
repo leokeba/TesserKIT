@@ -141,11 +141,14 @@ TEST(tailscale_tunnel_queue_is_bounded) {
         if (!r.node.st.ip) r.node.address(kTailnet);
     };
     r.pass();
+    CHECK_EQ(r.value("/sys/tailscale/status/queueDropped"), "0");
     for (size_t i = 0; i < tesserkit::Tailscale::kQueuedPackets + 3; i++) {
         r.fake.tunnel.out(reinterpret_cast<const uint8_t*>("p"), 1);
     }
+    CHECK_EQ(r.value("/sys/tailscale/status/queueDropped"), "3");
     r.pass();
     CHECK_EQ(r.node.packets.size(), tesserkit::Tailscale::kQueuedPackets);
+    CHECK_EQ(r.value("/sys/tailscale/status/queueDropped"), "3");  // draining doesn't clear it
 }
 
 TEST(tailscale_streams_map_onto_tcp) {

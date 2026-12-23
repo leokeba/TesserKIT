@@ -180,7 +180,7 @@ private:
     tesser::Mutex queueMutex_{tesser::kRankLeaf, "tailscale queue"};
     Packet queue_[kQueuedPackets];
     size_t queueHead_ = 0, queueLen_ = 0;
-    uint32_t queueDropped_ = 0;
+    std::atomic<uint32_t> queueDropped_{0};  // incremented from the IP stack's task
 };
 
 }  // namespace tesserkit

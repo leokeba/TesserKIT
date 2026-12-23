@@ -159,6 +159,10 @@ void Tailscale::describe(tesser::Object& o) {
         .doc("Peers beyond the table's size")
         .ui("advanced");
     s.value("memory", static_cast<const uint32_t&>(memory_)).label("Engine memory").unit("B").ui("advanced");
+    s.value("queueDropped", [this] { return queueDropped_.load(); })
+        .label("Tunnel packets dropped")
+        .doc("Packets the IP stack handed the tunnel while its queue was full (or a buffer was out of memory); draining the queue doesn't clear it")
+        .ui("advanced");
 }
 
 void Tailscale::start() {
