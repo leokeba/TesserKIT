@@ -32,6 +32,7 @@ Every wait is bounded and prints what it saw when it gives up.
 """
 import argparse
 import json
+import os
 import socket
 import sys
 import time
@@ -48,8 +49,23 @@ class Device(e2e.Device):
         self.base = 'http://' + ip
 
 
+def _wait_scale():
+    # E2E_WAIT_SCALE shortens the waits for host runs against fake devices
+    # that never answer (test/e2e_ethernet_test.py sets it to 0.1); a board
+    # run leaves it unset, so the waits stay as written.
+    try:
+        return float(os.environ.get('E2E_WAIT_SCALE', '1.0'))
+    except ValueError:
+        return 1.0
+
+
+def sleep(seconds):
+    time.sleep(seconds * _wait_scale())
+
+
 def wait_for(what, fn, timeout=30.0, step=1.0):
     """fn() until it is truthy, for at most `timeout` seconds, with progress."""
+    timeout *= _wait_scale()
     start = time.time()
     last = None
     while time.time() - start < timeout:
@@ -57,7 +73,7 @@ def wait_for(what, fn, timeout=30.0, step=1.0):
         if last:
             print(f'  {what}: after {time.time() - start:.1f} s')
             return last
-        time.sleep(step)
+        sleep(step)
     print(f'  {what}: timed out after {timeout:.0f} s (last: {last!r})')
     return None
 
@@ -76,10 +92,10 @@ class OverWifi(Device):
     20 s, and says so. A wrong answer still fails at once."""
 
     def value(self, path):
-        end = time.time() + 20
+        end = time.time() + 20 * _wait_scale()
         got = super().value(path)
         while got is None and time.time() < end:
-            time.sleep(0.5)
+            sleep(0.5)
             got = super().value(path)
             print(f'  {self.base}{path}: asked again, {"answered" if got is not None else "no answer"}')
         return got
@@ -191,7 +207,7 @@ def run_link_local(d, args):
     except OSError as e:
         status = e
     check('restart', status == 200, status)
-    time.sleep(3)
+    sleep(3)
     st = wait_for('a link-local address again', lambda: (lambda s: s if eth_status_ok(s) else None)(
         d.value('/sys/network/ethernet/status')), timeout=60)
     check('restart_back', st, d.value('/sys/network/ethernet/status'))
@@ -252,7 +268,7 @@ def main():
     # on it (the 2026-12-06-2200 shape). The bounded retry rides the miss out;
     # None after the tries is unknown, not absent: SKIP the check with a line
     # (hil logs SKIP lines, does not fail the run on them) rather than FAIL.
-    state = get_tries(d, '/sys/status/state')
+    state = get_tries(d, '/sys/status/state', gap=0.5 * _wait_scale())
     if state is None:
         print('SKIP online: the state read missed, unknown whether the device is online')
     else:
@@ -267,7 +283,7 @@ def main():
     # A restart comes back over the cable.
     t0 = time.time()
     check('restart', d.set('/sys/restart') == 200)
-    time.sleep(3)
+    sleep(3)
     up = wait_for('back over Ethernet', lambda: (d.value('/sys/network/ethernet/status') or {}).get('connected'),
                   timeout=40)
     check('restart_back', up, d.value('/sys/network/ethernet/status'))
@@ -308,7 +324,7 @@ def main():
         if wifi_ip:
             st = d.value('/sys/network/ethernet/status')
             check('ethernet_down', st is not None and st.get('link') is False and st.get('ip') == '', st)
-            state = get_tries(d, '/sys/status/state')  # a miss is unknown, not absent
+            state = get_tries(d, '/sys/status/state', gap=0.5 * _wait_scale())  # a miss is unknown, not absent
             if state is None:
                 print('SKIP online_over_wifi: the state read missed over Wi-Fi')
             else:

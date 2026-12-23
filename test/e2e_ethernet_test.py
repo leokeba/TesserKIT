@@ -4,18 +4,45 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from e2e_fakes import GarblingServer, GARBAGE, HTML_PAGE, ONLINE, Server, dead_url  # noqa: E402
+import e2e_ethernet  # noqa: E402
 
 
 class Scripts(unittest.TestCase):
     def run_script(self, *args, timeout=120):
+        # Host runs sit out wait_for's timeouts against fake devices that
+        # never answer: scale them to a tenth; board runs keep the defaults.
+        env = os.environ.copy()
+        env['E2E_WAIT_SCALE'] = '0.1'
         p = subprocess.run([sys.executable, os.path.join(HERE, args[0])] + list(args[1:]),
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           timeout=timeout, env=env)
         return p.returncode, p.stdout
+
+    def test_wait_for_scales_with_env(self):
+        # wait_for honours E2E_WAIT_SCALE: a never-true check with a 5 s
+        # timeout at 0.1 gives up after about half a second, not 5 s.
+        old = os.environ.get('E2E_WAIT_SCALE')
+        os.environ['E2E_WAIT_SCALE'] = '0.1'
+        try:
+            start = time.time()
+            self.assertIsNone(e2e_ethernet.wait_for('never true', lambda: None, timeout=5.0))
+            self.assertLess(time.time() - start, 2.0)
+            start = time.time()
+            e2e_ethernet.sleep(1.0)
+            self.assertLess(time.time() - start, 0.5)
+            os.environ['E2E_WAIT_SCALE'] = 'not-a-float'
+            self.assertEqual(e2e_ethernet._wait_scale(), 1.0)
+        finally:
+            if old is None:
+                del os.environ['E2E_WAIT_SCALE']
+            else:
+                os.environ['E2E_WAIT_SCALE'] = old
 
     def assert_survives(self, rc, out, done=False):
         """Against a broken device the script ends without a traceback, with
@@ -34,6 +61,9 @@ class Scripts(unittest.TestCase):
         # --link-local against a device on a cable without DHCP, Wi-Fi beside
         # it: the mode ran to its summary, then died on names it never
         # imported (PASS, FAIL).
+        # The uptime is 0, not 1: with E2E_WAIT_SCALE the post-restart
+        # sleep is a tenth as long, so a constant 1 would exceed the
+        # elapsed time the 'restarted' check compares it against.
         eth = json.dumps({'link': True, 'connected': True, 'ip': '169.254.7.9', 'state': 'link-local',
                           'speed': 100, 'mac': '04:b2:47:84:92:6b'}).encode()
         s = Server({'/sys/network/ethernet/status': (200, 'application/json', eth),
@@ -44,7 +74,7 @@ class Scripts(unittest.TestCase):
                     '/sys/status/minHeap': (200, 'application/json', b'50000'),
                     '/sys/network/host': (200, 'application/json', b'"tesserkit-9268"'),
                     '/sys/network/mdns': (200, 'application/json', b'false'),
-                    '/sys/status/uptime': (200, 'application/json', b'1'),
+                    '/sys/status/uptime': (200, 'application/json', b'0'),
                     '/sys/time': (200, 'application/json', b'{"synced": true, "source": "sntp"}')})
         try:
             rc, out = self.run_script('e2e_ethernet.py', '--link-local', s.url)
