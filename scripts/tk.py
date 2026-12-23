@@ -867,7 +867,7 @@ def test_repo(repo, filt=None, gcc=False):
             tests = f'/b/{TEST_BINARY[name]} {shlex.quote(filt)}'
         else:
             tests = (f'ctest --test-dir /b -j{CTEST_JOBS} --output-on-failure '
-                     f'{"-R " + shlex.quote(filt) if filt else ""}')
+                     f'{"-R " + shlex.quote(filt) + " --no-tests=error" if filt else ""}')
         script = (f'set -e; {git_trust}{install}'
                   f'cmake -S . -B /b -Wno-dev{extra} >/dev/null; cmake --build /b -j"$(nproc)"; '
                   f'{tests}')
@@ -890,7 +890,10 @@ def test_repo(repo, filt=None, gcc=False):
     else:
         cmd = ['ctest', '--test-dir', build, f'-j{CTEST_JOBS}', '--output-on-failure']
         if filt:
-            cmd += ['-R', filt]
+            # --no-tests=error: a filter matching no ctest case exits
+            # non-zero, instead of printing "No tests were found!!!" and
+            # passing (CMake 3.20+).
+            cmd += ['-R', filt, '--no-tests=error']
         rc = run(cmd, path, f'{name} host tests')
     if name == 'TesserUI' and not filt:
         web = os.path.join(path, 'web')

@@ -598,6 +598,49 @@ class TestFilter(unittest.TestCase):
             self.assertEqual(len([1 for t, _ in calls(lines) if t == 'cmake']), 2,
                              f'configure and build: {calls(lines)}')
 
+    def test_application_filtered_run_uses_no_tests_error(self):
+        # Scenario: `tk test <app> <filter>` for an application -- a
+        # repository that is none of TEST_BINARY, known by a deps.lock and
+        # a firmware/ project (repo_dir/app_firmware) -- falls back to
+        # `ctest -R <filter>`. ctest matches case names, and a filter
+        # naming no ctest case prints "No tests were found!!!" and still
+        # exits 0, so a mistyped filter passes silently. The fallback
+        # must make a no-match filter fail, e.g. with
+        # `--no-tests=error` (CMake 3.20+).
+        with tempfile.TemporaryDirectory() as d:
+            bindir = os.path.join(d, 'bin')
+            os.makedirs(bindir)
+            log = os.path.join(d, 'argv')
+            for name in ('cmake', 'ctest'):
+                fake = os.path.join(bindir, name)
+                with open(fake, 'w') as f:
+                    f.write("#!/bin/sh\nprintf '%s\\n' \"---$0\" \"$@\" >> \"$STUB_LOG\"\n")
+                os.chmod(fake, 0o755)
+            repo = os.path.join(d, 'repo')
+            os.makedirs(os.path.join(repo, 'firmware'))
+            with open(os.path.join(repo, 'deps.lock'), 'w') as f:
+                f.write('')
+            with open(os.path.join(repo, 'firmware', 'CMakeLists.txt'), 'w') as f:
+                f.write('')
+            env = {'PATH': f'{bindir}{os.pathsep}{os.environ["PATH"]}', 'STUB_LOG': log}
+            r = run_tk('test', repo, 'no_such_case', **env)
+            if os.path.exists(log):
+                with open(log) as f:
+                    lines = f.read().splitlines()
+            else:
+                lines = []
+            self.assertEqual(r.returncode, 0, r.stderr)
+            by_tool = dict(calls(lines))
+            # The fallback keeps `ctest -R <filter>`, but with
+            # --no-tests=error so a filter matching no ctest case exits
+            # non-zero instead of passing silently.
+            self.assertIn('--no-tests=error', by_tool.get('ctest', []),
+                          f'calls: {calls(lines)}')
+            self.assertIn('no_such_case', by_tool.get('ctest', []),
+                          f'calls: {calls(lines)}')
+            self.assertEqual(len([1 for t, _ in calls(lines) if t == 'cmake']), 2,
+                             f'configure and build: {calls(lines)}')
+
 
 class FakeSerial:
     """tk.ask()'s view of a just-booted board's console. write() takes the
