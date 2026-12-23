@@ -638,5 +638,59 @@ class Scripts(unittest.TestCase):
         self.assertEqual(e2e_files.first_blob_size(dev, 393216), 81920)
         self.assertIn('/sys/files/used', dev.calls)  # sized from the live used
 
+    def test_files_first_blob_size_keeps_fixed_when_room(self):
+        # The shrink must not fire when the fixed blob fits: with room
+        # well above 100 KB the helper keeps FIRST_BLOB_SIZE, and with
+        # exactly MIN_BLOB_SIZE (1 KB) of room beyond the reserve it
+        # keeps that 1 KB rather than SKIPPING. The copy:
+        # test_files_first_blob_size_shrinks_to_room above, the same
+        # fake-dev shape, but room on both sides of the fixed size.
+        import e2e_files  # noqa: PLC2701  (the script under test, next to this file)
+
+        class FakeDev:
+            """Answers `value()` for used; `total` is passed in."""
+
+            def __init__(self, used):
+                self.used = used
+
+            def value(self, path, timeout=5):
+                return self.used if path == '/sys/files/used' else None
+
+        # Plenty of room (1048576 - 100000 - 65536 = 887040) keeps the
+        # fixed 100 KB blob.
+        self.assertEqual(e2e_files.first_blob_size(FakeDev(100000), 1048576),
+                         e2e_files.FIRST_BLOB_SIZE)
+        # Exactly 1 KB of room (393216 - 326656 - 65536 = 1024) is the
+        # minimum that still uploads, not a SKIP.
+        self.assertEqual(e2e_files.first_blob_size(FakeDev(326656), 393216),
+                         e2e_files.MIN_BLOB_SIZE)
+
+    def test_files_first_blob_size_skips_without_room(self):
+        # Below the minimum the helper returns None so test_files SKIPs
+        # the blob checks with a line instead of uploading a blob the
+        # reserve would refuse. A used/total read that misses is the
+        # same unknown, not "no room": also None. The copy:
+        # test_files_first_blob_size_shrinks_to_room above, the same
+        # fake-dev shape.
+        import e2e_files  # noqa: PLC2701  (the script under test, next to this file)
+
+        class FakeDev:
+            """Answers `value()` for used (None = the read misses)."""
+
+            def __init__(self, used):
+                self.used = used
+
+            def value(self, path, timeout=5):
+                return self.used if path == '/sys/files/used' else None
+
+        # 512 bytes of room (393216 - 327168 - 65536) is under the
+        # 1 KB minimum: None, not a 512-byte blob.
+        self.assertIsNone(e2e_files.first_blob_size(FakeDev(327168), 393216))
+        # A missed used read (get_tries exhausts) is unknown, not zero
+        # room: None.
+        self.assertIsNone(e2e_files.first_blob_size(FakeDev(None), 393216))
+        # So is a missing total.
+        self.assertIsNone(e2e_files.first_blob_size(FakeDev(0), None))
+
 if __name__ == '__main__':
     unittest.main()
