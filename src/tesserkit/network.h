@@ -138,6 +138,18 @@ public:
     // Scans a join makes again when its network is heard without its pinned
     // access point, before it joins any.
     static constexpr uint8_t kPinRescans = 2;
+    // Beside a service that needs the station awake, a scan steps channel
+    // by channel (kFirstScanChannel to kLastScanChannel), pausing this long
+    // on the home channel between two, so NowTP hears the node throughout
+    // the scan (docs/DESIGN.md section 5.2).
+    static constexpr uint32_t kSplitScanPauseMs = 200;
+    static constexpr uint8_t kFirstScanChannel = 1;
+    static constexpr uint8_t kLastScanChannel = 13;
+    // A network the gathered scan never heard (a hidden one) is tried by
+    // an all-channel attempt only every this many split rounds: the
+    // attempt itself scans every channel, and a hidden network is the
+    // only case that needs it.
+    static constexpr uint8_t kUnheardEvery = 4;
 
 protected:
     void start() override;
@@ -149,6 +161,14 @@ private:
 
     void join(uint32_t nowMs);
     bool startScan(bool forJoin, uint32_t nowMs);
+    // One channel of a split scan (startScan() with splitScanWanted()):
+    // the results gather until kLastScanChannel, then scanDone() sees
+    // them whole. False resets the split scan, so the caller waits.
+    bool startChannelScan(uint8_t channel, uint32_t nowMs);
+    // A split scan runs only beside a service that needs the station
+    // awake, and while the station is not connected: then an all-channel
+    // scan would leave NowTP deaf for its whole duration.
+    bool splitScanWanted() const { return dev_.stationAwake() && sta_ != Sta::Connected; }
     void scanDone(const std::vector<ScanResult>& results, uint32_t nowMs);
     // Tells NowTP's nodes nearby that the station is about to join `n` on
     // another channel, before the connection is attempted. Best-effort: the
@@ -268,7 +288,13 @@ private:
     size_t candidate_ = 0;
     StaConfig current_;  // the network being joined or joined
     std::vector<ScanResult> lastScan_;  // the last scan's results
-    bool scanning_ = false;
+    bool scanning_ = false;   // a scan slice is in flight (one channel, in a split scan)
+    bool splitScan_ = false;  // gathering channel by channel, between slices too
+    bool scanWasSplit_ = false;  // the scan scanDone() is finishing was split
+    uint8_t splitChannel_ = 0;   // the channel of the slice in flight, or last done
+    uint32_t splitPauseUntilMs_ = 0;  // next slice starts at this time
+    std::vector<ScanResult> gathered_;  // the split scan's results so far
+    uint32_t unheardRounds_ = 0;  // rounds since a scan heard a saved network
     bool scanForJoin_ = false;
     uint8_t pinRescans_ = 0;  // scans this join made again for a pinned access point not heard
     bool full_ = false;       // this round found a network's access point full

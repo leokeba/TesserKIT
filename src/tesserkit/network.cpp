@@ -630,6 +630,11 @@ StaConfig Network::config(const WifiNetwork& n, bool warn) const {
     c.ssid = n.ssid;
     c.password = n.password;
     if (lock_.strict) c.channel = lock_.channel;
+    else if (const ScanResult* heard = strongest(n, nullptr)) {
+        // Heard: the driver scans only this channel, instead of every
+        // channel again (a split scan's gather already visited them).
+        c.channel = heard->channel;
+    }
     // Its access point only, when the last scan heard it (on the locked
     // channel) or heard nothing (a hidden network); otherwise any, rather
     // than not joining at all. With a channel lock, any is the strongest
@@ -715,9 +720,29 @@ void Network::join(uint32_t nowMs) {
 
 bool Network::startScan(bool forJoin, uint32_t nowMs) {
     if (forJoin) scanForJoin_ = true;
-    if (scanning_) return true;
-    if (!wifi_->scan()) {
+    if (scanning_ || splitScan_) return true;  // a scan, or a slice of one
+    if (!splitScanWanted()) {
+        if (!wifi_->scan()) {
+            tesser::logWarning("tesserkit: Wi-Fi scan didn't start");
+            return false;
+        }
+        scanning_ = true;
+        scanStartMs_ = nowMs;
+        scanWasSplit_ = false;
+        return true;
+    }
+    splitScan_ = true;
+    scanWasSplit_ = true;
+    gathered_.clear();
+    return startChannelScan(kFirstScanChannel, nowMs);
+}
+
+bool Network::startChannelScan(uint8_t channel, uint32_t nowMs) {
+    splitChannel_ = channel;
+    if (!wifi_->scan(channel)) {
         tesser::logWarning("tesserkit: Wi-Fi scan didn't start");
+        splitScan_ = false;
+        gathered_.clear();
         return false;
     }
     scanning_ = true;
@@ -727,6 +752,10 @@ bool Network::startScan(bool forJoin, uint32_t nowMs) {
 
 void Network::scanDone(const std::vector<ScanResult>& results, uint32_t nowMs) {
     scanning_ = false;
+    splitScan_ = false;  // a split scan finishes here, with the gather whole
+    bool wasSplit = scanWasSplit_;
+    scanWasSplit_ = false;
+    gathered_.clear();
     lastScan_ = results;
     apsNode_->changed();
     // Where the strongest saved network is: the nodes that joined it are on
@@ -835,7 +864,18 @@ void Network::scanDone(const std::vector<ScanResult>& results, uint32_t nowMs) {
         }
         if (lock_.strict) break;
     }
-    if (candidates_.empty()) {
+    if (!candidates_.empty()) {
+        unheardRounds_ = 0;
+    } else if (wasSplit && unheardRounds_ % kUnheardEvery != 0) {
+        // Nothing was heard: an attempt would scan every channel again
+        // (hidden networks only need it), which is what a split scan
+        // avoids. Try every kUnheardEvery-th round; a network that
+        // returns is heard by the next gather, throttle or not.
+        unheardRounds_++;
+        wait(nowMs);
+        return;
+    } else {
+        unheardRounds_++;
         for (const WifiNetwork& n : networks_) {
             if (!lock_.strict || !heard(n)) {
                 candidates_.push_back(n.ssid);
@@ -1010,7 +1050,26 @@ void Network::event(const Event& e) {
             // Fetched even when no scan waits for it any more (one that
             // timed out): the platform frees its list as it hands it over.
             std::vector<ScanResult> results = wifi_->scanResults();
-            if (scanning_) scanDone(results, now);
+            if (!scanning_) break;
+            if (splitScan_) {
+                // One channel of the gather: the scan's rules read only
+                // the whole gather, so nothing is decided yet. The
+                // driver is back on the home channel now; the pause
+                // there (tick()) lets NowTP hear us before the next.
+                scanning_ = false;
+                gathered_.insert(gathered_.end(), std::make_move_iterator(results.begin()),
+                                 std::make_move_iterator(results.end()));
+                if (splitChannel_ < kLastScanChannel) {
+                    splitPauseUntilMs_ = now + kSplitScanPauseMs;
+                    break;
+                }
+                splitScan_ = false;
+                std::vector<ScanResult> all;
+                all.swap(gathered_);
+                scanDone(all, now);
+                break;
+            }
+            scanDone(results, now);
             break;
         }
         case Event::Type::StaAssociated:
@@ -1024,7 +1083,16 @@ void Network::event(const Event& e) {
             break;
         case Event::Type::StaDisconnected:
             if (static_cast<StaReason>(e.value) == StaReason::Left) break;
-            if (sta_ == Sta::Connecting) {
+            if (sta_ == Sta::Scanning && (scanning_ || splitScan_)) {
+                // A disconnect mid-scan: the gather is partial, so the
+                // scan's rules must not read it. Start the round again
+                // from the first channel.
+                scanning_ = false;
+                splitScan_ = false;
+                gathered_.clear();
+                scanForJoin_ = false;
+                join(now);
+            } else if (sta_ == Sta::Connecting) {
                 if (static_cast<StaReason>(e.value) == StaReason::Full) full_ = true;
                 failed(joinFailure(static_cast<StaReason>(e.value), e.text));
                 // A handshake failure (a wrong key, a stale session, memory:
@@ -1399,7 +1467,24 @@ void Network::tick(uint32_t nowMs) {
     checkSettings(nowMs);
     if (scanning_ && nowMs - scanStartMs_ > kScanTimeoutMs) {
         tesser::logWarning("tesserkit: Wi-Fi scan timed out");
+        if (splitScan_) {  // a slice: the gather goes with it
+            splitScan_ = false;
+            gathered_.clear();
+        }
         scanDone({}, nowMs);
+    }
+    // A split scan's next channel, once the pause on the home channel
+    // has run: the driver returns there between slices.
+    if (splitScan_ && !scanning_ && static_cast<int32_t>(nowMs - splitPauseUntilMs_) >= 0) {
+        if (!startChannelScan(static_cast<uint8_t>(splitChannel_ + 1), nowMs)) {
+            if (scanForJoin_) {
+                scanForJoin_ = false;
+                wait(nowMs);
+            } else {
+                for (tesser::Pending& p : scanWaiters_) p.fail(Status::Busy, "the radio can't scan now");
+                scanWaiters_.clear();
+            }
+        }
     }
     if (sta_ == Sta::Connecting && nowMs - sinceMs_ > (associated_ ? kAddressTimeoutMs : kConnectTimeoutMs)) {
         wifi_->disconnect();

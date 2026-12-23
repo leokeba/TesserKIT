@@ -98,7 +98,7 @@ TEST(nowtp_announces_the_channel_a_network_joins) {
     // Switching to a network on another channel tells the nodes nearby,
     // before the connection is attempted.
     CHECK_EQ(r.set("/sys/network/wifi/networks", "[{\"ssid\":\"Work\",\"password\":\"password2\"}]").status, Status::Ok);
-    r.settle();
+    r.run(5000);  // a split scan gathers all 13 channels before joining
     CHECK(r.net.connected());
     CHECK_EQ(r.fake.wifi.last.ssid, "Work");
     CHECK_EQ(r.fake.nowtp.announced.size(), 1u);
@@ -157,7 +157,7 @@ TEST(nowtp_channel_lock_prefers_the_channel) {
     CHECK(r.net.connected());
     CHECK_EQ(r.value("/sys/network/wifi/status/channel"), "6");  // not the stronger one on 1
     CHECK(r.fake.wifi.last.bssidSet);
-    CHECK_EQ(int(r.fake.wifi.last.channel), 0);  // only a strict lock holds the driver to it
+    CHECK_EQ(int(r.fake.wifi.last.channel), 6);  // heard there: the driver scans only there
     CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"connected on channel 6\"");
     CHECK_EQ(r.value("/sys/network/connection"), "\"Wi-Fi Home (channel 6), 192.168.1.50\"");
     // Gone from the channel: any access point rather than none.
@@ -193,9 +193,13 @@ TEST(nowtp_strict_channel_lock) {
     // elsewhere, says why, and its access point comes up on the channel.
     CHECK_EQ(r.set("/sys/nowtp/channel", "11").status, Status::Ok);
     CHECK_EQ(r.set("/sys/nowtp/channelLock", "\"strict\"").status, Status::Ok);
-    r.run(20000);
+    // A round is three gathered scans (the pin rescans), each 13
+    // channels: the first wait comes about 9 s in.
+    r.run(8500);
     CHECK(!r.net.connected());
     CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"\\\"Home\\\": not on channel 11; retrying\"");
+    r.run(10000);
+    CHECK(!r.net.connected());
     CHECK(r.fake.wifi.apUp);
     CHECK_EQ(int(r.fake.wifi.ap.channel), 11);
     // Back to a channel it has: it joins there.

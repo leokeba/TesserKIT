@@ -472,6 +472,115 @@ TEST(network_scan_waits_for_a_connection_attempt) {
     CHECK_EQ(r.fake.wifi.scans, 2);
 }
 
+// A service that needs the station awake, as NowTp does: Network then
+// scans one channel at a time (docs/DESIGN.md section 5.2).
+struct AwakeService : tesserkit::Service {
+    explicit AwakeService(tesserkit::Device& dev) : Service(dev, "awake") {}
+    void describe(tesser::Object&) override {}
+    bool needsStationAwake() const override { return true; }
+};
+struct AwakeRig : NetRig {
+    AwakeService awake{dev};
+};
+
+// The gathered scan: every channel in order, and the reply only once all
+// of them are done (a network heard on channel 3 and one on channel 11).
+TEST(network_split_scan_gathers_every_channel) {
+    AwakeRig r;
+    r.air("Home", "pw", -55, 3);
+    r.air("Cafe", "", -75, 11);
+    CHECK(r.dev.begin());
+    rig::Reply s = r.request(r.admin, rig::Op::Set, "/sys/network/wifi/scan", {}, tesser::Query(), 5000);
+    CHECK_EQ(s.status, Status::Ok);
+    CHECK_EQ(s.body,
+             "[{\"ssid\":\"Home\",\"rssi\":-55,\"channel\":3,\"secure\":true,"
+             "\"accessPoints\":[{\"bssid\":\"10:11:12:13:14:15\",\"rssi\":-55,\"channel\":3}]},"
+             "{\"ssid\":\"Cafe\",\"rssi\":-75,\"channel\":11,\"secure\":false,"
+             "\"accessPoints\":[{\"bssid\":\"10:11:12:13:14:15\",\"rssi\":-75,\"channel\":11}]}]");
+    CHECK_EQ(r.fake.wifi.scans, 13);
+    CHECK_EQ(r.fake.wifi.scanned.size(), size_t(13));
+    for (size_t i = 0; i < r.fake.wifi.scanned.size() && i < 13; i++) CHECK_EQ(r.fake.wifi.scanned[i], static_cast<uint8_t>(i + 1));
+}
+
+// Without a service that needs the station awake, the scan is one
+// all-channel scan as before.
+TEST(network_scan_without_station_awake_is_one_scan) {
+    NetRig r;
+    r.air("Home", "pw", -55, 3);
+    r.air("Cafe", "", -75, 11);
+    CHECK(r.dev.begin());
+    rig::Reply s = r.request(r.admin, rig::Op::Set, "/sys/network/wifi/scan", {}, tesser::Query(), 200);
+    CHECK_EQ(s.status, Status::Ok);
+    CHECK_EQ(r.fake.wifi.scans, 1);
+    CHECK_EQ(r.fake.wifi.scanned.size(), size_t(1));
+    CHECK_EQ(r.fake.wifi.scanned[0], static_cast<uint8_t>(0));
+}
+
+// A network heard on a later channel is joined with that channel given to
+// the driver, so the attempt itself scans only there.
+TEST(network_split_scan_joins_with_the_heard_channel) {
+    AwakeRig r;
+    r.air("Home", "password1", -50, 11);
+    r.net.defaultNetwork("Home", "password1");
+    CHECK(r.dev.begin());
+    r.run(5000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.fake.wifi.connects, 1);
+    CHECK_EQ(r.fake.wifi.last.channel, static_cast<uint8_t>(11));
+}
+
+// A pin on a later channel: the stronger access point on channel 3 is
+// heard first, but the gathered scan's pin rule joins the pinned one on
+// channel 11, not the first channel's.
+TEST(network_split_scan_pin_on_a_later_channel) {
+    AwakeRig r;
+    r.air("Home", "password1", -50, 3);
+    r.fake.wifi.air.back().bssid[5] = 0x40;
+    r.air("Home", "password1", -60, 11);
+    r.fake.wifi.air.back().bssid[5] = 0x24;
+    r.net.defaultNetwork("Home", "password1");
+    CHECK(r.dev.begin());
+    r.run(5000);
+    CHECK_EQ(r.value("/sys/network/wifi/status/bssid"), "\"10:11:12:13:14:40\"");
+    CHECK_EQ(r.set("/sys/network/wifi/networks/Home/bssid", "\"10:11:12:13:14:24\"").status, Status::Ok);
+    r.run(5000);
+    CHECK(r.net.connected());
+    CHECK(r.fake.wifi.last.bssidSet);
+    CHECK_EQ(r.fake.wifi.last.bssid[5], static_cast<uint8_t>(0x24));
+    CHECK_EQ(r.value("/sys/network/wifi/status/bssid"), "\"10:11:12:13:14:24\"");
+    CHECK_EQ(r.fake.wifi.scanned.size(), size_t(26));  // two gathered scans, no rescan
+}
+
+// A disconnect while a gathered scan runs discards the partial gather:
+// the round starts again from channel 1, and no attempt is made from the
+// channels heard before the disconnect.
+TEST(network_split_scan_disconnect_mid_scan) {
+    AwakeRig r;
+    r.air("Home", "password1", -50, 11);
+    r.net.defaultNetwork("Home", "password1");
+    CHECK(r.dev.begin());
+    r.fake.wifi.disconnected(tesserkit::StaReason::Other, 200);
+    r.run(5000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.fake.wifi.connects, 1);
+    CHECK_EQ(r.fake.wifi.scanned.size(), size_t(14));  // one channel, then a fresh gather
+    CHECK_EQ(r.fake.wifi.scanned[0], static_cast<uint8_t>(1));
+    CHECK_EQ(r.fake.wifi.scanned[1], static_cast<uint8_t>(1));
+    CHECK_EQ(r.fake.wifi.last.channel, static_cast<uint8_t>(11));
+}
+
+// A saved network the scan never hears (a hidden one) is tried by an
+// all-channel attempt, but only every fourth split round: the other
+// rounds end with the gathered scan, which is all that is deaf-free.
+TEST(network_split_scan_unheard_network_tried_every_fourth_round) {
+    AwakeRig r;
+    r.net.defaultNetwork("Ghost", "password1");  // nothing in range
+    CHECK(r.dev.begin());
+    r.run(32000);
+    CHECK_EQ(r.fake.wifi.scans, 65);     // five gathered scans of 13
+    CHECK_EQ(r.fake.wifi.connects, 2);   // rounds 1 and 5 only
+}
+
 TEST(network_access_point_settings) {
     NetRig r;
     CHECK(r.dev.begin());
