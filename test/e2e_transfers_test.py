@@ -834,6 +834,82 @@ class Scripts(unittest.TestCase):
         self.assertIn('slowest chunk', passed[0])  # the success name's chunk times
         self.assertNotIn('FAIL relay: firmware', out)
 
+    def test_transfers_relay_large_page_pass(self):
+        # A peer page over the 8192-byte relayed-reply limit: subscribed
+        # through the gateway with snapshot: false, a change on the peer
+        # arrives in the stream; with a snapshot it is refused too_large.
+        # The fake's /sys payload is 9000+ bytes, its stream writes the
+        # restartAfter change only once the script's POST drives it, and
+        # snapshot asks are refused with the too_large body.
+        changed = threading.Event()
+
+        def on_write(path, method, body):
+            if path.endswith('/sys/backup/restartAfter'):
+                changed.set()
+
+        def page_stream(server, h):
+            changed.wait(5)
+            h.chunk(json.dumps({'op': 'change', 'path': '/peers/x/sys',
+                                'body': {'backup': {'restartAfter': True}}}).encode() + b'\n')
+
+        big = json.dumps({'pad': 'x' * 9000}).encode()
+        s = Server({'/peers/x/sys/status/state': JSON,
+                    '/peers/x/sys': (200, 'application/json', big),
+                    '/peers/x/sys/backup/restartAfter': (200, 'application/json', b'false')},
+                   on_write=on_write, streams={'/peers/x/sys': page_stream},
+                   stream_refusals={'/peers/x/sys': (413, {'error': 'too_large', 'path': '/peers/x/sys',
+                                                           'message': 'response too large'})})
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x',
+                                      '--relay-large-page', '--envelope-timeout', '5')
+        finally:
+            s.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('PASS relay large page: change arrives without snapshot (/sys', out)
+        self.assertIn('PASS relay large page: snapshot refused naming too_large', out)
+        self.assertNotIn('FAIL relay large page', out)
+
+    def test_transfers_relay_large_page_fail(self):
+        # The same large page, but the stream ends without the change: the
+        # snapshot: false check must FAIL with a line, not pass on silence.
+        def empty_stream(server, h):
+            pass
+
+        big = json.dumps({'pad': 'x' * 9000}).encode()
+        s = Server({'/peers/x/sys/status/state': JSON,
+                    '/peers/x/sys': (200, 'application/json', big),
+                    '/peers/x/sys/backup/restartAfter': (200, 'application/json', b'false')},
+                   streams={'/peers/x/sys': empty_stream},
+                   stream_refusals={'/peers/x/sys': (413, {'error': 'too_large', 'path': '/peers/x/sys',
+                                                           'message': 'response too large'})})
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x',
+                                      '--relay-large-page', '--envelope-timeout', '5')
+        finally:
+            s.stop()
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)
+        self.assertIn('FAIL relay large page: change arrives without snapshot', out)
+
+    def test_transfers_relay_large_page_skip(self):
+        # Both candidate pages fit a relayed reply: the case SKIPps with
+        # the measured sizes and no check fails.
+        small = b'{"a": 1}'
+        s = Server({'/peers/x/sys/status/state': JSON,
+                    '/peers/x/sys': (200, 'application/json', small),
+                    '/peers/x/': (200, 'application/json', small)})
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x',
+                                      '--relay-large-page', '--envelope-timeout', '5')
+        finally:
+            s.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn(f'SKIP relay large page: /sys {len(small)} bytes, root {len(small)} bytes', out)
+        self.assertNotIn('FAIL relay large page', out)
+
     def test_transfers_relay_leg_probe_reported(self):
         # Card relay-e2e-leg-attribution: the relay checks report one wall-clock
         # budget per envelope, so a no_reply cannot say which leg stalled.  The

@@ -49,7 +49,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """GET <path>?sub: the ndjson stream. The server's fn writes the
         lines (it may hold the connection open past the caller's bound --
         a write to a client that went away raises, and is ignored); the
-        stream then ends with the zero chunk."""
+        stream then ends with the zero chunk. A path in the server's
+        `stream_refusals` is refused with that (status, body) when the
+        request asks for a snapshot (no `snapshot=false`/`0`), as a relay
+        refuses a snapshot that does not fit one reply."""
+        query = self.path.partition('?')[2]
+        snapshot = True
+        for pair in query.split('&'):
+            key, _, value = pair.partition('=')
+            if key == 'snapshot':
+                snapshot = value not in ('false', '0')
+        refusal = getattr(self.server, 'stream_refusals', {}).get(path)
+        if refusal is not None and snapshot:
+            self.reply_json(refusal[0], refusal[1])
+            return
         fn = self.server.streams.get(path)
         self.server.stream_hits.append(path)
         if fn is None:
@@ -117,12 +130,13 @@ class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, routes=None, default=(200, 'application/json', b'null'), on_write=None,
-                 streams=None):
+                 streams=None, stream_refusals=None):
         super().__init__(('127.0.0.1', 0), Handler)
         self.routes = dict(routes or {})
         self.default = default
         self.on_write = on_write
         self.streams = dict(streams or {})  # path -> fn(server, handler): the ?sub lines
+        self.stream_refusals = dict(stream_refusals or {})  # path -> (status, body) for snapshot asks
         self.stream_hits = []  # the path of every ?sub GET, refused or not
         self.lock = threading.Lock()
         self.counts = {}

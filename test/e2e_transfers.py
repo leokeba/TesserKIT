@@ -42,6 +42,7 @@ Prints "E2E pass=<n> fail=<n>".
 import argparse
 import base64
 import errno
+import http.client
 import json
 import os
 import select
@@ -803,6 +804,156 @@ def test_relay_fallback_counter(dev, host, port, peer, peer2, timeout=15):
           took, detail)
 
 
+# Api::maxResponse's default (TesserAPI src/tesser/api.h): the largest reply a
+# relayed (buffered) request can carry.  A page larger than this can only be
+# subscribed to through a gateway without a snapshot.
+RELAY_REPLY_LIMIT = 8192
+
+
+def _contains_leaf(body, key, value):
+    """True when `key: value` appears anywhere in a change patch (a patch is
+    nested by the path from the subscribed page, so the leaf's depth depends
+    on which page was chosen)."""
+    if isinstance(body, dict):
+        if body.get(key) == value:
+            return True
+        return any(_contains_leaf(v, key, value) for v in body.values())
+    if isinstance(body, list):
+        return any(_contains_leaf(v, key, value) for v in body)
+    return False
+
+
+def _open_subscription(host, port, path, snapshot, timeout=15):
+    """(conn, resp, status, body) for GET <path>?sub&snapshot=<bool> on the
+    gateway.  On a stream (status 200) body is ''; on a refusal the response
+    was read, conn is None, and body is its text.  A connection failure
+    gives (None, None, None, '')."""
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request('GET', '/api' + path + f'?sub&snapshot={"true" if snapshot else "false"}')
+        resp = conn.getresponse()
+    except (OSError, http.client.HTTPException):
+        conn.close()
+        return None, None, None, ''
+    if resp.status != 200:
+        try:
+            body = resp.read().decode(errors='replace')
+        except (OSError, http.client.HTTPException):
+            body = ''
+        conn.close()
+        return None, None, resp.status, body
+    return conn, resp, resp.status, ''
+
+
+def test_relay_large_page(dev, host, port, peer, timeout=15):
+    # Through the gateway, subscribe to a peer page whose snapshot does not
+    # fit one relayed reply (maxResponse, 8192 bytes by default), with
+    # snapshot: false, and check a change on the peer arrives; the same
+    # subscription with a snapshot is refused with an error naming the size.
+    # The page is chosen by measuring it (the peer's /sys, or its root), and
+    # the case SKIPps with the size when the page fits after all.  Copied from
+    # test_relay above: the gateway is reached over HTTP and the peer is
+    # mounted under /peers.  The change is driven on /sys/backup/restartAfter
+    # (a leaf small enough to set through the relay) and watched for in the
+    # stream's patches, never by re-reading the page itself.
+    base = '/peers/' + peer
+    gateway = e2e.Device(dev.base, timeout=10)
+
+    def measured(path):
+        """(size, too_large): a 413 too_large reply proves the page is over
+        the relay's limit without its bytes ever arriving; a 200 gives the
+        payload's length; anything else is unknown, not small."""
+        try:
+            status, _, payload = gateway.exchange('GET', path)
+        except e2e.Unreachable:
+            return None, False
+        if status == 413 or (payload and b'too_large' in payload):
+            return None, True
+        if status == 200 and payload:
+            return len(payload), len(payload) > RELAY_REPLY_LIMIT
+        return None, False
+
+    size, large = measured(base + '/sys')
+    page = '/sys'
+    original_steps = None
+    if not large:
+        root_size, root_large = measured(base + '/')
+        if root_large:
+            size, large, page = root_size, True, '/'
+        elif size is not None or root_size is not None:
+            # Stock builds' pages fit: pad the root with reversible
+            # sequencer steps (never played) until it does not, then
+            # measure again -- the page is still chosen by measuring.
+            original_steps = dev.value(base + '/sequencer/steps')
+            if not isinstance(original_steps, list):
+                print(f'SKIP relay large page: /sys {size} bytes, root {root_size} bytes, '
+                      f'both fit a {RELAY_REPLY_LIMIT}-byte relayed reply')
+                return
+            nxt = original_steps[0].get('name') if original_steps and isinstance(original_steps[0], dict) else '+1'
+            padded = original_steps + [{'name': f'e2e-pad-{i:02d}', 'path': '/led/on', 'value': 'false',
+                                        'wait': 'time', 'ms': 1, 'next': nxt} for i in range(12)]
+            if gateway.request('POST', base + '/sequencer/steps', padded)[0] != 200:
+                print(f'SKIP relay large page: /sys {size} bytes, root {root_size} bytes, '
+                      f'both fit a {RELAY_REPLY_LIMIT}-byte relayed reply, steps not settable')
+                return
+            size, large = measured(base + '/')
+            page = '/'
+            if not large:
+                print(f'SKIP relay large page: padded root {size} bytes still fits a '
+                      f'{RELAY_REPLY_LIMIT}-byte relayed reply')
+                gateway.request('POST', base + '/sequencer/steps', original_steps)
+                return
+        else:
+            print('SKIP relay large page: could not measure the peer page')
+            return
+    where = f'{size} bytes' if size is not None else 'too_large'
+    try:
+        current = dev.value(base + '/sys/backup/restartAfter')
+        if current is None:
+            check('relay large page: read restartAfter', False, base)
+            return
+        target = not bool(current)
+        conn, resp, status, body = _open_subscription(host, port, base + page, False, timeout)
+        if conn is None:
+            check(f'relay large page: subscribe without snapshot ({where})', False, (status, body[:200]))
+            return
+        arrived = False
+        try:
+            gateway.set(base + '/sys/backup/restartAfter', target)
+            end = time.time() + timeout
+            while time.time() < end:
+                if conn.sock is not None:
+                    conn.sock.settimeout(max(0.1, min(2.0, end - time.time())))
+                try:
+                    line = resp.readline()
+                except (TimeoutError, socket.timeout, OSError, http.client.HTTPException):
+                    continue
+                if not line:
+                    break  # the stream ended
+                try:
+                    note = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(note, dict) and note.get('op') == 'change' \
+                        and _contains_leaf(note.get('body'), 'restartAfter', target):
+                    arrived = True
+                    break
+        finally:
+            conn.close()
+            gateway.set(base + '/sys/backup/restartAfter', current)
+        check(f'relay large page: change arrives without snapshot ({page} {where} > {RELAY_REPLY_LIMIT})',
+              arrived)
+        _, _, status, body = _open_subscription(host, port, base + page, True, timeout)
+        check('relay large page: snapshot refused naming too_large', status not in (None, 200) and 'too_large' in body,
+              (status, body[:200]))
+    finally:
+        if original_steps is not None:
+            for _ in range(3):  # a busy gateway must not leave the pads behind
+                if gateway.request('POST', base + '/sequencer/steps', original_steps)[0] == 200:
+                    break
+                time.sleep(0.2)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--http', required=True)
@@ -826,6 +977,8 @@ def main():
     ap.add_argument('--peer2', help='the second peer for --relay-saturation, the PUT target')
     ap.add_argument('--relay-fallback-counter', action='store_true',
                     help='run the fallback-counter case alone (needs --peer and --peer2)')
+    ap.add_argument('--relay-large-page', action='store_true',
+                    help='run the large-page subscription case alone (needs --peer)')
     ap.add_argument('--envelope-timeout', type=float, default=15,
                     help='seconds to wait for an envelope reply; host tests lower it, '
                          'since a line that stays open but never answers would cost this '
@@ -871,6 +1024,17 @@ def main():
                                                       'the second peer under /peers')):
             return 1
         test_relay_fallback_counter(dev, host, port, args.peer, args.peer2, args.envelope_timeout)
+        print(f'E2E pass={e2e.PASS} fail={e2e.FAIL}')
+        return 1 if e2e.FAIL else 0
+    if args.relay_large_page:
+        if not args.peer:
+            print('--relay-large-page needs --peer')
+            return 2
+        state = f'/peers/{args.peer}/sys/status/state'
+        if not check('peer online', wait_event(dev, state, lambda: dev.value(state) is not None, 90,
+                                               'the peer under /peers')):
+            return 1
+        test_relay_large_page(dev, host, port, args.peer, args.envelope_timeout)
         print(f'E2E pass={e2e.PASS} fail={e2e.FAIL}')
         return 1 if e2e.FAIL else 0
     if args.relay_saturation and (not args.peer or not args.peer2):
