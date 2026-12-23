@@ -207,7 +207,7 @@ jobs:
     if: ${{ !cancelled() && needs.firmware.result == 'success' }}
     permissions:
       contents: write
-    uses: leokeba/TesserUI/.github/workflows/bridge.yml@535bbdd1db3654cce69aae3c5e3d23724b171b86
+    uses: leokeba/TesserUI/.github/workflows/bridge.yml@a3541246285ddceaccaec83c805ef886670e3bd8
     with:
       page: pages/index.html
       name: tesserkit-bridge
