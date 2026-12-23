@@ -1158,6 +1158,22 @@ class AffectedMapping(unittest.TestCase):
                           ['led_state'])
 
 
+    def test_application_unknown_and_missing_case_fall_back(self):
+        # The fallbacks are the libraries': an application file the mapping
+        # does not know, a CMake file, deps.lock, or a test whose case the
+        # build does not register runs everything (None), never a guess.
+        for files in ([], ['README.md'], ['firmware/main/main.cpp'], ['test/helper.py'],
+                       ['test/foo.py'], ['test/sub/foo_test.py'], ['CMakeLists.txt'],
+                       ['firmware/CMakeLists.txt'], ['cmake/foo.cmake'], ['deps.lock']):
+            self.assertIsNone(self.map(files, name='MyApp', cases=['foo']), files)
+        # A known test whose case the build lacks, alone or beside a known
+        # one, falls back rather than picking a case that runs nothing.
+        self.assertIsNone(self.map(['test/missing_test.py'], name='MyApp', cases=['foo']))
+        self.assertIsNone(self.map(['test/foo_test.py', 'test/missing_test.py'],
+                                    name='MyApp', cases=['foo']))
+        self.assertIsNone(self.map(['test/foo_test.py'], name='MyApp', cases=[]))
+
+
 class CtestCases(unittest.TestCase):
     def test_foreach_expands_into_one_case_per_item(self):
         with tempfile.TemporaryDirectory() as d:
