@@ -201,6 +201,33 @@ class BrokerProbe(unittest.TestCase):
         self.assertLess(time.time() - t0, 4)  # the timeout ends it, not a retry loop
 
 
+class HilBuild(unittest.TestCase):
+    """hil.build() hands every pinned sibling's checkout to idf.py, tsesp
+    included (fetch_siblings fetches every deps.lock pin; the directory is
+    named tsesp, the component's name)."""
+
+    def test_build_passes_tsesp_path(self):
+        seen = {}
+        saved = hil.run
+
+        def fake_run(cmd, cwd=hil.ROOT, env=None, timeout=None, out=None):
+            seen['env'] = env
+            if out:
+                with open(out, 'w') as f:
+                    f.write('binary size 0x1000 bytes. Smallest app partition is 0x2000 bytes\n')
+            return 0
+
+        with tempfile.TemporaryDirectory() as d:
+            hil.run = fake_run
+            try:
+                image = hil.build(d, {'TesserAPI': '/deps/TesserAPI', 'TesserUI': '/deps/TesserUI',
+                                      'NowTP': '/deps/NowTP', 'tsesp': '/deps/tsesp'}, 'full', [])
+            finally:
+                hil.run = saved
+            self.assertEqual(seen['env']['TSESP_PATH'], '/deps/tsesp')
+            self.assertEqual(image, os.path.join(d, 'build-full', 'tesserkit_full.bin'))
+
+
 class HilMain(unittest.TestCase):
     """hil.main()'s --broker decision, with every board step stubbed out."""
 

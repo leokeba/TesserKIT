@@ -184,7 +184,7 @@ def build(work, siblings, variant, args, target='esp32', example='examples/idf/f
     """example built into work/build-<variant>; returns the app image."""
     out = os.path.join(work, f'build-{variant}')
     env = dict(os.environ, TESSERAPI_PATH=siblings['TesserAPI'], TESSERUI_PATH=siblings['TesserUI'],
-               NOWTP_PATH=siblings['NowTP'])
+               NOWTP_PATH=siblings['NowTP'], TSESP_PATH=siblings['tsesp'])
     # ESP-IDF's export.sh picks the first python on PATH: not uv's, which
     # runs this script, but its own environment's.
     venv = env.pop('VIRTUAL_ENV', None)
