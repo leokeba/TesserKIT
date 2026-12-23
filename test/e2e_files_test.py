@@ -603,5 +603,40 @@ class Scripts(unittest.TestCase):
         self.assertEqual(e2e_files.clean_leftovers(dev), [])
         self.assertEqual([path for path, _ in dev.calls], ['/sys/files/list'])
 
+    def test_files_first_blob_size_shrinks_to_room(self):
+        # The first blob in test_files (test/e2e_files.py:171) is a fixed
+        # 100 * 1024 bytes. clean_leftovers only removes soak*/gwtest*
+        # top-level entries, so other cards' leftovers under other names
+        # (300 KB of backups or anything else) can still leave the fixed
+        # blob over total - used - 64 * 1024 (kSettingsReserve,
+        # src/tesserkit/files.h:91) and get it refused 413. The copy:
+        # test_files_clean_leftovers_deletes_only_leftovers above, the
+        # same fake-dev shape, but this case drives the sizing helper
+        # with a fake dev reporting used/total. A fake dev reporting
+        # total 393216 and used 245760 leaves room 81920, less than the
+        # fixed 100 KB, so the helper must choose the shrunken size
+        # 81920 rather than the fixed blob.
+        import e2e_files  # noqa: PLC2701  (the script under test, next to this file)
+
+        class FakeDev:
+            """Answers `value()` for total/used; records calls."""
+
+            def __init__(self, total, used):
+                self.total = total
+                self.used = used
+                self.calls = []
+
+            def value(self, path, timeout=5):
+                self.calls.append(path)
+                if path == '/sys/files/total':
+                    return self.total
+                if path == '/sys/files/used':
+                    return self.used
+                return None
+
+        dev = FakeDev(total=393216, used=245760)
+        self.assertEqual(e2e_files.first_blob_size(dev, 393216), 81920)
+        self.assertIn('/sys/files/used', dev.calls)  # sized from the live used
+
 if __name__ == '__main__':
     unittest.main()

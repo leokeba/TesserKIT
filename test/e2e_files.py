@@ -8,7 +8,8 @@ The device runs examples/idf/full (Files on partitions/tesserkit_4mb_files.csv,
 Backup). The test leaves the filesystem as it found it, but for the stored
 backups it makes, which it deletes, before-restore, which a restore
 leaves, and other cards' top-level soak*/gwtest* leftovers, which it
-removes before the 100 KB upload (see clean_leftovers). It restores the settings it saved first, with restartAfter off, so
+removes before the first blob upload (see clean_leftovers and
+first_blob_size, which sizes the blob to the room that remains). It restores the settings it saved first, with restartAfter off, so
 the device doesn't restart.
 """
 import argparse
@@ -134,6 +135,32 @@ def clean_leftovers(dev):
     return removed
 
 
+# The first blob's size when the partition has room for it, else the room
+# beyond the settings' reserve (Files::kSettingsReserve, 64 KB,
+# src/tesserkit/files.h:91), else None: less than 1 KB of room, or the
+# used/total read missed (unknown is not "no room").
+FIRST_BLOB_SIZE = 100 * 1024
+SETTINGS_RESERVE = 64 * 1024
+MIN_BLOB_SIZE = 1024
+
+
+def first_blob_size(dev, total):
+    """The first blob's size: the fixed FIRST_BLOB_SIZE, or less when
+    leftovers clean_leftovers doesn't remove (other cards' names, e.g.
+    300 KB of backups) leave less than that beyond the settings'
+    reserve. None when less than MIN_BLOB_SIZE of room remains, or a
+    read misses, so the caller SKIPs the blob checks."""
+    if not isinstance(total, int) or isinstance(total, bool):
+        return None
+    used = get_tries(dev, '/sys/files/used', gap=0.2)
+    if not isinstance(used, int) or isinstance(used, bool):
+        return None
+    room = total - used - SETTINGS_RESERVE
+    if room < MIN_BLOB_SIZE:
+        return None
+    return min(FIRST_BLOB_SIZE, room)
+
+
 def test_files(dev):
     print('-- files')
     # A bench miss -- a dropped reply, a captive portal's error page -- answers
@@ -167,22 +194,30 @@ def test_files(dev):
     # refused 413 by the 64 KB settings reserve. Clear them first.
     clean_leftovers(dev)
 
-    # A file of several transfer pieces, timed both ways.
-    blob = os.urandom(100 * 1024)
-    t = time.time()
-    status, body = put(dev, base + '/blob.bin', blob)
-    up = time.time() - t
-    check('upload', status == 200, (status, body))
-    print(f'     upload {len(blob) / up / 1024:.0f} KB/s')
-    e = entry(dev, base, 'blob.bin') or {}
-    check('listed', e.get('size') == len(blob), ls(dev, base))
-    check('modified', (e.get('modified') or 0) > 1577836800, e)
-    t = time.time()
-    status, data, headers = get(dev, base + '/blob.bin')
-    down = time.time() - t
-    check('download', status == 200 and data == blob, (status, len(data)))
-    print(f'     download {len(blob) / down / 1024:.0f} KB/s')
-    check('download name', 'filename="blob.bin"' in headers.get('Content-Disposition', ''), headers)
+    # A file of several transfer pieces, timed both ways. Sized to the
+    # room beyond the settings' reserve after cleanup: leftovers under
+    # other names still 413 the fixed blob (see first_blob_size).
+    size = first_blob_size(dev, total)
+    if size is None:
+        print('SKIP blob: less than 1 KB of room beyond the 64 KB '
+              'settings reserve, or the used/total read missed')
+        blob = b''
+    else:
+        blob = os.urandom(size)
+        t = time.time()
+        status, body = put(dev, base + '/blob.bin', blob)
+        up = time.time() - t
+        check('upload', status == 200, (status, body))
+        print(f'     upload {len(blob) / up / 1024:.0f} KB/s')
+        e = entry(dev, base, 'blob.bin') or {}
+        check('listed', e.get('size') == len(blob), ls(dev, base))
+        check('modified', (e.get('modified') or 0) > 1577836800, e)
+        t = time.time()
+        status, data, headers = get(dev, base + '/blob.bin')
+        down = time.time() - t
+        check('download', status == 200 and data == blob, (status, len(data)))
+        print(f'     download {len(blob) / down / 1024:.0f} KB/s')
+        check('download name', 'filename="blob.bin"' in headers.get('Content-Disposition', ''), headers)
 
     # A name with a space and non-ASCII letters.
     odd = 'été notes.txt'
@@ -239,14 +274,15 @@ def test_files(dev):
         dev.call('/sys/files/delete', piece)
     check('missing', get(dev, base + '/nope.txt')[0] == 404)
 
-    # Replace, move, delete.
-    check('replace', put(dev, base + '/blob.bin', b'small')[0] == 200)
-    check('replaced', get(dev, base + '/blob.bin')[1] == b'small')
-    check('rename', dev.call('/sys/files/move', {'from': base + '/blob.bin', 'to': base + '/renamed.bin'})[0] == 200)
-    check('renamed', names(ls(dev, base)) == ['renamed.bin', odd], ls(dev, base))
-    check('move', dev.call('/sys/files/move', {'from': base + '/renamed.bin', 'to': '/moved.bin'})[0] == 200)
-    check('moved', 'moved.bin' in names(ls(dev, '/')) and get(dev, '/moved.bin')[1] == b'small')
-    dev.call('/sys/files/delete', '/moved.bin')
+    # Replace, move, delete: only when the blob was uploaded (not SKIPs).
+    if blob:
+        check('replace', put(dev, base + '/blob.bin', b'small')[0] == 200)
+        check('replaced', get(dev, base + '/blob.bin')[1] == b'small')
+        check('rename', dev.call('/sys/files/move', {'from': base + '/blob.bin', 'to': base + '/renamed.bin'})[0] == 200)
+        check('renamed', names(ls(dev, base)) == ['renamed.bin', odd], ls(dev, base))
+        check('move', dev.call('/sys/files/move', {'from': base + '/renamed.bin', 'to': '/moved.bin'})[0] == 200)
+        check('moved', 'moved.bin' in names(ls(dev, '/')) and get(dev, '/moved.bin')[1] == b'small')
+        dev.call('/sys/files/delete', '/moved.bin')
     check('delete folder', dev.call('/sys/files/delete', base)[0] == 200)
     listing = ls(dev, '/')
     check('deleted', listing is not None and base[1:] not in names(listing), listing)
