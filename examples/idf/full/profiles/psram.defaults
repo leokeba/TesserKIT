@@ -32,3 +32,12 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
 CONFIG_FULL_SACN=y
 # A node's part played on network time (2026-12-05, DESIGN 5.27).
 CONFIG_FULL_TIMELINE=y
+# Tailscale's tunnel (DESIGN 5.28, measured 2026-12-23): a download needs
+# the larger send buffer and the longer queue together - the queue alone
+# changes nothing, the buffer alone overflows the queue. SND_BUF 14400
+# with queue 16 roughly doubles tunnel raw TCP over 5760/8 at the same
+# minHeap; WND stays 5760 (raising it with SND_BUF measured no better),
+# and 28800 costs about 15 KB of minHeap. Only this profile: the others
+# keep 5760 and 8.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=14400
+CONFIG_TESSERKIT_TAILSCALE_QUEUE_PACKETS=16
