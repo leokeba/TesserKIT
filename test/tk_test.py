@@ -1282,6 +1282,42 @@ class RunAffected(unittest.TestCase):
                 'test',
             ])
 
+    def test_run_affected_missing_tool_falls_back_to_test_repo(self):
+        # Scenario: a bridge plan without `node` on PATH (or a web plan
+        # without `pnpm`) must not skip the part that changed: run_affected
+        # falls back to the whole suite via test_repo(path), exactly once,
+        # and runs neither fake tool. PATH is restricted to a bindir holding
+        # only the other tool (or neither), so shutil.which finds the
+        # missing one nowhere; tk.test_repo is patched, as a real repo_dir
+        # lookup would reject the stand-in repo.
+        with tempfile.TemporaryDirectory() as d:
+            bindir = os.path.join(d, 'bin')
+            os.makedirs(bindir)
+            log = os.path.join(d, 'argv')
+            repo = os.path.join(d, 'repo')
+            os.makedirs(os.path.join(repo, 'bridge'))
+            os.makedirs(os.path.join(repo, 'web', 'node_modules'))
+            # (present tool, cases, missing tool): node missing for a
+            # bridge plan, pnpm missing for a web plan, and both missing
+            # for a mixed plan -- each must fall back, never run a fake.
+            for present, cases in ((('pnpm',), ['__bridge__']),
+                                   (('node',), ['__web__']),
+                                   ((), ['__bridge__', '__web__'])):
+                for name in present:
+                    fake = os.path.join(bindir, name)
+                    with open(fake, 'w') as f:
+                        f.write("#!/bin/sh\nprintf '%s\\n' \"---$0\" \"$@\" >> \"$STUB_LOG\"\n")
+                    os.chmod(fake, 0o755)
+                with unittest.mock.patch.object(tk, 'test_repo',
+                                                return_value=7) as fallback, \
+                     unittest.mock.patch.dict(os.environ, {'PATH': bindir, 'STUB_LOG': log}):
+                    rc = tk.run_affected(repo, cases)
+                self.assertEqual(rc, 7, cases)  # the fallback's status, passed through
+                fallback.assert_called_once_with(repo)
+                self.assertFalse(os.path.exists(log), cases)  # no fake tool ran
+                for name in present:  # leave no fake behind for the next subcase
+                    os.unlink(os.path.join(bindir, name))
+
 
 if __name__ == '__main__':
     unittest.main()
