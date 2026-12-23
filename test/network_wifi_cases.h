@@ -143,6 +143,25 @@ TEST(network_handshake_retry_waits_500ms_not_the_ladder) {
     CHECK_EQ(r.fake.wifi.scans, 2);  // the retry is a whole round, scan included
 }
 
+// Scenario: a hard restart leaves the access point holding a stale session
+// for the station's MAC. The first handshake fails with reason 202
+// (AUTH_FAIL); the access point clears the stale session, so the retry
+// after kHandshakeRetryMs joins instead of the ladder escalating.
+TEST(network_handshake_202_after_hard_reset_retries_and_joins) {
+    NetRig r;
+    r.air("Home", "password1");
+    r.fake.wifi.air.back().handshakeFails = 1;  // the stale session: the first connect fails with reason 202, the access point has cleared it by the retry
+    r.net.defaultNetwork("Home", "password1");
+    CHECK(r.dev.begin());
+    // Online by 900 ms: the retry fires at 500 ms, the ladder's first step
+    // at 1 s. If the handshake retry were removed, the station would still
+    // be waiting at 900 ms, so this timing pins the retry, not just a join.
+    r.run(900);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.fake.wifi.connects, 2);  // the 202 failure and its retry
+    CHECK_EQ(r.fake.wifi.scans, 2);  // the retry is a whole round, scan included
+}
+
 TEST(network_reconnects_after_a_drop) {
     NetRig r;
     r.air("Home", "password1");
