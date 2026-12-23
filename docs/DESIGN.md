@@ -322,6 +322,10 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
 
 **Station:**
 - At start and after a disconnect, it scans and joins the strongest saved network in range, then the next ones; when none is in range, it tries every saved network in order (hidden networks don't show in scans).
+- Beside a service that needs the station awake (`Service::needsStationAwake()`, NowTp), and while the station is not connected, a scan steps channel by channel (1–13) instead of scanning every channel at once, pausing about 200 ms on the home channel between two (the driver returns there between slices): a node with a saved network that does not exist was deaf to NowTP for 2.3–3.6 s per scan, twice per round (measured 2026-12-23, 363 of 498 probes answered), and a join round takes longer in wall time for that pause.
+  The slices' results are gathered and read only once every channel is done, so the pin rescans, the heard channel and `accessPoints` see the whole scan, never one channel of it; a disconnect mid-gather discards the partial gather and restarts from channel 1.
+  A network the scan heard is attempted on its strongest heard access point's channel, so the driver's attempt does not scan every channel again; a network the scan never heard (a hidden SSID is the only case known) is attempted by an all-channel attempt only every fourth split round (`kUnheardEvery`), the other rounds ending with the gathered scan.
+  Without such a service, or while connected, a scan is one all-channel scan as before.
   An attempt has 10 s to associate, then 20 s more for its address: DHCP with lwIP's address conflict detection (ESP-IDF's default) takes 5 to 10 s after association.
   Measured on a Freebox that answers the third request (2026-10-13, a Gledopto GL-C-611WL in ballet-photophonique): associated 2.9 s after the attempt's start, the address 7.3 to 9.8 s later, which the former single 10 s limit cut off every time.
   An attempt that runs out of either is abandoned ("no answer", "no address (DHCP)").
@@ -460,7 +464,7 @@ A per-device `bssid` can't fix it (every node needs its own, and a pin falls bac
   The rescans for a missed pin (above) apply to a missed channel too.
 - While locked, the access point starts on the locked channel rather than its own `channel`; a lock on another channel restarts it.
 - A change to the lock applies like a settings change: connected elsewhere, the station reconnects (to `prefer`, only if the last scan heard the network on the channel); unlocked, it stays where it is.
-- The station's scans still visit every channel between attempts, so a strictly locked node that can't join drops NowTP frames while it scans.
+- The station's scans still visit every channel between attempts, but beside NowTp they step channel by channel with a pause on the home channel between two (above), so a strictly locked node that can't join drops NowTP frames only for a slice, not a whole scan.
 
 Network reports its state (provisioning, connecting) from its start, so services that wait for the network see it at once.
 
