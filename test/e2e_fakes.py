@@ -1008,7 +1008,7 @@ class UdpFake(http.server.ThreadingHTTPServer):
             elif path == '/sys/network/hostname':
                 payload = b'""'  # the setting, empty by default, as on a board
             elif path == '/sys/udp/status':
-                payload = b'{"running": true, "failed": 0}'
+                payload = b'{"running": true, "failed": 0, "calls": 0, "callsFull": 0, "callsPeak": 0}'
             elif path == '/peers?depth=1':
                 payload = json.dumps({d.name: {} for d in [dev] + dev.peers}).encode()
             elif path.startswith('/peers/') and path.endswith('/sys/status/state'):

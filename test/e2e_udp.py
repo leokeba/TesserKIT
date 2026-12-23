@@ -120,6 +120,15 @@ def main():
             # (2026-11-27's stop, kept for the dead).
             st = wait_for(lambda: d.value('/sys/udp/status'), 5)
         check(f'running_{d.label}', _dict(st).get('running'), st)
+        # The call-table fields on a running device: `calls`, `callsFull` and
+        # `callsPeak` present as integers over HTTP, as UdpApi::describe
+        # registers them (src/tesserkit/udp_api.cpp:160-180); the `advanced`
+        # marking is a UI concern, not an HTTP one. `type(...) is int`, not
+        # isinstance: JSON `true` parses to a bool, which is an int subclass
+        # but is not a call count.
+        st_dict = _dict(st)
+        check(f'udp_status_call_table_{d.label}',
+              all(type(st_dict.get(name)) is int for name in ('calls', 'callsFull', 'callsPeak')), st)
         # Failures before this run (a peer restarted by another test) don't count.
         d.failed_before = _dict(st).get('failed', 0)
         d.answered = isinstance(st, dict)

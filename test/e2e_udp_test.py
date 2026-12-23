@@ -72,7 +72,8 @@ class Scripts(unittest.TestCase):
         # writes (it is restarting): its sends time out.
         routes = {
             '/sys/network/host': (200, 'application/json', b'"a"'),
-            '/sys/udp/status': (200, 'application/json', b'{"running": true, "failed": 0}'),
+            '/sys/udp/status': (200, 'application/json',
+                                b'{"running": true, "failed": 0, "calls": 0, "callsFull": 0, "callsPeak": 0}'),
             '/peers?depth=1': (200, 'application/json', b'{"a": {}, "b": {}}'),
             '/peers/b/sys/status/state': (200, 'application/json', b'"online"'),
         }
@@ -98,6 +99,25 @@ class Scripts(unittest.TestCase):
         for f in fakes:
             f.peers = [o for o in fakes if o is not f]
         fakes[0].flaky_led = 1
+        try:
+            rc, out = self.run_script('e2e_udp.py', *(f.url for f in fakes), timeout=300)
+        finally:
+            for f in fakes:
+                f.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('FAIL ', out)
+
+    @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
+    def test_udp_status_call_table(self):
+        # Copy of test_udp_flaky_led_read's three-fake run, for the
+        # udp_status_call_table_<label> checks in e2e_udp.py: each fake
+        # answers /sys/udp/status, and the script must pass against all
+        # three once the call-table fields are checked for real.
+        fakes = []
+        for ip, name in (('127.0.0.1', 'a'), ('127.0.0.2', 'b'), ('127.0.0.3', 'c')):
+            fakes.append(UdpFake(ip, name))
+        for f in fakes:
+            f.peers = [o for o in fakes if o is not f]
         try:
             rc, out = self.run_script('e2e_udp.py', *(f.url for f in fakes), timeout=300)
         finally:
