@@ -954,6 +954,54 @@ def test_relay_large_page(dev, host, port, peer, timeout=15):
                 time.sleep(0.2)
 
 
+def ensure_peer_mounted(dev, peer, line=None):
+    """Gives an unmounted peer the gateway's discovery group, if it has one.
+
+    A peer whose group was cleared is still discovered (NowTP/UDP announce
+    it) but never mounted under /peers: the gateway's mount filter only
+    mounts nodes advertising one of the gateway's groups, so the
+    peer-online wait would ride out its 90 s with no hint.  When the peer
+    does not answer under /peers, read the gateway's /sys/peers/group and
+    set it on the peer, then let the caller's wait see the mount.  Returns
+    True when the peer is mounted (already, or after a successful set);
+    False when there is no group to copy or every set failed, in which
+    case the caller's existing wait runs unchanged as the fallback.
+
+    The set goes through the gateway first (a peer discovered but not yet
+    mounted may still answer through it), then to the peer's own HTTP
+    server by hostname (<peer>.local, its mDNS name), then -- when a
+    serial line is open -- as a `set` envelope on the console.  Each
+    attempt is bounded and silent on failure: a failed probe is the
+    reason for the next attempt, not a FAIL line."""
+    state = f'/peers/{peer}/sys/status/state'
+    if dev.value(state) is not None:
+        return True
+    group = dev.value('/sys/peers/group')
+    if not isinstance(group, str) or not group:
+        return False
+    print(f'  peer {peer} not mounted under /peers; setting its '
+          f'/sys/peers/group to {group!r} (the gateway\'s)')
+
+    def post(base, path):
+        try:
+            status, _, _ = e2e.Device(base, timeout=3).exchange('POST', path, group, timeout=3)
+            return status == 200
+        except (e2e.Unreachable, e2e.BadReply):
+            return False
+
+    if post(dev.base, f'/peers/{peer}/sys/peers/group'):
+        return True
+    host = peer if peer.endswith('.local') else peer + '.local'
+    if post(f'http://{host}', '/sys/peers/group'):
+        return True
+    if line is not None:
+        status, _ = line.envelope({'op': 'set', 'path': f'/peers/{peer}/sys/peers/group',
+                                   'body': group}, timeout=5)
+        if status == 'ok':
+            return True
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--http', required=True)
@@ -994,6 +1042,7 @@ def main():
     # The device's WebSocket listens on the same address and port as its HTTP.
     url = e2e.Device(args.http)
     host, port = url.host, url.port
+    line = None  # the serial line, when --serial/--shared-in opened one
 
     if bool(args.shared_in) != bool(args.shared_out):
         print('--shared-in and --shared-out go together')
@@ -1014,10 +1063,12 @@ def main():
         if not args.peer or not args.peer2:
             print('--relay-fallback-counter needs --peer and --peer2')
             return 2
+        ensure_peer_mounted(dev, args.peer, line)
         state = f'/peers/{args.peer}/sys/status/state'
         if not check('peer online', wait_event(dev, state, lambda: dev.value(state) is not None, 90,
                                                'the peer under /peers')):
             return 1
+        ensure_peer_mounted(dev, args.peer2, line)
         state2 = f'/peers/{args.peer2}/sys/status/state'
         if not check('second peer online', wait_event(dev, state2,
                                                       lambda: dev.value(state2) is not None, 90,

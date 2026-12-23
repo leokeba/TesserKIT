@@ -144,6 +144,44 @@ class Scripts(unittest.TestCase):
         self.assertIn('E2E pass=', out)  # it went on to the end
         self.assertIn('FAIL relay: websocket', out)
 
+    def test_transfers_saturation_peer_group_cleared(self):
+        # The gateway has a persisted /sys/peers/group ('ballet'); the
+        # second peer's group was cleared, so it is discovered but never
+        # mounted under /peers (its state answers nothing, the fake's
+        # default).  Before the peer-online wait for
+        # --relay-fallback-counter the script must read the gateway's
+        # group and set it on the unmounted peer, then wait again,
+        # keeping the existing 90 s wait as fallback.  The fake mounts
+        # the peer only when the group write arrives with the gateway's
+        # value, and the counter route answers 0, so the case reaches
+        # the relayFallbacks counter check -- and fails there, as a fake
+        # cannot move the counter -- instead of riding out the wait.
+        writes = []
+
+        def on_write(path, method, body):
+            writes.append((path, method, body))
+            if path == '/peers/y/sys/peers/group' and body == b'"ballet"':
+                s.routes['/peers/y/sys/status/state'] = JSON  # the peer mounts
+
+        s = Server({'/peers/x/sys/status/state': JSON,
+                    '/sys/peers/group': (200, 'application/json', b'"ballet"'),
+                    '/sys/nowtp/status/relayFallbacks': (200, 'application/json', b'0')},
+                   default=GARBAGE, on_write=on_write)
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url,
+                                      '--relay-fallback-counter', '--peer', 'x', '--peer2', 'y')
+        finally:
+            s.stop()
+        self.assertNotEqual(rc, 0, out)  # the fake moves no counter
+        self.assertNotIn('Traceback', out)
+        self.assertIn('E2E pass=', out)  # it went on to the end
+        self.assertIn('PASS peer online', out)
+        self.assertIn('PASS second peer online', out)  # mounted after the fixup
+        self.assertEqual([w for w in writes if w[0].endswith('/sys/peers/group')],
+                         [('/peers/y/sys/peers/group', 'POST', b'"ballet"')], out)
+        self.assertIn('PASS relay fallback counter: the gateway exposes relayFallbacks', out)
+        self.assertIn('relay fallback counter: +1 on the gateway', out)  # reached the counter check
+
     def test_transfers_relay_ws_partial(self):
         # The relay against a gateway that answers the WebSocket handshake and
         # then half-answers every envelope (its id only, no status or body):
