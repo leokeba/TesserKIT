@@ -25,6 +25,30 @@ from e2e_http import check, get_tries
 APP = '/led'  # the application's object, with `on` and `brightness`
 
 
+def _wait_scale():
+    # E2E_WAIT_SCALE shortens the waits for host runs against fake devices
+    # that never answer (test/e2e_device_test.py sets it to 0.1); a board
+    # run leaves it unset, so the waits stay as written.
+    try:
+        return float(os.environ.get('E2E_WAIT_SCALE', '1.0'))
+    except ValueError:
+        return 1.0
+
+
+def wait_for(fn, timeout=5.0, step=0.2):
+    end = time.time() + timeout * _wait_scale()
+    while time.time() < end:
+        v = fn()
+        if v:
+            return v
+        time.sleep(step)
+    return fn()
+
+
+def sleep(seconds):
+    time.sleep(seconds * _wait_scale())
+
+
 def _dig(obj, *keys):
     """obj[key1][key2]... or None when any step is missing."""
     for k in keys:
@@ -74,30 +98,30 @@ class Device(e2e.Device):
 
     def wait_restart(self, timeout=40):
         """Waits for the device to go away, then to answer again."""
-        start = time.time()
+        deadline = time.time() + timeout * _wait_scale()
         up_since = self.uptime()
-        while time.time() - start < timeout:
+        while time.time() < deadline:
             u = self.uptime()
             if u is not None and up_since is not None and u < up_since:
                 return True
             if u is None:
                 break
-            time.sleep(0.5)
-        while time.time() - start < timeout:
+            sleep(0.5)
+        while time.time() < deadline:
             if self.uptime() is not None:
                 return True
-            time.sleep(1)
+            sleep(1)
         return False
 
     def uptime(self):
         return self.value('/sys/status/uptime', timeout=3)
 
     def wait_online(self, timeout=60):
-        start = time.time()
-        while time.time() - start < timeout:
+        deadline = time.time() + timeout * _wait_scale()
+        while time.time() < deadline:
             if self.value('/sys/status/state') == 'online':
                 return True
-            time.sleep(1)
+            sleep(1)
         return False
 
 
@@ -195,7 +219,7 @@ def test_websocket(d):
         snap = ws.recv()
         check('ws_snapshot', snap.get('id') == 1 and snap.get('status') == 'ok' and 'uptime' in snap['body'], snap)
         change = None
-        deadline = time.time() + 4
+        deadline = time.time() + 4 * _wait_scale()
         while time.time() < deadline:
             m = ws.recv(timeout=4)
             if m.get('op') == 'change':
@@ -218,9 +242,7 @@ def test_scan(d):
 
 
 def test_time(d):
-    deadline = time.time() + 40
-    while time.time() < deadline and d.value('/sys/time/synced') is not True:
-        time.sleep(1)
+    wait_for(lambda: d.value('/sys/time/synced') is True, timeout=40, step=1)
     t = d.value('/sys/time')
     epoch = t.get('epoch') if isinstance(t, dict) else None
     check('time_synced', isinstance(t, dict) and t.get('synced') and t.get('source') == 'sntp'
@@ -233,7 +255,7 @@ def test_persistence(d):
     old_tz = d.value('/sys/time/tz')
     check('set_value', d.set(APP + '/brightness', level)[0] == 200)
     check('set_setting', d.set('/sys/time/tz', 'EST5EDT')[0] == 200)
-    time.sleep(3)  # the debounce
+    sleep(3)  # the debounce
     check('restart', d.set('/sys/restart')[0] == 200)
     check('restart_back', d.wait_restart() and d.wait_online())
     # A bench miss answers None and reads as absence: these checks FAILed the
@@ -242,13 +264,13 @@ def test_persistence(d):
     # out; None after the tries is unknown, not absent: SKIP the check with a
     # line (hil logs SKIP lines, does not fail the run on them) rather than
     # FAIL on it.
-    v = get_tries(d, APP + '/brightness')
+    v = get_tries(d, APP + '/brightness', gap=0.5 * _wait_scale())
     if v is None:
         print(f'SKIP persisted_value: the {APP}/brightness read missed after the restart')
     else:
         check('persisted_value', v == level, v)
     check('persisted_setting', d.value('/sys/time/tz') == 'EST5EDT')
-    reason = get_tries(d, '/sys/status/resetReason')
+    reason = get_tries(d, '/sys/status/resetReason', gap=0.5 * _wait_scale())
     if reason is None:
         print('SKIP reset_reason: the resetReason read missed after the restart')
     else:
@@ -297,7 +319,7 @@ def test_coredump(d):
     # (2026-12-06-2200).  The bounded retry rides the miss out; None after the
     # tries is unknown, not absent: SKIP the check with a line (hil logs SKIP
     # lines, does not fail the run on them) rather than FAIL on it.
-    present = get_tries(d, '/sys/coredumpPresent')
+    present = get_tries(d, '/sys/coredumpPresent', gap=0.5 * _wait_scale())
     if present is None:
         print('SKIP coredump: the coredumpPresent read missed, '
               'unknown whether one is stored')
@@ -316,13 +338,13 @@ def test_auth(d):
     # it takes a few hundred ms (84-734 ms over 10 rounds, 2026-12-15), so
     # 3 s is a wide margin. A read that fails is not "still open": report
     # what the last read saw, or a lost reply reads as a device fault.
-    deadline = time.time() + 3
+    deadline = time.time() + 3 * _wait_scale()
     last = None
     while time.time() < deadline:
         last = d.value('/sys/auth/open')
         if last is False:
             break
-        time.sleep(0.1)
+        sleep(0.1)
     check('auth_closed', last is False, last)
     status, _, _ = d.set('/sys/restart')
     check('auth_needs_token', status == 403, status)
@@ -358,14 +380,14 @@ def test_timers(d):
     # retry (three reads, 2 s apart) rides the miss out, as it does for the
     # coredump and restartAfter reads; after the tries the value is unknown
     # and the check FAILs with what it saw, as before.
-    now = get_tries(d, '/sys/time/now', gap=2)  # "2026-10-10T20:11:57+02:00"
+    now = get_tries(d, '/sys/time/now', gap=2 * _wait_scale())  # "2026-10-10T20:11:57+02:00"
     if not isinstance(now, str) or len(now) < 19:
         check('timer_set', False, f'no local time to aim at: {now!r}')
         return
     h, m, sec = int(now[11:13]), int(now[14:16]), int(now[17:19])
     if sec > 50:  # too close: aim for the one after
-        time.sleep(61 - sec)
-        now = get_tries(d, '/sys/time/now', gap=2)
+        sleep(61 - sec)
+        now = get_tries(d, '/sys/time/now', gap=2 * _wait_scale())
         if not isinstance(now, str) or len(now) < 19:
             check('timer_set', False, f'no local time to aim at: {now!r}')
             return
@@ -378,9 +400,9 @@ def test_timers(d):
     check('timer_set', status == 200, (status, body))
     status, _, _ = d.request('PUT', '/api/sys/timers', [{'name': 'bad', 'path': APP + '/nope'}])
     check('timer_bad_path', status == 404, status)
-    deadline = time.time() + 75
+    deadline = time.time() + 75 * _wait_scale()
     while time.time() < deadline and d.value('/sys/timers/e2e/last') != 'ok':
-        time.sleep(1)
+        sleep(1)
     check('timer_ran', d.value('/sys/timers/e2e/last') == 'ok' and d.value(APP + '/on') == target)
     d.request('PUT', '/api/sys/timers', [])
 
@@ -415,10 +437,10 @@ def test_crash_rollback(d, image):
     status, body = upload(d, image)
     check('crash_upload', status == 200, (status, body))
     # It crashes, the bootloader goes back to the previous image.
-    deadline = time.time() + 90
+    deadline = time.time() + 90 * _wait_scale()
     back = False
     while time.time() < deadline:
-        time.sleep(2)
+        sleep(2)
         if d.value('/sys/firmware/slot') == before and d.value('/sys/status/state') == 'online':
             back = True
             break
