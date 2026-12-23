@@ -1749,7 +1749,7 @@ Nothing is TesserKIT-specific in the bundle:
 - **The launcher** (TesserUI §9.7): the same bundle on GitHub Pages, `https://leokeba.github.io/TesserKIT/`, published by CI with the TesserUI the example firmware is built with (§13).
   It reaches a device without the device serving a page:
   - **USB:** Web Serial to a `LineTransport` on the console.
-    The examples add one (`tesser::UartTransport` on UART0 with ESP-IDF, `tesser::StreamTransport` on `Serial` with Arduino); a serial client is Admin (§5.7), so a device is set up over a cable with no network at all.
+    The examples add one (`tesser::UartTransport` on UART0 with ESP-IDF, and in the full example `tesser::UsbSerialJtagTransport` on the USB port of an S3 or C3, `tesser::StreamTransport` on `Serial` with Arduino); a serial client is Admin (§5.7), so a device is set up over a cable with no network at all.
     The launcher skips log lines, but one written in the middle of a reply breaks it: the ESP-IDF example logs warnings only, and warnings still come: a station retrying a saved network that doesn't answer broke about one long (3 KB) reply in ten on Fluante's board (2026-10-19).
   - **Network:** an address or `<hostname>.local`, from an HTTPS page, so the device must allow the launcher's origin: `dev.cors("https://leokeba.github.io")`, as the examples do.
     Chrome asks the user for local network access.

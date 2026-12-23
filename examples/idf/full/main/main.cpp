@@ -37,7 +37,7 @@
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
 
-#if defined(SOC_USB_SERIAL_JTAG_SUPPORTED) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 1, 0)
+#if defined(SOC_USB_SERIAL_JTAG_SUPPORTED) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
 #define FULL_HAVE_USB_SERIAL_JTAG 1
 #else
 #define FULL_HAVE_USB_SERIAL_JTAG 0
