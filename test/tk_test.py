@@ -1239,5 +1239,49 @@ class AffectedCtest(unittest.TestCase):
                 self.assertEqual(tk.test_repo_cases(repo, ['e2e_nope']), 1)
 
 
+class RunAffected(unittest.TestCase):
+    def test_run_affected_bridge_and_web_run_node_and_pnpm(self):
+        # Scenario: `tk check --affected` on a TesserUI checkout whose plan is
+        # ['__bridge__', '__web__'] (affected_mapping, above) must run
+        # TesserUI's bridge tests with `node --test test/*.test.mjs` from
+        # bridge/ and its web tests with `pnpm test` from web/ (after a
+        # `pnpm install` only when web/node_modules is missing), without
+        # configuring or running any ctest case. Fake node/pnpm on PATH
+        # record a `---<tool>` marker, their argv and their working
+        # directory to d/argv and exit 0, as run_host does for cmake/ctest,
+        # so the case checks the commands run_affected builds without
+        # touching a real TesserUI checkout.
+        with tempfile.TemporaryDirectory() as d:
+            bindir = os.path.join(d, 'bin')
+            os.makedirs(bindir)
+            log = os.path.join(d, 'argv')
+            for name in ('node', 'pnpm'):
+                fake = os.path.join(bindir, name)
+                with open(fake, 'w') as f:
+                    f.write("#!/bin/sh\nprintf '%s\\n' \"---$0\" \"cwd:$PWD\" \"$@\" >> \"$STUB_LOG\"\n")
+                os.chmod(fake, 0o755)
+            repo = os.path.join(d, 'repo')
+            os.makedirs(os.path.join(repo, 'bridge'))
+            os.makedirs(os.path.join(repo, 'web', 'node_modules'))
+            with unittest.mock.patch.dict(os.environ,
+                                          {'PATH': bindir + os.pathsep + os.environ['PATH'],
+                                           'STUB_LOG': log}):
+                rc = tk.run_affected(repo, ['__bridge__', '__web__'])
+            self.assertEqual(rc, 0)
+            with open(log) as f:
+                lines = f.read().splitlines()
+            # Exactly the two affected parts, in bridge-then-web order, each
+            # from its own directory; web/node_modules exists, so no
+            # `pnpm install` precedes `pnpm test`, and no cmake/ctest runs.
+            self.assertEqual(lines, [
+                f'---{os.path.join(bindir, "node")}',
+                f'cwd:{os.path.join(repo, "bridge")}',
+                '--test', 'test/*.test.mjs',
+                f'---{os.path.join(bindir, "pnpm")}',
+                f'cwd:{os.path.join(repo, "web")}',
+                'test',
+            ])
+
+
 if __name__ == '__main__':
     unittest.main()
