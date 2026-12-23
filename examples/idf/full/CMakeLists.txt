@@ -101,6 +101,11 @@ endif()
 if(DEFINED DMX_PROBE)
     list(APPEND TESSERKIT_FULL_ARGS "CONFIG_FULL_DMX_PROBE=${DMX_PROBE}")
 endif()
+# -DTAILSCALE_PROBE=y: a zero-sending TCP server on port 5001 for
+# test/perf_tailscale.py (off by default; does nothing without Tailscale).
+if(DEFINED TAILSCALE_PROBE)
+    list(APPEND TESSERKIT_FULL_ARGS "CONFIG_FULL_TAILSCALE_PROBE=${TAILSCALE_PROBE}")
+endif()
 # -DTAILSCALE=y: the Tailscale service, on tsesp's engine (DESIGN.md 5.28),
 # from TSESP_PATH (default: a checkout beside TesserKIT). The component is
 # named after its directory, which must be "tsesp".

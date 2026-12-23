@@ -64,6 +64,16 @@ config FULL_DMX_PROBE
         frame into a frame buffer, as an LED controller does, and counts
         them under /dmx. 512 bytes of RAM per universe.
 
+config FULL_TAILSCALE_PROBE
+    bool "Tailscale probe: a zero-sending TCP server on port 5001"
+    default n
+    help
+        A perf test's instrument (test/perf_tailscale.py): a task at
+        priority 5 sends zeros in 4 KB buffers to whoever connects on
+        port 5001, until they close, so the tunnel's throughput can be
+        measured without the file server in the way. Off by default, and
+        does nothing without the Tailscale service.
+
 config FULL_BLUETOOTH
     bool "Bluetooth: the launcher from a phone"
     depends on BT_ENABLED && BT_NIMBLE_ENABLED

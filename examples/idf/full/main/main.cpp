@@ -37,6 +37,12 @@
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
 
+#if CONFIG_FULL_TAILSCALE_PROBE && CONFIG_FULL_TAILSCALE
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "lwip/sockets.h"
+#endif
+
 #if defined(SOC_USB_SERIAL_JTAG_SUPPORTED) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
 #define FULL_HAVE_USB_SERIAL_JTAG 1
 #else
@@ -144,6 +150,42 @@ struct DmxProbe : tesserkit::DmxSink {
     }
 };
 DmxProbe probe;
+#endif
+
+#if CONFIG_FULL_TAILSCALE_PROBE && CONFIG_FULL_TAILSCALE
+// A perf test's instrument (test/perf_tailscale.py): zeros on port 5001 to
+// whoever connects, until they close. The buffer is static, so the task's
+// stack stays small; the card asks for priority 5.
+void tailscaleProbeTask(void*) {
+    static char zeros[4096] = {};
+    for (;;) {
+        int listener = socket(AF_INET, SOCK_STREAM, 0);
+        if (listener < 0) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        sockaddr_in addr = {};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(5001);
+        addr.sin_addr.s_addr = INADDR_ANY;
+        if (bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+            listen(listener, 1) != 0) {
+            close(listener);
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        for (;;) {
+            int conn = accept(listener, nullptr, nullptr);
+            if (conn < 0) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+                continue;
+            }
+            while (send(conn, zeros, sizeof(zeros), 0) > 0) {
+            }
+            close(conn);
+        }
+    }
+}
 #endif
 
 tesserkit::Device dev("TesserKIT");
@@ -355,5 +397,8 @@ extern "C" void app_main() {
     serialApi.begin();
 #if FULL_HAVE_USB_SERIAL_JTAG
     usbApi.begin();
+#endif
+#if CONFIG_FULL_TAILSCALE_PROBE && CONFIG_FULL_TAILSCALE
+    xTaskCreate(tailscaleProbeTask, "tsprobe", 4096, nullptr, 5, nullptr);
 #endif
 }
