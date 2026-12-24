@@ -317,8 +317,34 @@ class HilMain(unittest.TestCase):
             holder.close()
             if e.errno != errno.EADDRINUSE:
                 raise
+            if not hil.artnet_port_busy():
+                # A holder with SO_REUSEADDR shares the port: the probe
+                # binds beside it, so the port does not read as busy and
+                # this case cannot hold it. Skip, don't assume busy.
+                self.skipTest(f'UDP {hil.ARTNET_PORT} is shared by another program')
             return
         self.addCleanup(holder.close)
+
+    def test_hold_artnet_port_shared_reuseaddr_skips(self):
+        # Scenario: another program already holds UDP 6454 on 127.0.0.1
+        # with SO_REUSEADDR (as e2e_fakes.py's ArtNetServer._udp does).
+        # hold_artnet_port's wildcard bind then fails with EADDRINUSE, but
+        # hil.artnet_port_busy()'s SO_REUSEADDR probe binds beside it and
+        # reads not busy, so returning silently would let the port-busy
+        # cases run against a port they do not actually hold. The helper
+        # must skip the case instead of assuming the port reads as busy.
+        holder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            holder.bind(('127.0.0.1', hil.ARTNET_PORT))
+        except OSError:
+            holder.close()
+            self.skipTest(f'UDP {hil.ARTNET_PORT} is not free to set up a shared holder')
+        self.addCleanup(holder.close)
+        with self.assertRaises(unittest.SkipTest) as caught:
+            self.hold_artnet_port()
+        self.assertIn(f'UDP {hil.ARTNET_PORT} is shared by another program',
+                      str(caught.exception))
 
     def test_artnet_port_busy_with_broker_narrows_services(self):
         # Scenario: the controlling machine's UDP 6454 is held (a show
