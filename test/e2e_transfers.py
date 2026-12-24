@@ -1004,8 +1004,14 @@ def ensure_peer_mounted(dev, peer, line=None):
           f'/sys/peers/group to {group!r} (the gateway\'s)')
 
     def post(base, path):
+        # A group write is not a quick read: on hardware the peer's own
+        # HTTP server took 3.5-8 s to answer (once over 10 s, the write
+        # still landing), so a 3 s timeout reported failure while the
+        # write landed, or not, by luck.  20 s covers the measured range
+        # and stays bounded; the gateway-relay attempt 404s at once when
+        # the peer is unmounted, so the wait only bites on the .local leg.
         try:
-            status, _, _ = e2e.Device(base, timeout=3).exchange('POST', path, group, timeout=3)
+            status, _, _ = e2e.Device(base, timeout=20).exchange('POST', path, group, timeout=20)
             return status == 200
         except (e2e.Unreachable, e2e.BadReply):
             return False
