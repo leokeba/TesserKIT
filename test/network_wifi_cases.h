@@ -143,6 +143,28 @@ TEST(network_handshake_retry_waits_500ms_not_the_ladder) {
     CHECK_EQ(r.fake.wifi.scans, 2);  // the retry is a whole round, scan included
 }
 
+// Scenario: EspWifi::connect returns false when esp_wifi_set_config or
+// esp_wifi_connect fails (an out-of-memory there logs nothing and emits no
+// event). Network::connectNext then skips the candidate silently, so the
+// state reads a plain "waiting to retry" with no reason. A failed connect
+// must still retry: the round waits, and the next attempt joins.
+TEST(network_connect_failure_retries_and_joins) {
+    NetRig r;
+    r.air("Home", "password1");
+    r.net.defaultNetwork("Home", "password1");
+    r.fake.wifi.connectFails = true;  // the first connect() returns false, no event
+    CHECK(r.dev.begin());
+    r.step();  // first round: scan, then the failed connect
+    CHECK_EQ(r.value("/sys/network/wifi/status/state"), "\"waiting to retry\"");
+    CHECK_EQ(r.fake.wifi.connects, 1);
+    CHECK(!r.fake.wifi.connectFails);  // the failure was consumed by the attempt
+    CHECK(!r.net.connected());
+    r.run(1500);  // past the ladder's first step: the retry scans and joins
+    CHECK(r.net.connected());
+    CHECK_EQ(r.fake.wifi.connects, 2);  // the failed connect and its retry
+    CHECK_EQ(r.fake.wifi.scans, 2);     // the retry is a whole round, scan included
+}
+
 // Scenario: a hard restart leaves the access point holding a stale session
 // for the station's MAC. The first handshake fails with reason 202
 // (AUTH_FAIL); the access point clears the stale session, so the retry

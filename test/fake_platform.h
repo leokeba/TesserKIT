@@ -245,6 +245,7 @@ struct Wifi : tesserkit::Wifi {
     uint8_t scanChannel = 0;             // the last scan's channel: 0, every channel
     std::vector<uint8_t> scanned;        // each scan's channel, in order: 0, every channel
     bool connectSilent = false;  // connections that never answer
+    bool connectFails = false;   // next connect() returns false (no event), then clears itself
     bool dhcpSilent = false;     // associated, but no address comes (giveAddress())
     int connects = 0;
     tesserkit::StaConfig last;

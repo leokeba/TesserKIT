@@ -147,6 +147,10 @@ bool Wifi::connect(const tesserkit::StaConfig& c) {
     connects++;
     last = c;
     if (linked) disconnect();
+    if (connectFails) {  // esp_wifi_set_config / esp_wifi_connect failed: no event
+        connectFails = false;
+        return false;
+    }
     if (connectSilent) return true;
     // The strongest access point of the network, or the one asked for.
     Air* best = nullptr;
