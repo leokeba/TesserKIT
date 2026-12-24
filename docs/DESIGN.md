@@ -205,6 +205,7 @@ They are registered before `begin()`: the task reads their lists without a lock.
 | `dev.onSleep(fn)` | the device's (Sleep's tick), just before deep sleep | yes |
 | `peers.onDeviceLost(fn)` | the device's (§5.19) | yes |
 | `board.onPress(fn)` | the device's for the button; the request's for `/sys/board/button/press` (§5.24) | yes |
+| `button.attach(dev, pin, activeLow, fn)` | the device's, every period | no |
 | `net.ethernet(choose)` | the one calling `dev.begin()`, once, as Network starts | no |
 | Action and validator handlers, custom nodes | the request's: the HTTP server's, a transport's worker, or the device's for the pollers' transports | yes (TesserAPI §9; a file transfer's chunks without it, TesserAPI §4.6) |
 

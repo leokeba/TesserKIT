@@ -33,10 +33,13 @@ public:
     explicit Button(const Options& options) : options_(options) {}
 
     // Reads `pin` every period of the device's task (20 ms), from
-    // Device::begin(), and calls `fn` there with each press. Active low: the
-    // button pulls the pin to ground, against the chip's pull-up; else to
-    // the supply, against its pull-down. Before Device::begin(); false if
-    // the pin can't be an input.
+    // Device::begin(), and calls `fn` there with each press. `fn` runs
+    // without the API lock (unlike `board.onPress(fn)`, which runs from a
+    // service tick under it): take `tesser::Lock lock(dev.api());` before
+    // touching the tree. Active low: the button pulls the pin to ground,
+    // against the chip's pull-up; else to the supply, against its
+    // pull-down. Before Device::begin(); false if the pin can't be an
+    // input.
     bool attach(Device& dev, int8_t pin, bool activeLow, const std::function<void(Press)>& fn);
 
     // The button's level now (true: pressed): the press it completes, if
