@@ -220,6 +220,22 @@ struct NetworkClock::Impl {
             stats.busy++;
             return Status::Busy;
         }
+        if (queue.size() == queue.capacity()) {
+            // Grown here, under the API lock, where a plain allocation on an
+            // exhausted heap aborts: from the byte budget, or the write is
+            // refused. The reservation covers the new capacity, as
+            // Device::post() does for its event queue.
+            size_t newCap = queue.capacity() ? 2 * queue.capacity() : 8;
+            if (newCap > kMaxQueued) newCap = kMaxQueued;
+            size_t need = newCap * sizeof(Entry);
+            tesser::Reservation held = tesser::reserveBytes(need, true, tesser::mallocPool(need));
+            if (!held) {
+                stats.busy++;
+                return Status::Busy;
+            }
+            queue.reserve(newCap);
+            held.settle();
+        }
         auto at = std::upper_bound(queue.begin(), queue.end(), local,
                                    [](uint64_t t, const Entry& e) { return t < e.localUs; });
         bool first = at == queue.begin();

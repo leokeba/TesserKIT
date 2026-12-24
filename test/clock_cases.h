@@ -5,6 +5,7 @@
 #include <memory>
 #include <vector>
 
+#include "alloc_cap.h"
 #include "nowtp/timesync.h"
 #include "rig.h"
 #include "tesserkit/network_clock.h"
@@ -297,6 +298,33 @@ TEST(clock_queue_bounds_payload_independently_of_entry_layout) {
     CHECK(queued > 0);
     CHECK(queued < tesserkit::NetworkClock::kMaxQueued);
     CHECK_EQ(r.clock.writes().busy, 1u);
+}
+
+// The queue's vector grows on the request path: under a 6,144 B heap
+// (1,024 B floor), queuing 40 small writes far in the future doubles the
+// vector past what the heap can hand out, and a plain allocation aborts on
+// ESP-IDF. Growth should come from the byte budget instead: the write that
+// cannot fit is refused Status::Busy, counted, and no allocation overruns.
+TEST(clock_queue_growth_refused_when_heap_is_short) {
+    TimedRig r;
+    r.begin();
+    alloccap::Heap h(6144, 1024);
+    const uint64_t at = r.clock.networkTimeUs() + 60000000;
+    size_t ok = 0, busy = 0;
+    for (size_t i = 0; i < 40; i++) {
+        Status s = r.timedSet("/lamp/on", "true", at);
+        if (s == Status::Ok) {
+            ok++;
+        } else if (s == Status::Busy) {
+            busy++;
+        } else {
+            CHECK_EQ(s, Status::Ok);  // only Ok or Busy: no other refusal
+        }
+    }
+    CHECK(ok > 0);
+    CHECK(busy > 0);
+    CHECK_EQ(r.clock.writes().busy, busy);
+    CHECK(h.overruns().empty());
 }
 
 // A timed write whose value is valid when queued but can no longer be
