@@ -46,21 +46,34 @@ class Unreachable(Exception):
     """No reply: a timeout, a refused or reset connection, a cut response."""
 
 
+class TimedOut(Unreachable):
+    """Nothing came back in time: the device may have done what it was asked
+    (a reply lost on the way) or never have heard it. A connection refused,
+    reset or closed is the device's own answer, and isn't this."""
+
+
 class BadReply(Exception):
     """A reply that should be JSON and isn't."""
 
 
-def describe(e):
-    """`TimeoutError: timed out`, `ConnectionRefusedError: [Errno 111] ...`."""
+def cause(e):
+    """What urllib wrapped in a URLError, if it did."""
     while isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError) \
             and isinstance(e.reason, BaseException):
         e = e.reason
+    return e
+
+
+def describe(e):
+    """`TimeoutError: timed out`, `ConnectionRefusedError: [Errno 111] ...`."""
+    e = cause(e)
     text = str(e)
     return f'{type(e).__name__}: {text}' if text else type(e).__name__
 
 
 def fetch(url, method='GET', data=None, headers=None, timeout=10):
-    """(status, headers, payload bytes) for any HTTP status; raises Unreachable."""
+    """(status, headers, payload bytes) for any HTTP status; raises Unreachable
+    (TimedOut when nothing came back in time)."""
     req = urllib.request.Request(url, data=data, method=method, headers=dict(headers or {}))
     try:
         try:
@@ -70,7 +83,7 @@ def fetch(url, method='GET', data=None, headers=None, timeout=10):
             with e:
                 return e.code, e.headers, e.read()
     except (OSError, http.client.HTTPException) as e:  # URLError is an OSError
-        raise Unreachable(describe(e)) from e
+        raise (TimedOut if isinstance(cause(e), TimeoutError) else Unreachable)(describe(e)) from e
 
 
 def parse(payload):
@@ -170,6 +183,60 @@ class Device:
     def set(self, path, body=None, timeout=None):
         """The status of POST `path` (None when it failed)."""
         return self.request('POST', path, body, timeout)[0]
+
+    def set_value(self, path, body, tries=3):
+        """set() for a value, which can be written twice: a write that times
+        out is sent again, and says so, since the bench's Wi-Fi loses segments
+        in bursts that outlast the timeout (2026-12-23-2200). Nothing in
+        `tries` is a FAIL line, and any answer counts at once, an error status
+        or a closed connection too. Not for actions: use set(), or restart()."""
+        for i in range(tries):
+            try:
+                status, h, payload = self.exchange('POST', path, body)
+                decode(h, payload)
+                return status
+            except TimedOut as e:
+                if i == tries - 1:
+                    failed('POST', path, f'{e} ({tries} times)')
+                else:
+                    print(f'  POST {path}: {e}, asked again')
+            except (Unreachable, BadReply) as e:
+                failed('POST', path, e)
+                break
+        return None
+
+
+def restart(dev, timeout=None, wait=60):
+    """(ok, detail): POST /sys/restart, answered 200, or carried out.
+
+    The device restarts 500 ms after it answers, and TCP sends a lost segment
+    again only after a second or more: one segment lost on the way and the
+    reply never comes, however long the wait (measured 2026-12-24). So a
+    request that times out is settled by /sys/status, within `wait` s: a boot
+    since the request, by software. Anything else is a FAIL line and False."""
+    t = time.time()
+    try:
+        status = dev.exchange('POST', '/sys/restart', timeout=timeout)[0]
+        return status == 200, status
+    except TimedOut as e:
+        error = e
+    except Unreachable as e:
+        failed('POST', '/sys/restart', e)
+        return False, str(e)
+    end = time.time() + wait
+    while True:
+        st = dev.value('/sys/status')
+        since = time.time() - t
+        if isinstance(st, dict) or time.time() >= end:
+            break
+        time.sleep(0.5)
+    uptime, reason = field(st, 'uptime'), field(st, 'resetReason')
+    seen = f'{error}; {since:.1f} s after the request: uptime {uptime} s, reset {reason}'
+    if isinstance(uptime, (int, float)) and uptime < since and reason == 'software':
+        print(f'  POST /sys/restart: no reply, but it restarted ({seen})')
+        return True, seen
+    failed('POST', '/sys/restart', seen)
+    return False, seen
 
 
 def get_tries(dev, path, tries=3, gap=0.5):

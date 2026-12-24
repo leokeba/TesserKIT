@@ -249,7 +249,7 @@ def test_mqtt(dev, host, port):
     led_before = dev.value('/led')
     try:
         t = time.time()
-        dev.set('/led/brightness', 77)
+        dev.set_value('/led/brightness', 77)
         check('mqtt_change_published', b.wait(pre + '/led/brightness', '77', since=t) == '77', b.last(pre + '/led/brightness'))
 
         t = time.time()
@@ -272,20 +272,20 @@ def test_mqtt(dev, host, port):
         # New prefix: the session restarts, the old one says offline.
         t = time.time()
         b.subscribe('e2e/lamp/#')
-        check('mqtt_prefix_set', dev.set('/sys/mqtt/prefix', 'e2e/lamp') == 200)
+        check('mqtt_prefix_set', dev.set_value('/sys/mqtt/prefix', 'e2e/lamp') == 200)
         check('mqtt_old_session_offline', b.wait(pre + '/status', 'offline', since=t, timeout=10) == 'offline',
               b.last(pre + '/status'))
         check('mqtt_new_prefix_online', b.wait('e2e/lamp/status', 'online', since=t, timeout=15) == 'online',
               b.last('e2e/lamp/status'))
         check('mqtt_new_prefix_leaves', b.wait('e2e/lamp/led/brightness', since=t) == '42', b.last('e2e/lamp/led/brightness'))
-        dev.set('/sys/mqtt/prefix', '')
+        dev.set_value('/sys/mqtt/prefix', '')
         check('mqtt_prefix_back', b.wait(pre + '/status', 'online', since=time.time(), timeout=15) == 'online')
 
         # A restart: the device comes back online. It reconnects with the same
         # client ID before the broker misses it, so whether the will shows in
         # between is the broker's choice (a session taken over).
         t = time.time()
-        dev.set('/sys/restart', None)
+        e2e.restart(dev)  # a FAIL line if it didn't
         sleep(3)
         check('mqtt_online_after_restart', b.wait(pre + '/status', 'online', since=t, timeout=60) == 'online',
               b.last(pre + '/status'))

@@ -140,9 +140,9 @@ def test_log(dev):
 
     # Above what the build keeps: refused (the example logs warnings).
     if field(log, 'level') == 'warn':
-        check('log_level_above_build_refused', dev.set('/sys/log/level', 'verbose') == 422)
-    check('log_level_set', dev.set('/sys/log/level', 'error') == 200 and dev.value('/sys/log/level') == 'error')
-    check('log_level_back', dev.set('/sys/log/level', field(log, 'level') or 'warn') == 200)
+        check('log_level_above_build_refused', dev.set_value('/sys/log/level', 'verbose') == 422)
+    check('log_level_set', dev.set_value('/sys/log/level', 'error') == 200 and dev.value('/sys/log/level') == 'error')
+    check('log_level_back', dev.set_value('/sys/log/level', field(log, 'level') or 'warn') == 200)
 
     # Lines as events: an MQTT broker that can't be resolved logs errors.
     # The switch and the put-back go through mqtt_begin/mqtt_end, like
@@ -219,7 +219,7 @@ def test_discovery(dev, host, port):
 
     # Off: every config emptied, which removes the entities.
     t4 = time.time()
-    dev.set('/sys/mqtt/homeAssistant', False)
+    dev.set_value('/sys/mqtt/homeAssistant', False)
     check('discovery_removed', b.wait(f'homeassistant/switch/{hostname}/led_on/config', '', since=t4) == '',
           b.last(f'homeassistant/switch/{hostname}/led_on/config', since=t4))
     check('discovery_entities_zero', wait_for(lambda: field(dev.value('/sys/mqtt/status'), 'entities') == 0),
@@ -234,11 +234,11 @@ def test_sleep(dev):
     sl = dev.value('/sys/sleep')
     check('sleep_tree', sl and 'wakePin' in sl and 'wakeCause' in sl, sl)
     pin = field(sl, 'wakePin') or 0
-    dev.set('/sys/sleep/wakePin', -1)
+    dev.set_value('/sys/sleep/wakePin', -1)
     check('sleep_needs_a_wake', dev.set('/sys/sleep/sleep', 0) == 422)
-    check('sleep_bad_pin', dev.set('/sys/sleep/wakePin', 6) == 422)  # flash pins can't wake it
-    dev.set('/sys/sleep/wakePin', pin)
-    dev.set('/led/on', True)
+    check('sleep_bad_pin', dev.set_value('/sys/sleep/wakePin', 6) == 422)  # flash pins can't wake it
+    dev.set_value('/sys/sleep/wakePin', pin)
+    dev.set_value('/led/on', True)
     sleep(2.5)  # saved
     t = time.time()
     accepted = dev.set('/sys/sleep/sleep', 8) == 200
@@ -266,7 +266,7 @@ def test_sleep(dev):
     # Woken by the pin: a devkit's BOOT button (GPIO 0) has a pull-up, so
     # waking on high wakes it at once.
     if pin == 0 and sl:
-        dev.set('/sys/sleep/wakeLevel', 'high')
+        dev.set_value('/sys/sleep/wakeLevel', 'high')
         t = time.time()
         check('sleep_until_pin', dev.set('/sys/sleep/sleep', 0) == 200)
         gone = wait_for(lambda: dev.value('/sys/status/uptime') is None, 5)
@@ -274,7 +274,7 @@ def test_sleep(dev):
         print(f'      back after {time.time() - t:.0f} s')
         check('sleep_woken_by_pin', field(back, 'resetReason') == 'deep-sleep' and
               dev.value('/sys/sleep/wakeCause') == 'pin', (back, dev.value('/sys/sleep/wakeCause')))
-        dev.set('/sys/sleep/wakeLevel', 'low')
+        dev.set_value('/sys/sleep/wakeLevel', 'low')
 
 
 # ---- Battery ---------------------------------------------------------------

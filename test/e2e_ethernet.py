@@ -202,11 +202,7 @@ def run_link_local(d, args):
     # Over Wi-Fi the reply has once taken longer than 5 s (2026-11-26):
     # 15 s for it, and the uptime says whether the device restarted.
     t0 = time.time()
-    try:
-        status = d.request('POST', '/sys/restart', timeout=15)[0]
-    except OSError as e:
-        status = e
-    check('restart', status == 200, status)
+    check('restart', *e2e.restart(d, timeout=15))
     sleep(3)
     st = wait_for('a link-local address again', lambda: (lambda s: s if eth_status_ok(s) else None)(
         d.value('/sys/network/ethernet/status')), timeout=60)
@@ -282,7 +278,7 @@ def main():
 
     # A restart comes back over the cable.
     t0 = time.time()
-    check('restart', d.set('/sys/restart') == 200)
+    check('restart', *e2e.restart(d))
     sleep(3)
     up = wait_for('back over Ethernet', lambda: (d.value('/sys/network/ethernet/status') or {}).get('connected'),
                   timeout=40)

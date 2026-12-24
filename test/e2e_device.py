@@ -256,8 +256,10 @@ def test_persistence(d):
     check('set_value', d.set(APP + '/brightness', level)[0] == 200)
     check('set_setting', d.set('/sys/time/tz', 'EST5EDT')[0] == 200)
     sleep(3)  # the debounce
-    check('restart', d.set('/sys/restart')[0] == 200)
-    check('restart_back', d.wait_restart() and d.wait_online())
+    ok, how = e2e.restart(d)
+    check('restart', ok, how)
+    # With its reply lost, restart() has already seen the device back.
+    check('restart_back', ((ok and how != 200) or d.wait_restart()) and d.wait_online())
     # A bench miss answers None and reads as absence: these checks FAILed the
     # run on it exactly like the transfers suite's line 7 did (2026-12-06-2200,
     # and e2e_device's own coredump check).  The bounded retry rides the miss

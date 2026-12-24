@@ -168,6 +168,9 @@ A dump stored after the suites start is the run's own, and fails as before.
 Each e2e script takes the device's URL and answers `--help`.
 
 - A device restarts during several suites: the scripts treat an unanswered request as `None` and wait, with a bounded timeout.
+- The bench's Wi-Fi loses segments, sometimes in bursts of seconds, so a request that times out says nothing about whether the device carried it out.
+  A script writes a value with `e2e_http.Device.set_value()`, which sends a timed-out write again, and restarts the device with `e2e_http.restart()`, which settles a lost reply by the uptime and the reset reason: `/sys/restart` replies 500 ms before the restart, and TCP sends a lost segment again only after 1.1 to 2.7 s (measured on two boards on 2026-12-24).
+  Both print a line when a reply was lost; an error status or a closed connection still fails.
 - Captive portal and access-point tests need a phone or a laptop joining the device's network; a script can't do that part.
 - Wi-Fi and ESP-NOW share one radio channel: boards meant to talk over NowTP must be on access points on the same channel.
 - The Arduino build: `scripts/arduino_check.sh <build dir outside the repo>` (about 15 minutes cold, through `uvx platformio`).

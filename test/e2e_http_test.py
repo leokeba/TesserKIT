@@ -111,6 +111,64 @@ class Helpers(unittest.TestCase):
         self.assertEqual(self.lines(), [])
         self.assertEqual(e2e_http.FAIL, 0)
 
+    # One reply lost on the bench's Wi-Fi (hil 2026-12-23-2200: POST
+    # /sys/restart and POST /sys/sleep/wakePin timed out, all else passed).
+
+    def test_set_value_rides_out_a_lost_reply(self):
+        writes = []
+        s = self.server({'/sys/sleep/wakePin': ['hang', JSON]})
+        s.on_write = lambda path, method, body: writes.append((method, path, body))
+        d = e2e_http.Device(s.url, timeout=0.3)
+        self.assertEqual(self.call(d.set_value, '/sys/sleep/wakePin', -1), 200)
+        self.assertEqual(writes, [('POST', '/sys/sleep/wakePin', b'-1')] * 2)
+        self.assertEqual(e2e_http.FAIL, 0)
+        self.assertIn('asked again', self.out.getvalue())  # said, not hidden
+
+    def test_set_value_never_answered_fails_once(self):
+        d = e2e_http.Device(self.server({'/led/on': 'hang'}).url, timeout=0.2)
+        self.assertIsNone(self.call(d.set_value, '/led/on', True))
+        fails = [x for x in self.lines() if x.startswith('FAIL')]
+        self.assertEqual(len(fails), 1, fails)
+        self.assertIn('FAIL http POST /led/on: TimeoutError', fails[0])
+
+    def test_set_value_does_not_hide_a_device_fault(self):
+        # A connection the device closes is an answer about the device, and
+        # so is an error status: neither is asked again.
+        s = self.server({'/a': ['close', JSON], '/b': [EMPTY_ERROR, JSON]})
+        d = e2e_http.Device(s.url)
+        self.assertIsNone(self.call(d.set_value, '/a', 1))
+        self.assert_one_fail('POST', '/a', 'RemoteDisconnected')
+        self.assertEqual(self.call(d.set_value, '/b', 1), 500)
+
+    def restart(self, uptime, reason='software', route='hang'):
+        status = json.dumps({'uptime': uptime, 'resetReason': reason}).encode()
+        s = self.server({'/sys/restart': route, '/sys/status': (200, 'application/json', status)})
+        d = e2e_http.Device(s.url, timeout=1.2)
+        return self.call(e2e_http.restart, d, wait=0.3)
+
+    def test_restart_reply_lost(self):
+        ok, why = self.restart(uptime=0)
+        self.assertTrue(ok, why)
+        self.assertEqual(e2e_http.FAIL, 0)
+        self.assertIn('no reply', self.out.getvalue())
+
+    def test_restart_that_did_not_happen(self):
+        ok, why = self.restart(uptime=500)
+        self.assertFalse(ok)
+        self.assertIn('uptime 500', str(why))
+        self.assert_one_fail('POST', '/sys/restart', 'timed out')
+
+    def test_restart_by_a_crash(self):
+        ok, why = self.restart(uptime=0, reason='panic')
+        self.assertFalse(ok)
+        self.assertIn('panic', str(why))
+        self.assertEqual(e2e_http.FAIL, 1)
+
+    def test_restart_answered_or_refused(self):
+        self.assertEqual(self.restart(uptime=500, route=JSON), (True, 200))
+        self.assertEqual(self.restart(uptime=0, route=EMPTY_ERROR), (False, 500))
+        self.assertEqual(self.lines(), [])
+
     def test_check(self):
         self.assertTrue(self.call(e2e_http.check, 'ok', True))
         self.assertFalse(self.call(e2e_http.check, 'broken', False, 42))
