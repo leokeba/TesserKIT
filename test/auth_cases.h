@@ -264,6 +264,62 @@ TEST(auth_tokens_without_a_clock_end_with_the_boot) {
     CHECK(again.substr(again.find(".b"), 10) != token.substr(token.find(".b"), 10));
 }
 
+TEST(auth_old_clockless_token_signed_is_rejected) {
+    // An old clockless token ("<name>.0.<signature>") never expired before
+    // boot ids. The existing case builds one with another token's
+    // signature, so it fails the signature check before reaching the
+    // expiry-0 check. This case signs "admin.0" properly, with the
+    // persisted key, and with the clock unset, so only the expiry-0
+    // check can reject it.
+    std::map<std::string, std::string> saved;
+    std::string token;
+    {
+        AuthRig r;
+        r.auth.defaultAdmin("admin", "pw");
+        CHECK(r.dev.begin());
+        token = r.login("admin", "pw");
+        size_t b = token.find(".b");
+        CHECK(b != std::string::npos);  // ".b<boot id, 8 hex digits>:<deadline>."
+        CHECK_EQ(token[b + 10], ':');
+        CHECK_EQ(r.dev.api().tokenAccess(token), Access::Admin);
+        r.fake.core.now += 169ULL * 3600 * 1000;  // past 168 h of uptime
+        CHECK_EQ(r.dev.api().tokenAccess(token), Access::Public);
+        r.fake.core.now -= 169ULL * 3600 * 1000;
+        CHECK_EQ(r.dev.api().tokenAccess(token), Access::Admin);
+        // A token made before this change, which never expired.
+        std::string old = "admin.0." + token.substr(token.rfind('.') + 1);
+        CHECK_EQ(r.dev.api().tokenAccess(old), Access::Public);
+        r.run(2500);
+        saved = r.storage.records;
+    }
+    // The boot's id isn't stored: a boot doesn't rewrite /sys.
+    CHECK(saved["sys"].find("boot") == std::string::npos);
+    AuthRig r;
+    r.fake.core.seed = 99;  // the chip's random numbers differ from boot to boot
+    r.auth.defaultAdmin("admin", "pw");
+    r.storage.records = saved;
+    CHECK(r.dev.begin());
+    int saves = r.storage.saves;
+    r.run(2500);
+    CHECK_EQ(r.storage.saves, saves);  // a boot saves nothing
+    CHECK_EQ(r.dev.api().tokenAccess(token), Access::Public);  // another boot
+    std::string again = r.login("admin", "pw");
+    CHECK_EQ(r.dev.api().tokenAccess(again), Access::Admin);
+    CHECK(again.substr(again.find(".b"), 10) != token.substr(token.find(".b"), 10));
+    // Sign "admin.0" with the persisted auth.key (its hex string, used as
+    // the HMAC key as-is), so the signature passes and only the expiry-0
+    // check can reject the token. The clock is still unset here.
+    const std::string& sys = r.storage.records["sys"];
+    size_t keyAt = sys.find("\"key\":\"");
+    CHECK(keyAt != std::string::npos);
+    size_t keyEnd = sys.find('"', keyAt + 7);
+    CHECK(keyEnd != std::string::npos);
+    std::string key = sys.substr(keyAt + 7, keyEnd - keyAt - 7);
+    uint8_t mac[32];
+    crypto::hmacSha256(key.data(), key.size(), "admin.0", 7, mac);
+    CHECK_EQ(r.dev.api().tokenAccess("admin.0." + crypto::toHex(mac, 16)), Access::Public);
+}
+
 // Settings version 3 dropped the stored boot count (/sys/auth/boots): a
 // record stored before it loads without it, and isn't rewritten at each
 // boot any more.
