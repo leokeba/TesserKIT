@@ -2183,6 +2183,27 @@ def set_sdkconfig(path, configs):
     open(path, 'w').write('\n'.join(lines) + '\n')
 
 
+def defaults_hash(example, target):
+    """Hash of the project's sdkconfig defaults: `sdkconfig.defaults`,
+    `sdkconfig.defaults.<target>` and every file under `profiles/`, if any.
+    A missing file counts as a distinct state, so adding or removing one
+    changes the hash."""
+    files = [os.path.join(example, 'sdkconfig.defaults'),
+             os.path.join(example, f'sdkconfig.defaults.{target}')]
+    profiles = os.path.join(example, 'profiles')
+    if os.path.isdir(profiles):
+        files += [os.path.join(profiles, name) for name in sorted(os.listdir(profiles))
+                  if os.path.isfile(os.path.join(profiles, name))]
+    h = hashlib.sha256()
+    for path in files:
+        h.update(os.path.relpath(path, example).encode())
+        h.update(b'\0')
+        if os.path.isfile(path):
+            h.update(open(path, 'rb').read())
+        h.update(b'\0')
+    return h.hexdigest()
+
+
 def cmd_build(a):
     kit = kit_here()
     top = None
@@ -2277,6 +2298,18 @@ def cmd_build(a):
     want = {'env': env, 'defs': defs, 'target': target, 'config': configs}
     old = json.load(open(stamp_file)) if os.path.exists(stamp_file) else None
     sdkconfig = os.path.join(bdir, 'sdkconfig')
+    # sdkconfig.defaults apply only when the sdkconfig is first created: a
+    # rebuild keeps its values, so a changed defaults file must be said
+    # aloud. The stamp keeps the hash from the sdkconfig's creation (out of
+    # `want`, so it never forces a reconfigure by itself); a stamp without
+    # one has no baseline to compare against.
+    sdkconfig_existed = os.path.exists(sdkconfig)
+    current_defaults = defaults_hash(example, target)
+    recorded_defaults = old.get('defaults') if isinstance(old, dict) else None
+    if sdkconfig_existed and recorded_defaults and recorded_defaults != current_defaults:
+        say(f'WARNING: {bdir}/sdkconfig was created from different sdkconfig.defaults '
+            '(a rebuild does not re-read them): rebuild in another --dir, '
+            f'or remove {sdkconfig} so it is created anew')
     log_path = os.path.join(bdir, 'tk-build.log')
     exports = ' '.join(f'{k}="{v}"' for k, v in env.items())
 
@@ -2293,7 +2326,10 @@ def cmd_build(a):
 
     say(f'--- {a.profile} for {target} in {bdir} (log: tk-build.log there' + ('' if a.verbose else '; -v shows it') + ')')
     # The examples read the siblings' paths when CMake configures: a change needs a reconfigure.
-    fresh = old != want or not os.path.exists(sdkconfig)
+    # The stamp's `defaults` hash is not part of `want`: it must not by
+    # itself force a reconfigure (only the warning above reports it).
+    old_want = {k: v for k, v in old.items() if k != 'defaults'} if isinstance(old, dict) else None
+    fresh = old_want != want or not os.path.exists(sdkconfig)
     if configs:
         # sdkconfig options: written into the build's sdkconfig after a
         # configure, as menuconfig would, then the build runs Kconfig again
@@ -2311,7 +2347,13 @@ def cmd_build(a):
                     '(an unmet dependency, a choice, or a range)')
     else:
         idf('reconfigure build' if fresh else 'build')
-    json.dump(want, open(stamp_file, 'w'))
+    stamp = dict(want)
+    # Record the hash only when the sdkconfig is created anew (or a stamp
+    # has no baseline yet): keeping the old one is what makes the warning
+    # above repeat until the sdkconfig is recreated.
+    stamp['defaults'] = current_defaults if not sdkconfig_existed or not recorded_defaults \
+        else recorded_defaults
+    json.dump(stamp, open(stamp_file, 'w'))
     log = open(log_path, errors='replace').read()
     m = re.findall(r'binary size (0x[0-9a-f]+) bytes\. Smallest app partition is (0x[0-9a-f]+)', log)
     if m:

@@ -325,7 +325,7 @@ class GccCmakeArgs(unittest.TestCase):
 
 def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
                          defines=None, pinned=False, flash=None, flash_calls=None,
-                         erase=None):
+                         erase=None, out=None):
     """`tk.cmd_build` for the psram profile with `idf_shell` stubbed: it
     records the idf.py command line instead of running ESP-IDF and leaves an
     empty tk-build.log (which cmd_build reads on success). kit_here() and
@@ -338,6 +338,7 @@ def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
     when tsesp is not skipped. With `flash` naming a board, `cmd_flash` is
     stubbed to record a copy of the namespace it was handed in
     `flash_calls` (a list the caller supplies), instead of flashing.
+    With `out` naming a list, the build's stdout is appended to it.
     Returns (commands, exit code or 0, stderr, pinned_sources `skip` calls)."""
     kit = os.path.join(d, 'kit')
     example = os.path.join(kit, 'examples', 'idf', 'full')
@@ -351,6 +352,10 @@ def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
     def fake_idf_shell(command, cwd=None):
         commands.append(command)
         open(os.path.join(bdir, 'tk-build.log'), 'w').close()
+        if 'reconfigure' in command:
+            # A reconfigure creates the sdkconfig, as ESP-IDF does: later
+            # builds then see an existing sdkconfig and skip reconfiguring.
+            open(os.path.join(bdir, 'sdkconfig'), 'w').close()
         return 0
 
     def fake_pinned_sources(owner, skip=frozenset()):
@@ -386,17 +391,20 @@ def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
             flash_calls.append(types.SimpleNamespace(**vars(a)))
         patches.append(unittest.mock.patch.object(tk, 'cmd_flash', side_effect=record_flash))
     err = io.StringIO()
+    out_stream = io.StringIO()
     with unittest.mock.patch.dict(os.environ, env_over, clear=True), \
             contextlib.ExitStack() as stack:
         for patch in patches:
             stack.enter_context(patch)
         try:
-            with contextlib.redirect_stdout(io.StringIO()), \
+            with contextlib.redirect_stdout(out_stream), \
                     contextlib.redirect_stderr(err):
                 tk.cmd_build(a)
             code = 0
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else 1
+    if out is not None:
+        out.append(out_stream.getvalue())
     return commands, code, err.getvalue(), pinned_calls
 
 
@@ -451,6 +459,78 @@ class BuildPathEnv(unittest.TestCase):
                 stamp = json.load(f)
             self.assertEqual(stamp['env']['TSESP_PATH'], second)
             self.assertEqual(stamp['env']['TESSERAPI_PATH'], api)
+
+    def test_build_warns_when_sdkconfig_defaults_change(self):
+        # Scenario: the project's sdkconfig.defaults, its
+        # sdkconfig.defaults.<target> and profiles/* are hashed into
+        # tk-stamp.json when the build's sdkconfig is created. A rebuild
+        # with unchanged defaults warns about nothing; after an edit, a
+        # rebuild warns (naming the build directory and the remedy) on
+        # every run, keeping the old hash, until the sdkconfig is removed
+        # and created anew; editing only a profiles/* file warns too.
+        with tempfile.TemporaryDirectory() as d:
+            example = os.path.join(d, 'kit', 'examples', 'idf', 'full')
+            defaults = os.path.join(example, 'sdkconfig.defaults')
+            target_defaults = os.path.join(example, 'sdkconfig.defaults.esp32s3')
+            profile = os.path.join(example, 'profiles', 'psram.defaults')
+            os.makedirs(os.path.dirname(profile))
+            os.makedirs(os.path.join(d, 'TesserAPI'))
+            bdir = os.path.join(d, 'build')
+            stamp_file = os.path.join(bdir, 'tk-stamp.json')
+            env = {'TESSERAPI_PATH': os.path.join(d, 'TesserAPI')}
+
+            def write(path, text):
+                with open(path, 'w') as f:
+                    f.write(text)
+
+            write(defaults, 'CONFIG_LWIP_MAX_SOCKETS=16\n')
+            write(target_defaults, 'CONFIG_SPIRAM=y\n')
+            write(profile, 'CONFIG_PROFILE=y\n')
+
+            def build():
+                out = []
+                commands, code, err, _ = run_cmd_build_result(d, env, defines=[], out=out)
+                self.assertEqual(code, 0, err)
+                return commands, out[0]
+
+            def stamp():
+                with open(stamp_file) as f:
+                    return json.load(f)
+
+            commands, output = build()
+            self.assertIn('reconfigure', commands[0], f'first build reconfigures: {commands}')
+            self.assertNotIn('WARNING', output)
+            recorded = stamp()['defaults']
+            self.assertTrue(recorded, 'first build records the defaults hash')
+
+            commands, output = build()
+            self.assertNotIn('reconfigure', commands[0], f'second build only builds: {commands}')
+            self.assertNotIn('WARNING', output)
+            self.assertEqual(stamp()['defaults'], recorded)
+
+            write(defaults, 'CONFIG_LWIP_MAX_SOCKETS=12\n')
+            _, output = build()
+            self.assertIn('WARNING', output)
+            self.assertIn(bdir, output)
+            self.assertIn('--dir', output)
+            self.assertIn(os.path.join(bdir, 'sdkconfig'), output)
+            self.assertEqual(stamp()['defaults'], recorded, 'warning keeps the old hash')
+
+            _, output = build()
+            self.assertIn('WARNING', output, 'warning repeats while the sdkconfig stands')
+            self.assertEqual(stamp()['defaults'], recorded)
+
+            os.remove(os.path.join(bdir, 'sdkconfig'))
+            commands, output = build()
+            self.assertIn('reconfigure', commands[0], 'removed sdkconfig is created anew')
+            self.assertNotIn('WARNING', output)
+            recreated = stamp()['defaults']
+            self.assertNotEqual(recreated, recorded)
+
+            write(profile, 'CONFIG_PROFILE=n\n')
+            _, output = build()
+            self.assertIn('WARNING', output, 'a profiles/* edit is part of the hash')
+            self.assertEqual(stamp()['defaults'], recreated)
 
     def test_build_does_not_override_deps_lock_paths(self):
         # Scenario: TESSERAPI_PATH in the environment names a directory, but
