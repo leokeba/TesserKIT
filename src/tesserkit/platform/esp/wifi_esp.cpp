@@ -145,8 +145,17 @@ public:
             config.sta.scan_method = WIFI_FAST_SCAN;
         }
         esp::applyIp(sta_, c);
-        if (esp_wifi_set_config(WIFI_IF_STA, &config) != ESP_OK) return false;
-        return esp_wifi_connect() == ESP_OK;
+        esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &config);
+        if (err != ESP_OK) {
+            tesser::logWarning("tesserkit: Wi-Fi connect didn't start: %s", esp_err_to_name(err));
+            return false;
+        }
+        err = esp_wifi_connect();
+        if (err != ESP_OK) {
+            tesser::logWarning("tesserkit: Wi-Fi connect didn't start: %s", esp_err_to_name(err));
+            return false;
+        }
+        return true;
     }
 
     void disconnect() override { esp_wifi_disconnect(); }

@@ -330,6 +330,7 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
   Measured on a Freebox that answers the third request (2026-10-13, a Gledopto GL-C-611WL in ballet-photophonique): associated 2.9 s after the attempt's start, the address 7.3 to 9.8 s later, which the former single 10 s limit cut off every time.
   An attempt that runs out of either is abandoned ("no answer", "no address (DHCP)").
   A round that fails is retried with backoff (1, 2, 5, 10, 30 s); a scan finds networks that came back.
+  If `esp_wifi_set_config` or `esp_wifi_connect` itself fails (an out-of-memory there, say), the platform logs `tesserkit: Wi-Fi connect didn't start: <esp_err>` and the round waits on the usual backoff, with no `failed` event: there is no disconnection reason to tell.
   A handshake failure is retried once after a short delay (500 ms, `kHandshakeRetryMs`) before the ladder escalates: the access point's stale session of the station's MAC after a hard restart, or memory, fails the handshake and clears by the next attempt, while the ladder's 1 s first step waits it out like a wrong key (the 2026-12-07 repro lost ~9 s per failure to it, round 33 s vs 24 s).
   The retry is a whole round, a rescan; a wrong key reads the same reason codes (ESP-IDF's {2, 14, 15, 202, 204}) as a stale session, so it is retried once too.
   The family reads `handshake failed (reason N)` in the state and the failed event, not "wrong password?": the platform cannot tell a wrong key from a stale session, and a stale session is not a wrong key (Leo, 2026-12-19).
