@@ -1443,6 +1443,7 @@ class RunAffected(unittest.TestCase):
         # so the case checks the commands run_affected builds without
         # touching a real TesserUI checkout.
         with tempfile.TemporaryDirectory() as d:
+            d = os.path.realpath(d)  # macOS: /var is a link, $PWD isn't
             bindir = os.path.join(d, 'bin')
             os.makedirs(bindir)
             log = os.path.join(d, 'argv')
