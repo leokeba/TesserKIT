@@ -424,6 +424,19 @@ TEST(backup_keep) {
     CHECK(r.onDisk("backups/before-restore.json"));
 }
 
+TEST(backup_keep_keeps_just_saved) {
+    // With the clock unset every file reads as oldest, so prune orders by
+    // name: keep(1), an existing stored backup "zzz", then save("aaa").
+    // "aaa" sorts first, so only the just-saved skip keeps it; "zzz" goes.
+    FilesRig r;
+    r.backup.keep(1);
+    CHECK(r.dev.begin());
+    r.set("/sys/backup/save", "\"zzz\"");
+    r.set("/sys/backup/save", "\"aaa\"");
+    CHECK(r.onDisk("backups/aaa.json"));
+    CHECK(!r.onDisk("backups/zzz.json"));
+}
+
 TEST(backup_factory_reset_removes_stored) {
     FilesRig r;
     CHECK(r.dev.begin());
