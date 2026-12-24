@@ -78,6 +78,10 @@ on:
         description: Writes the version (in VERSION) into the version files; the release commit on top of the pushed one, which the tag points at
         type: string
         default: ''
+      defaults-file:
+        description: A file of ESP-IDF settings that applications share (TesserKIT's cmake/app.defaults); the release's notes list the settings that changed since the previous release
+        type: string
+        default: ''
       dependencies:
         description: Repositories checked out next to this one, one per line (owner/repo or owner/repo@ref)
         type: string
@@ -388,6 +392,27 @@ jobs:
           pattern: firmware-*
           merge-multiple: true
           path: ${{ runner.temp }}/dist
+      # The shared settings that changed since the previous release, for the
+      # notes: an application that reads the file gets them by updating.
+      - name: Changed defaults
+        if: inputs.defaults-file != ''
+        env:
+          DEFAULTS_FILE: ${{ inputs.defaults-file }}
+          TAG: v${{ needs.version.outputs.version }}
+        run: |
+          prev=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's|.*refs/tags/||' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "$TAG" | sort -V | tail -1 || true)
+          if [ -z "$prev" ]; then
+            exit 0
+          fi
+          git fetch -q --depth 1 origin "refs/tags/$prev"
+          changes=$(git diff --unified=0 FETCH_HEAD HEAD -- "$DEFAULTS_FILE" | grep -E '^[+-]CONFIG_' || true)
+          if [ -n "$changes" ]; then
+            # shellcheck disable=SC2016  # Markdown's backquotes
+            printf 'Changed in `%s` since %s:\n```diff\n%s\n```\n' "$DEFAULTS_FILE" "$prev" "$changes" \
+              > "$RUNNER_TEMP/defaults-notes.md"
+            cat "$RUNNER_TEMP/defaults-notes.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -403,6 +428,9 @@ jobs:
           NOTES=""
           if [ "$DEPENDENCIES" != '{}' ]; then
             NOTES=$(jq -r '"Built with:\n" + (to_entries | map("- \(.key) [`\(.value[0:7])`](https://github.com/\(.key)/commit/\(.value))") | join("\n"))' <<< "$DEPENDENCIES")
+          fi
+          if [ -f "$RUNNER_TEMP/defaults-notes.md" ]; then
+            NOTES="$NOTES"$'\n\n'"$(cat "$RUNNER_TEMP/defaults-notes.md")"
           fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             # A rerun of a released commit: its images replaced.

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Host tests of the "Image size delta" step in .github/workflows/firmware.yml.
 
-The step's bash picks the previous release (the highest semver tag below
+(ChangedDefaultsStep tests the "Changed defaults" step the same way, on real
+git repositories.) The step's bash picks the previous release (the highest semver tag below
 $TAG, excluding $TAG itself on a rerun) and runs scripts/size_delta.py on it
 against $DIST. These cases extract the step's `run: |` block from the
 workflow file and run it under `bash -e` with a fake `gh` and `curl` on
@@ -71,12 +72,12 @@ def make_previous(root, sizes):
     return path
 
 
-def extract_step():
-    """The step's `run: |` block, dedented, from the workflow file."""
+def extract_step(name='Image size delta vs the previous release'):
+    """The named step's `run: |` block, dedented, from the workflow file."""
     with open(WORKFLOW) as f:
         lines = f.read().splitlines()
     start = next(i for i, line in enumerate(lines)
-                 if line.strip() == '- name: Image size delta vs the previous release')
+                 if line.strip() == f'- name: {name}')
     run = next(i for i in range(start, len(lines)) if lines[i].strip() == 'run: |')
     block = []
     for line in lines[run + 1:]:
@@ -242,6 +243,67 @@ class SizeDeltaStep(unittest.TestCase):
                           'not fetched): no size delta', r.stdout)
             self.assertEqual(gh_log, '')
             self.assertEqual(summary, '')
+
+
+class ChangedDefaultsStep(unittest.TestCase):
+    """The step that lists the shared settings changed since the previous
+    release, run on real repositories: an origin with tags, and the shallow
+    clone actions/checkout makes."""
+
+    def run_step(self, d, versions, tag, current):
+        """Commits each (tag, text) of versions to an origin, then current
+        untagged, and runs the step in a clone of depth 1."""
+        def git(*args, cwd):
+            subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t',
+                            '-c', 'commit.gpgsign=false', *args],
+                           cwd=cwd, check=True, capture_output=True)
+        origin = os.path.join(d, 'origin')
+        os.makedirs(origin)
+        git('init', '-q', '-b', 'main', cwd=origin)
+        for name, text in [*versions, (None, current)]:
+            if text is not None:
+                with open(os.path.join(origin, 'app.defaults'), 'w') as f:
+                    f.write(text)
+            git('add', '-A', cwd=origin)
+            git('commit', '-q', '--allow-empty', '-m', 'x', cwd=origin)
+            if name:
+                git('tag', name, cwd=origin)
+        work = os.path.join(d, 'work')
+        git('clone', '-q', '--depth', '1', '--no-tags', 'file://' + origin, work, cwd=d)
+        step = os.path.join(d, 'step.sh')
+        with open(step, 'w') as f:
+            f.write(extract_step('Changed defaults'))
+        env = dict(os.environ, TAG=tag, DEFAULTS_FILE='app.defaults', RUNNER_TEMP=d,
+                   GITHUB_STEP_SUMMARY=os.path.join(d, 'summary.md'))
+        r = subprocess.run(['bash', '-e', '-o', 'pipefail', step], cwd=work, env=env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        notes = os.path.join(d, 'defaults-notes.md')
+        if not os.path.exists(notes):
+            return None
+        with open(notes) as f:
+            return f.read()
+
+    def test_lists_settings_changed_since_the_highest_tag(self):
+        # v0.3.10 is the previous release, not v0.3.9; comments aren't listed.
+        with tempfile.TemporaryDirectory() as d:
+            notes = self.run_step(
+                d, [('v0.3.9', 'CONFIG_A=n\n'), ('v0.3.10', '# old\nCONFIG_A=y\nCONFIG_B=y\n')],
+                'v0.3.11', '# new\nCONFIG_A=y\nCONFIG_B=n\nCONFIG_C=1\n')
+        self.assertEqual(notes, 'Changed in `app.defaults` since v0.3.10:\n```diff\n'
+                                '-CONFIG_B=y\n+CONFIG_B=n\n+CONFIG_C=1\n```\n')
+
+    def test_a_new_file_is_listed_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            notes = self.run_step(d, [('v0.1.0', None)], 'v0.1.1', 'CONFIG_A=y\n')
+        self.assertIn('```diff\n+CONFIG_A=y\n```', notes)
+
+    def test_no_notes_without_a_change_or_a_previous_release(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(self.run_step(d, [('v0.1.0', 'CONFIG_A=y\n')], 'v0.1.1',
+                                            '# a comment\nCONFIG_A=y\n'))
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(self.run_step(d, [], 'v0.1.0', 'CONFIG_A=y\n'))
 
 
 if __name__ == '__main__':

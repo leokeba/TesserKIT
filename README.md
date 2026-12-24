@@ -137,7 +137,7 @@ Details in [DESIGN §11](docs/DESIGN.md#11-footprint).
 
 | Target | Example | Notes |
 |---|---|---|
-| ESP-IDF | `examples/idf/minimal` | Finds TesserAPI and TesserUI next to this repository, or through `TESSERAPI_PATH` and `TESSERUI_PATH`. Its `sdkconfig.defaults` selects `partitions/tesserkit_4mb.csv`, rollback and core dumps |
+| ESP-IDF | `examples/idf/minimal` | Finds TesserAPI and TesserUI next to this repository, or through `TESSERAPI_PATH` and `TESSERUI_PATH`. Its `sdkconfig.defaults` selects `partitions/tesserkit_4mb.csv`; the rest comes from `cmake/app.defaults` (below) |
 | Arduino / PlatformIO | `examples/arduino/Minimal` | With TesserAPI, TesserUI and ArduinoJson 7 |
 | Bluetooth | `examples/idf/bluetooth`, `examples/arduino/Bluetooth` (ESP32-C3, ESP32-S3) | The Bluetooth service beside Wi-Fi: the launcher reaches the device from a phone with no network in common |
 | Everything | `examples/idf/full` | Every service and transport with the factory defaults each one takes, and a dashboard; needs NowTP next to TesserKIT (or `NOWTP_PATH`). Battery with `-DBATTERY_GPIO=<adc pin>`; Bluetooth on ESP32 and ESP32-S3, not the C3, whose slot it wouldn't fit. Its services are options in `idf.py menuconfig` ("TesserKIT full example"), so a profile is a configuration file. Two boards running it show each other |
@@ -148,6 +148,19 @@ Details in [DESIGN §11](docs/DESIGN.md#11-footprint).
 On a classic ESP32 without PSRAM, the full example is at the edge of the RAM: about 30 KB free, and HTTPS waits while an MQTT session runs.
 The classic profile leaves Bluetooth out for that (DESIGN §11).
 Build each profile in its own build directory (`-B <dir> -DSDKCONFIG=<dir>/sdkconfig`): a profile's settings apply to a new sdkconfig.
+
+**Your own ESP-IDF application** takes the settings every firmware on TesserKIT needs (WebSocket, rollback, core dumps, no IPv6...) from `cmake/app.defaults`, and link-time optimisation (about 48 KB less on the full example), in its `CMakeLists.txt`:
+
+```cmake
+set(SDKCONFIG_DEFAULTS "${TESSERKIT_PATH}/cmake/app.defaults;${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+include("${TESSERKIT_PATH}/cmake/lto.cmake")
+project(my_app)
+tesserkit_lto()
+```
+
+Its own `sdkconfig.defaults` comes second and wins: the flash size and partition table go there, and `CONFIG_LWIP_AUTOIP=y` for a board with Ethernet.
+Defaults apply to a new sdkconfig only, so delete the old one after adding them.
 
 ## Testing
 

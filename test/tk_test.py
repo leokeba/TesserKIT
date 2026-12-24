@@ -20,6 +20,7 @@ No board, no serial port, no network.
   python3 test/tk_test.py [-v]
 """
 import contextlib
+import glob
 import hashlib
 import io
 import json
@@ -219,23 +220,26 @@ class ExampleElfShaDefaults(unittest.TestCase):
         # panic.c prints 9 hex digits and core_dump_elf.c stores 9 chars in
         # the dump; the crashed image can then only be found by hashing
         # candidate ELFs (2026-12-17 runs: 3cb6fb059, 75553134e, c25ba3873).
-        # Leo's scope (2026-12-19): all examples' defaults -- minimal, and
-        # full with its profiles (classic, psram, which inherit full's
-        # sdkconfig.defaults) -- set CONFIG_APP_RETRIEVE_LEN_ELF_SHA=64, so
-        # the panic line and the dump hold the full 64-hex sha256, equal to
-        # `sha256sum` of the build's ELF, and hil.py's "crashed build" line
-        # needs no `…`. The capture side (tk.core_dump_elf_sha) already
-        # returns a full 64-char sha; this pins the config that produces it.
-        # The real checks: each in-scope defaults file sets the length to
-        # the whole sha256. The full profiles (classic, psram) read full's
-        # file and set no value of their own, so pinning full pins them.
-        for name in ('minimal', 'full'):
-            path = os.path.join(HERE, '..', 'examples', 'idf', name,
-                                'sdkconfig.defaults')
-            with open(path, encoding='utf-8') as f:
-                lines = [line.strip() for line in f]
-            self.assertIn('CONFIG_APP_RETRIEVE_LEN_ELF_SHA=64', lines,
-                          f'{name}/sdkconfig.defaults')
+        # Leo's scope (2026-12-19): every example, so the panic line and the
+        # dump hold the full 64-hex sha256, equal to `sha256sum` of the
+        # build's ELF. The capture side (tk.core_dump_elf_sha) already returns
+        # a full sha; this pins the config that produces it: cmake/app.defaults
+        # sets it, every example reads that file, and none (nor a profile of
+        # full's) sets another length.
+        root = os.path.join(HERE, '..')
+        key = 'CONFIG_APP_RETRIEVE_LEN_ELF_SHA='
+        with open(os.path.join(root, 'cmake', 'app.defaults'), encoding='utf-8') as f:
+            self.assertIn(key + '64', f.read().splitlines())
+        for name in ('minimal', 'bluetooth', 'full'):
+            example = os.path.join(root, 'examples', 'idf', name)
+            with open(os.path.join(example, 'CMakeLists.txt'), encoding='utf-8') as f:
+                self.assertIn('"${TESSERKIT_PATH}/cmake/app.defaults', f.read(), name)
+            own = (glob.glob(os.path.join(example, 'sdkconfig.defaults*'))
+                   + glob.glob(os.path.join(example, 'profiles', '*')))
+            self.assertTrue(own, name)
+            for path in own:
+                with open(path, encoding='utf-8') as f:
+                    self.assertNotIn(key, f.read(), path)
 
 
 def run_gcc(d, cmake_args, filt=None, **env_over):

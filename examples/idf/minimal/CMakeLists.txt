@@ -24,7 +24,8 @@ set(EXTRA_COMPONENT_DIRS "${TESSERKIT_PATH}" "${TESSERAPI_PATH}" "${TESSERUI_PAT
 # from GitHub releases (firmware.github()), -DWITH_ARTNET=1 the ArtNet service,
 # -DWITH_MQTT=1 the Mqtt bridge. Written as a defaults file
 # (cmake/example.cmake): build each variant in its own build directory.
-set(TESSERKIT_MINIMAL_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
+set(TESSERKIT_MINIMAL_DEFAULTS "${TESSERKIT_PATH}/cmake/app.defaults"
+    "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
 set(TESSERKIT_MINIMAL_ARGS "")
 foreach(option DOWNLOADS GITHUB ARTNET MQTT)
     if(DEFINED WITH_${option})

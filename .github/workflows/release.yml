@@ -183,6 +183,8 @@ jobs:
       # its version (DESIGN.md section 13).
       stamp-command: python3 scripts/version.py "$VERSION"
       dependencies-file: deps.lock
+      # The settings applications share: the notes say what changed in them.
+      defaults-file: cmake/app.defaults
       # Room for the next update in the 1.75 MB slot of the files table (3 MB
       # in the psram profile's 8 MB table).
       min-free: 16384

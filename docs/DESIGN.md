@@ -387,7 +387,7 @@ Where neither applies the subtree is absent and Network runs as without it; a mo
 - **Link-local:** with no DHCP server on the cable (a cable straight to a computer), lwIP's AutoIP takes an address in 169.254/16 after two unanswered DHCP requests, while DHCP keeps asking; a lease that comes later replaces it (a router that boots after the device).
   The computer takes one in the same range, and finds the device at `<hostname>.local`.
   Network finds the address by polling (AutoIP posts no event; below, "Lost events").
-  It needs `CONFIG_LWIP_AUTOIP=y` in the application's sdkconfig (`examples/idf/full` sets it); Arduino-ESP32's prebuilt lwIP has no AutoIP, so there a cable without DHCP needs a static address.
+  It needs `CONFIG_LWIP_AUTOIP=y` in the application's sdkconfig (`examples/idf/full` sets it; `cmake/app.defaults` doesn't, §11); Arduino-ESP32's prebuilt lwIP has no AutoIP, so there a cable without DHCP needs a static address.
   A static address stops AutoIP itself: lwIP's DHCP client starts it but never stops it, and left bound it refuses to start again, so going back to DHCP on such a cable left no address until a restart (found 2026-10-30, a station-off board then unreachable).
 - **`status/state`** in words: "off", "no cable", "waiting for DHCP", "applying the static address", "connected", "connected, static address", "connected, link-local address (no DHCP server)", "didn't start".
 - **The access point** treats Ethernet's address as the station's: `fallback` brings it up 15 s after the device went offline, and down 30 s after Ethernet's address came.
@@ -1885,14 +1885,29 @@ CI enforces the room left in the app partition (§13: every release's image leav
   Of its 281 resident nodes, 256 have TesserAPI's `NodeMeta` (40 B), 251 a `UiMeta` (16 B), and there are 283 hints (16 B each), every one its own allocation with its heap header: about 64 B for a node's first `.label()`.
   TesserKIT's task adds 8 KB of stack with pollers (6 KB without).
   The target stays: TesserAPI's slimmer metadata (one allocation of about 24 B per node, flag hints as bits, rare fields apart, hints in tables that can stay in flash) would give back 9 KB, 12–15 KB with the tables. *(later)* Measured again then, as the free heap before and after `begin()` attaches the services.
+- **Shared defaults** (`cmake/app.defaults`, 2026-12-24, Leo): the ESP-IDF settings any firmware on TesserKIT wants, in one file: what the services need (WebSocket, sockets, rollback, core dumps with the whole ELF hash, the main task's stack, warnings only on the console the API shares, the UART's interrupt in IRAM) and what they never use (IPv6, the soft-AP's WPA3 and Enhanced Open, SAE-PK, the strings of assertions and check messages).
+  The examples read it, so the nightly board tests run on it, and an application puts it before its own defaults, which win:
+
+  ```cmake
+  set(SDKCONFIG_DEFAULTS "${TESSERKIT_PATH}/cmake/app.defaults;${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
+  include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+  include("${TESSERKIT_PATH}/cmake/lto.cmake")
+  project(my_app)
+  tesserkit_lto()
+  ```
+
+  What depends on the board or the services stays in the application's file: flash size, partition table, PSRAM, Bluetooth, buffer counts, stack sizes, TLS and its certificates.
+  So does `CONFIG_LWIP_AUTOIP=y`, for a board with Ethernet (§5.2): with it, lwIP checks every DHCP lease with full address conflict detection, Wi-Fi's too, which takes several seconds rather than 1–2 (ESP-IDF's Kconfig).
+  Moving the examples to it changed nothing in `full`'s profiles (the same sdkconfig) and took `minimal` from 1,108,512 to 1,022,272 bytes on ESP32, `bluetooth` from 1,293,232 to 1,171,968 on the S3 (local ESP-IDF 6.1).
+  A release's notes list the settings that changed in it since the previous release (§13).
 - **Flash nothing uses** (2026-10-22, ESP32; NowTP 0.6 had just taken `full` under CI's 16 KB gate): the full example turns off the soft-AP's WPA3 (SAE) and Enhanced Open (OWE) support (`CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=n`, `CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_SOFTAP=n`), 7.6 KB: Network's access point is open or WPA2, and the station keeps WPA3; the station's SAE-PK (`CONFIG_ESP_WIFI_ENABLE_SAE_PK=n`, 2026-12-24), 5.3 KB: it joins such networks with ordinary WPA3, without checking the access point's public key; and NimBLE logs its errors only (`CONFIG_BT_NIMBLE_LOG_LEVEL_ERROR`), 8.9 KB: its info lines were compiled in whatever the console's level.
-  Applications can do the same.
+  Applications get the Wi-Fi ones from `cmake/app.defaults` (above).
 - **The full example's room:** with every service it outgrew its 1.75 MB slot's 16 KB margin on the classic ESP32 and the ESP32-S3 (CI, 2026-10-15: 14.9 and 14.0 KB free).
   Its sdkconfig makes assertions silent (`CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT`), which saves about 59 KB: a failed assert still panics with a backtrace and a core dump, whose address gives the file and line, but the console no longer prints them.
   The `classic` profile does the same since 2026-12-04 (it had given the strings back on 2026-10-22, when it had room); `psram` keeps them.
   The sdkconfig silences ESP-IDF's check messages too (`CONFIG_COMPILER_OPTIMIZATION_CHECKS_SILENT`, 2026-12-19, Leo): the `ESP_RETURN_ON_*` and `ESP_EXIT_ON_*` macros keep their checks and return their error codes, only their format strings go, and TesserKIT logs the codes.
   `classic` takes them too, `psram` keeps them (measured 2026-12-19, ESP32, local ESP-IDF 6.1, with LTO: full −12.5 KB, 82.0 → 94.6 KB of the slot free; classic −12.7 KB, 175.9 → 188.6 KB; the largest parts esp_stdio −5.0 KB, the GPIO, LEDC and UART drivers and mDNS together −4.8 KB).
-  Applications choose for themselves.
+  Both are in `cmake/app.defaults` since 2026-12-24.
 - **Arduino:** the Minimal sketch with every first-release service is 1.18 MB on ESP32 and ESP32-C3, within the default table's 1.25 MB slot (1.21 MB on ESP32 as of 2026-10-11, with that day's TesserAPI and TesserUI; 1.24 MB with ArtNet).
   With Mqtt it is 1.36 MB on ESP32: Arduino's prebuilt esp-mqtt can't drop its transports, so such a sketch needs a larger app slot (`min_spiffs.csv`, or TesserKIT's tables).
   As of 2026-10-12 (TesserAPI 0a44fdf, TesserUI 612d892) the Minimal sketch is 1.31 MB, 99.9% of the slot; with Files it is 1.38 MB, so a sketch with Files needs `min_spiffs.csv` (whose 128 KB `spiffs` partition Files then uses) or `tesserkit_4mb_files.csv`.
@@ -2110,6 +2125,7 @@ TesserKIT/
   Without `project` or `projects` the release has no images: TesserAPI and NowTP release this way, with the same version, stamp, tag and notes (2026-10-22, the stack's release model, Leo).
   A run whose commit is no longer the branch's head when its images are built releases nothing, with a notice: the newer run releases its own commit (and the token couldn't tag the older one if the newer commit changed a workflow file).
   `dependencies` checks out repositories next to the project, where a developer's siblings are (`owner/repo`, `owner/repo@ref`), and `dependencies-file` lists more of them the same way (`deps.lock`); each ref is resolved to a commit once, so every target builds the same commits, and the release's notes begin with them ("Built with: leokeba/TesserAPI `390dd57`…"), as does the run's summary.
+  `defaults-file` names a file of settings that applications share (`cmake/app.defaults`, §11): the notes and the summary list the ones changed since the previous release's tag.
   The workflow's `dependencies` output gives them as `{"owner/repo": "sha"}`.
   With `wait-for-dependencies` on (off by default), a `wait-dependencies` job reads `dependencies-file` and waits for each pinned commit's CI run to pass, polling the GitHub API once a minute for up to 60 minutes per dependency, while the builds run; only the `release` job needs it.
   Only the run a push started counts (a nightly fuzz run at the same commit doesn't), once it has completed.

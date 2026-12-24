@@ -29,7 +29,8 @@ set(EXTRA_COMPONENT_DIRS "${TESSERKIT_PATH}" "${TESSERAPI_PATH}" "${TESSERUI_PAT
 # service ("full"). The board options below are written as a defaults file
 # too (cmake/example.cmake): build each variant in its own build directory,
 # with -DSDKCONFIG=<build>/sdkconfig.
-set(TESSERKIT_FULL_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
+set(TESSERKIT_FULL_DEFAULTS "${TESSERKIT_PATH}/cmake/app.defaults"
+    "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
 set(TESSERKIT_FULL_ARGS "")
 if(DEFINED PROFILE AND NOT PROFILE STREQUAL "full")
     if(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/profiles/${PROFILE}.defaults")

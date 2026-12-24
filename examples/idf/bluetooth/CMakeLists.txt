@@ -19,6 +19,8 @@ include("${TESSERKIT_PATH}/cmake/example.cmake")
 tesserkit_check_sibling(TesserAPI "${TESSERAPI_PATH}")
 tesserkit_check_sibling(TesserUI "${TESSERUI_PATH}")
 set(EXTRA_COMPONENT_DIRS "${TESSERKIT_PATH}" "${TESSERAPI_PATH}" "${TESSERUI_PATH}")
+# The settings every firmware on TesserKIT shares, then this one's, which win.
+set(SDKCONFIG_DEFAULTS "${TESSERKIT_PATH}/cmake/app.defaults;${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(tesserkit_bluetooth)
 tesserkit_example_lto()  # LTO unless -DLTO=n (cmake/example.cmake, DESIGN.md 11)

@@ -1,29 +1,10 @@
+# Read after cmake/app.defaults, the settings every firmware on TesserKIT
+# shares (CMakeLists.txt).
+
 # TesserKIT's partition table: two OTA slots, a core dump, no filesystem.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../../partitions/tesserkit_4mb.csv"
-# A new image rolls back unless it confirms itself (/sys/firmware).
-CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
-# Crashes leave a core dump, downloadable at /sys/coredump.
-CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
-# The panic line and the core dump store the full 64-hex ELF sha256
-# (ESP-IDF's default is 9), so a crash names its build by `sha256sum`
-# instead of by hashing candidate ELFs. About 55 bytes of RAM.
-CONFIG_APP_RETRIEVE_LEN_ELF_SHA=64
-# WebSocket for the interface's subscriptions.
-CONFIG_HTTPD_WS_SUPPORT=y
-CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
-# HTTP (7 connections), DNS, downloads.
-CONFIG_LWIP_MAX_SOCKETS=16
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
-# Size over debuggability, as shipped firmware is built.
-CONFIG_COMPILER_OPTIMIZATION_SIZE=y
-# The console's UART also carries the API (the launcher's USB way): the
-# launcher skips log lines, but one written in the middle of a reply breaks it.
-CONFIG_LOG_DEFAULT_LEVEL_WARN=y
-# IPv4 only, as examples/idf/full (DESIGN.md 11): about 25 KB of flash and
-# 1.8 KB of static RAM. Needs TesserAPI b92a555 or later.
-CONFIG_LWIP_IPV6=n
 # No Files service: TesserUI's file browser and editor chunks stay out of
 # flash (about 7 KB; TesserUI 45411fa).
 CONFIG_TESSERUI_NO_FILES_UI=y

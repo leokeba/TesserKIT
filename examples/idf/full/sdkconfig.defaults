@@ -1,43 +1,11 @@
+# Read after cmake/app.defaults, the settings every firmware on TesserKIT
+# shares (CMakeLists.txt).
+
 # TesserKIT's partition table with a filesystem: two OTA slots, LittleFS for
 # Files, a core dump.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../../partitions/tesserkit_4mb_files.csv"
-# A new image rolls back unless it confirms itself (/sys/firmware).
-CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
-# Crashes leave a core dump, downloadable at /sys/coredump.
-CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
-# The panic line and the core dump store the full 64-hex ELF sha256
-# (ESP-IDF's default is 9), so a crash names its build by `sha256sum`
-# instead of by hashing candidate ELFs. About 55 bytes of RAM. Every
-# profile (classic, psram) reads this file.
-CONFIG_APP_RETRIEVE_LEN_ELF_SHA=64
-# WebSocket for the interface's subscriptions.
-CONFIG_HTTPD_WS_SUPPORT=y
-# The serial API's UART drains its 128-byte FIFO from IRAM, so a flash
-# write (which disables the cache) can't make it lose received bytes: seen
-# on DEVKIT-V3 during a firmware upload over the serial line (2026-10-15),
-# where TesserAPI now answers such a line busy/line_overrun.
-CONFIG_UART_ISR_IN_IRAM=y
-CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
-# HTTP (7 connections), DNS, downloads.
-CONFIG_LWIP_MAX_SOCKETS=16
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
-# Size over debuggability, as shipped firmware is built.
-CONFIG_COMPILER_OPTIMIZATION_SIZE=y
-# Asserts without their file and line strings: about 59 KB of flash on the
-# classic ESP32, which this example needs to keep room for its next update.
-# A failed assert still panics with a backtrace, and the core dump's address
-# gives the file and line (DESIGN.md section 11).
-CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
-# The messages of ESP-IDF's check macros go too (ESP_RETURN_ON_*,
-# ESP_EXIT_ON_*): the checks stay and return their error codes, which
-# TesserKIT logs (DESIGN.md section 11). The classic profile takes this too;
-# psram keeps the messages.
-CONFIG_COMPILER_OPTIMIZATION_CHECKS_SILENT=y
-# The console's UART also carries the API (the launcher's USB way): the
-# launcher skips log lines, but one written in the middle of a reply breaks it.
-CONFIG_LOG_DEFAULT_LEVEL_WARN=y
 # NimBLE, the host TesserAPI's BleTransport uses on ESP-IDF, beside Wi-Fi.
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
@@ -123,24 +91,12 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
 # holds. About 700 B of heap during a handshake; the image shrinks by 1 KB.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y
 
-# The access point is open or WPA2 (Network's fallback and provisioning):
-# its WPA3 (SAE) and Enhanced Open (OWE) support is never used, and takes
-# about 16 KB of flash. The station still joins WPA3 networks.
-CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=n
-CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_SOFTAP=n
-# No SAE-PK (5.3 KB): the station joins a WPA3 network that has it with
-# ordinary WPA3, without checking the access point's public key.
-CONFIG_ESP_WIFI_ENABLE_SAE_PK=n
-
 # Ethernet without a DHCP server (a cable straight to a computer): a
 # link-local address (169.254/16) while DHCP keeps asking (DESIGN.md 5.2).
+# It makes lwIP check a lease with full address conflict detection, a few
+# seconds rather than 1-2: why it isn't in cmake/app.defaults.
 CONFIG_LWIP_AUTOIP=y
 
-# IPv4 only: every address in TesserKIT, TesserAPI and NowTP is IPv4, and
-# the stack's IPv6 (ND, MLD, the link-local address and mDNS's AAAA
-# answers) costs about 25 KB of flash and 1.8 KB of static RAM, plus its
-# heap at run time. Needs TesserAPI b92a555 or later.
-CONFIG_LWIP_IPV6=n
 # NowTP's Streams: neither TesserKIT nor TesserAPI opens one (NowTP d0af51b).
 CONFIG_NOWTP_NO_STREAMS=y
 # Task stacks sized from the 2026-12-06/07 RAM census: each stack goes to
