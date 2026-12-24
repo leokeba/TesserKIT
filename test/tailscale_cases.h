@@ -100,6 +100,33 @@ TEST(tailscale_address_brings_the_tunnel_up) {
     CHECK_EQ(r.value("/sys/tailscale/status/online"), "2");
 }
 
+// A relayed session: the engine has no direct WireGuard path to its peers
+// (their UDP 41641 is unreachable, as when the bench blocks it), so every
+// peer path goes through a DERP relay. The engine reports Running with the
+// peer counts split by path; the tree must show them, and a relayed count
+// above zero is what proves the DERP session on hardware.
+TEST(tailscale_reports_relayed_peers) {
+    TsRig r;
+    r.up();
+    r.node.onTick = [&](uint32_t) {
+        if (r.node.st.state == TailscaleState::Running) return;
+        r.node.st.name = "lamp.tail1234.ts.net";
+        r.node.st.relay = "derp1.tailscale.com";
+        r.node.st.peers = 3;
+        r.node.st.online = 2;
+        r.node.st.direct = 0;
+        r.node.st.relayed = 2;
+        r.node.state(TailscaleState::Running);
+        r.node.address(kTailnet);
+    };
+    r.sync();
+    CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"connected\"");
+    CHECK_EQ(r.value("/sys/tailscale/status/address"), "\"100.64.10.5\"");
+    CHECK_EQ(r.value("/sys/tailscale/status/direct"), "0");
+    CHECK_EQ(r.value("/sys/tailscale/status/relayed"), "2");
+    CHECK_EQ(r.value("/sys/tailscale/status/relay"), "\"derp1.tailscale.com\"");
+}
+
 TEST(tailscale_carries_packets_both_ways) {
     TsRig r;
     r.up();
