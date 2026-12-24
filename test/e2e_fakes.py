@@ -342,8 +342,9 @@ class ArtNetServer(http.server.ThreadingHTTPServer):
     the HTTP surface the script reads, and an Art-Net node on port 6454 that
     maps universe 0 as examples/idf/full does (channel 1 dims /led/brightness,
     channel 2 at 128 or above switches /led/on) and answers Art-Poll. It can
-    lose DMX datagrams (`drop_dmx_brightness` with `drop_dmx_left` of them),
-    as the bench Wi-Fi loses some in bursts.
+    lose DMX datagrams (`drop_dmx_brightness` with `drop_dmx_left` of them)
+    and Polls (`drop_poll_left` of them), as the bench Wi-Fi loses some
+    in bursts.
 
     The script binds its own socket to every address on the Art-Net port;
     while this server holds the exact 127.0.0.1 binding, a reply addressed
@@ -355,7 +356,7 @@ class ArtNetServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     NAME = 'fake-tesser'
 
-    def __init__(self, drop_dmx_brightness=None, drop_dmx_left=0):
+    def __init__(self, drop_dmx_brightness=None, drop_dmx_left=0, drop_poll_left=0):
         super().__init__(('127.0.0.1', 0), self.Handler)
         self.lock = threading.Lock()
         self.brightness = 128
@@ -367,6 +368,7 @@ class ArtNetServer(http.server.ThreadingHTTPServer):
         self.udp_failed = False
         self.drop_dmx_brightness = drop_dmx_brightness
         self.drop_dmx_left = drop_dmx_left
+        self.drop_poll_left = drop_poll_left
         self.http_thread = threading.Thread(target=self.serve_forever, daemon=True)
         self.http_thread.start()
         self.udp_thread = threading.Thread(target=self._udp, daemon=True)
@@ -433,6 +435,11 @@ class ArtNetServer(http.server.ThreadingHTTPServer):
                     self.on = data[19] >= 128
             return True
         if op != 0x2000:  # Art-Poll
+            return True
+        if self.drop_poll_left:
+            # Lost on the way: no reply, as a Poll the Wi-Fi dropped never
+            # reaches the device. The socket stays bound for the re-poll.
+            self.drop_poll_left -= 1
             return True
         s.close()
         reply = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

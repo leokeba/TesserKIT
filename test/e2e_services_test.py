@@ -139,6 +139,28 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('Traceback', out)
         self.assertIn('DONE pass=8 fail=0', out)
 
+    def test_services_artnet_first_poll_lost(self):
+        # Scenario: the first Art-Poll is lost on the way, so no PollReply
+        # comes back. test_artnet re-sends the Poll inside its window as a
+        # console does, but a single recvfrom wait that runs to the end of
+        # the (scaled) window leaves no time for the re-send, so the run
+        # failed artnet_poll_reply with no reply. The fake drops the first
+        # Poll before replying, as one the Wi-Fi lost never reaches the
+        # device; the wait must stop at the next Poll, not the window's end.
+        # Copied from test_services_artnet_first_frame_lost; the drop is
+        # the fake's, the re-send the script's.
+        self.skip_if_artnet_port_busy()
+        s = ArtNetServer(drop_poll_left=1)
+        try:
+            rc, out = self.run_script('e2e_services.py', s.url, '--only', 'artnet')
+        finally:
+            s.stop()
+        # The re-poll gets a reply: the run ends with every check passing,
+        # as against a device that lost nothing.
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('DONE pass=8 fail=0', out)
+
     def test_services_artnet_gate_frame_lost(self):
         # Scenario: the gate-off check's frame is lost on the way (the bench
         # Wi-Fi loses some in bursts: the losses that failed

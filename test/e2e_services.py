@@ -154,7 +154,9 @@ def test_artnet(dev):
     # the link, not the device (the bench Wi-Fi loses some in bursts: the
     # 2026-12-15 soak missed 14 of 2256 polls, each within a ping loss).
     # Poll every second inside the window; the checks below stay on the
-    # reply itself.
+    # reply itself. The wait stops at the next Poll, not the window's end:
+    # a wait that ran to the end would eat the whole (scaled) window and
+    # the re-send would never happen.
     reply = None
     end = time.time() + 3 * _wait_scale()
     next_poll = 0.0
@@ -163,7 +165,7 @@ def test_artnet(dev):
         if now >= next_poll:
             sock.sendto(art_poll(), target)
             next_poll = now + 1.0 * _wait_scale()
-        sock.settimeout(max(0.05, min(0.5, end - now)))
+        sock.settimeout(max(0.05, min(0.5, end - now, next_poll - now)))
         try:
             data, addr = sock.recvfrom(1024)
         except socket.timeout:
