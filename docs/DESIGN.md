@@ -122,7 +122,8 @@ void loop() {}                           // nothing to do: TesserKIT runs in its
 - The root stays the application's: `/sys` is one child of it, rendered by TesserUI as a link to its own page, where each service is a card.
 - Service subtrees are stable API: other devices, scripts and MQTT topics address them by path.
   Renaming a node is a breaking change, listed in the changelog.
-- Every service describes itself through a public `describe(tesser::Object&)`, so an application that wants a different layout (no `/sys`, or a service under its own object) mounts it itself: `api.mount("wifi", net)` and `dev.begin(tesserkit::NoSys)`.
+- Every service describes itself through a public `describe(tesser::Object&)`, and `begin()` mounts every registered service under `/sys` through its `attach(tesser::Object&)` (by default, into its own child of `/sys`, named after the service).
+  A class derived from `tesserkit::Service` chooses its place by overriding `attach()`: `Timers` (`src/tesserkit/timers.h`) describes itself into `/sys` directly, so its list and `timersCatchUp` sit there rather than under `/sys/timers`.
 
 ### 3.3 Platform layer
 
