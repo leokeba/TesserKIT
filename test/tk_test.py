@@ -324,7 +324,8 @@ class GccCmakeArgs(unittest.TestCase):
 
 
 def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
-                         defines=None, pinned=False, flash=None, flash_calls=None):
+                         defines=None, pinned=False, flash=None, flash_calls=None,
+                         erase=None):
     """`tk.cmd_build` for the psram profile with `idf_shell` stubbed: it
     records the idf.py command line instead of running ESP-IDF and leaves an
     empty tk-build.log (which cmd_build reads on success). kit_here() and
@@ -359,12 +360,15 @@ def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
             env['TSESP_PATH'] = os.path.join(d, 'tsesp')
         return env
 
-    # No `erase` attribute: the build parser defines none (the flash
-    # parser's --erase is its own), so a --flash hand-off must supply it.
+    # `erase` stays off the namespace unless a caller passes it: the
+    # build parser defines no --erase yet, so a --flash hand-off must
+    # supply the default, and a given value must pass through unchanged.
     a = types.SimpleNamespace(example=None, profile='psram', target=None,
                               pinned=pinned, dir=bdir, config=[],
                               define=['-DTAILSCALE=y'] if defines is None else defines,
                               verbose=False, flash=flash)
+    if erase is not None:
+        a.erase = erase
     # DEV is the beside-checkouts fallback (sibling()): point it at the
     # stand-in, so a real tsesp checkout beside the repository under test
     # can't leak into a "no checkout" case.
@@ -571,6 +575,26 @@ class BuildFlash(unittest.TestCase):
         self.assertIsNone(handed.image)
         self.assertIsNone(handed.factory)
         self.assertIsNone(handed.baud)
+
+    def test_build_flash_erase_flag_is_preserved_and_offered(self):
+        # Scenario: `tk build psram --flash s3-1 --erase` erases the whole
+        # flash before flashing, so the build parser must offer --erase
+        # and cmd_build must pass its value through to cmd_flash, not
+        # reset it to the no-erase default.
+        with tempfile.TemporaryDirectory() as d:
+            api = os.path.join(d, 'TesserAPI')
+            flash_calls = []
+            commands, code, _err, _pinned = run_cmd_build_result(
+                d, {'TESSERAPI_PATH': api}, flash='s3-1', flash_calls=flash_calls,
+                erase=True)
+            self.assertEqual(code, 0)
+            self.assertEqual(len(flash_calls), 1, 'cmd_build flashes once')
+        self.assertTrue(flash_calls[0].erase)  # not reset to the default
+        help_out = subprocess.run([sys.executable, TK_PY, 'build', '--help'],
+                                  capture_output=True, text=True)
+        self.assertEqual(help_out.returncode, 0, help_out.stderr)
+        self.assertIn('--erase', help_out.stdout)
+        self.assertIn('--flash', help_out.stdout)
 
 
 def run_syntax(d, cmake_args, files=('a.cpp',)):

@@ -2460,6 +2460,8 @@ def main():
                    help='any sdkconfig option, e.g. --config CONFIG_TESSERKIT_MDNS_NONE=y (repeatable); '
                         'tk says if Kconfig changed it')
     p.add_argument('--flash', metavar='BOARD', help='then flash it on BOARD and wait for it')
+    p.add_argument('--erase', action='store_true',
+                   help='with --flash: erase the whole flash first (the settings too)')
     p.add_argument('-v', '--verbose', action='store_true', help='show idf.py\'s output (else only on failure)')
     p.set_defaults(fn=cmd_build)
 
