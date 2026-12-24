@@ -287,6 +287,32 @@ TEST(device_sys_tree) {
     CHECK_EQ(at(s.body, "children/sys/children/coredump/type"), "\"file\"");
 }
 
+// An application's own /sys node, declared through dev.sys() before
+// begin() (docs/DESIGN.md section 3.1): a persisted value declared that
+// way must be readable at /sys/<name> after begin(), and a second device
+// on the same storage must find the value it saved restored. Copied from
+// settings_on_the_filesystem (test/settings_cases.h:78), which declares
+// a persisted value before begin() and checks the next boot.
+TEST(device_sys_before_begin_restores) {
+    rig::Rig r;
+    int mine = 3;
+    r.dev.sys().value("mine", mine).persist();  // before begin()
+    CHECK(r.dev.begin());
+    CHECK_EQ(r.value("/sys/mine"), "3");
+    CHECK_EQ(r.set("/sys/mine", "7").status, Status::Ok);
+    r.run(2500);  // the save is debounced
+    CHECK_EQ(mine, 7);
+    CHECK(r.storage.records["sys"].find("\"mine\":7") != std::string::npos);
+    // The second device on the same storage finds the saved value.
+    rig::Rig next;
+    next.dev.storage(r.storage);
+    int restored = 3;
+    next.dev.sys().value("mine", restored).persist();
+    CHECK(next.dev.begin());
+    CHECK_EQ(next.value("/sys/mine"), "7");
+    CHECK_EQ(restored, 7);
+}
+
 TEST(device_optional_status_values) {
     SysRig r(false);
     r.fake.core.boot.psram = true;

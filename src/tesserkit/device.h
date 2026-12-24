@@ -216,7 +216,13 @@ public:
 
     tesser::Api& api() { return api_; }
     // The /sys object, for an application's own system-level nodes.
-    tesser::Object& sys() { return *sys_; }
+    // Created on first use, so nodes can be declared before begin();
+    // begin() then adopts the same object (api_.object() returns the
+    // existing child).
+    tesser::Object& sys() {
+        if (!sys_) sys_ = &api_.object("sys");
+        return *sys_;
+    }
     const char* label() const { return label_; }
     // The device's name: the one the user gave it (/sys/name), else the
     // default name. It is the root's label, which TesserUI shows as the
