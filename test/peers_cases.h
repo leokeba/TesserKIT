@@ -783,6 +783,49 @@ TEST(peers_sign_in_with_an_account) {
     CHECK_EQ(r.writeSecret(), Status::Ok);
 }
 
+// A backup must not clone the fleet's passwords: neither the account's
+// password nor a declared device's password belongs in persistedState(),
+// even though both records are stored on this device.
+TEST(peers_backups_leave_out_passwords) {
+    AccountsRig r;
+    r.start();
+    r.run(1000);
+    CHECK_EQ(r.writeSecret(), Status::Unauthorized);  // peerAccess only
+    CHECK_EQ(r.status("signIn"), "\"\"");
+    CHECK_EQ(r.set("/sys/peers/account", "{\"name\": \"show\", \"password\": \"pw\"}").status, Status::Ok);
+    CHECK_EQ(r.value("/sys/peers/account/password"), "null");  // a secret
+    r.run(1000);
+    CHECK_EQ(r.logins, 1);
+    CHECK_EQ(r.status("signIn"), "\"signed in as show\"");
+    CHECK_EQ(r.writeSecret(), Status::Ok);
+    r.run(1000);
+    CHECK_EQ(r.status("access"), "\"admin\"");
+    CHECK(r.secret);
+
+    // The node revokes the token: refused, signed in again (not at once:
+    // the token was given less than 30 s ago).
+    r.token = 2;
+    r.peer->endpoint().forgetPeer(r.self);  // it forgets this device's token too
+    CHECK_EQ(r.writeSecret(), Status::Unauthorized);
+    r.run(2000);
+    CHECK_EQ(r.status("signIn"), "\"token refused\"");
+    r.run(30000);
+    CHECK_EQ(r.logins, 2);
+    CHECK_EQ(r.status("signIn"), "\"signed in as show\"");
+    CHECK_EQ(r.writeSecret(), Status::Ok);
+
+    // Both passwords are stored, but neither belongs in a backup: the
+    // account's and a declared device's records stay, their passwords go.
+    CHECK_EQ(r.set("/sys/peers/nodes", "[{\"id\": \"10521c75f37c\", \"user\": \"show\", \"password\": \"device-pw\"}]")
+                 .status,
+             Status::Ok);
+    std::string backup = r.dev.api().persistedState();
+    CHECK(backup.find("\"pw\"") == std::string::npos);
+    CHECK(backup.find("\"device-pw\"") == std::string::npos);
+    CHECK(backup.find("\"show\"") != std::string::npos);
+    CHECK(backup.find("10521c75f37c") != std::string::npos);
+}
+
 TEST(peers_wrong_password_isnt_retried) {
     AccountsRig r;
     r.peers.account("show", "nope");
