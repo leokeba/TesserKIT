@@ -243,6 +243,7 @@ struct Wifi : tesserkit::Wifi {
     int resultsRead = 0;      // scanResults() calls: the platform frees its list then
     int scans = 0;
     uint8_t scanChannel = 0;             // the last scan's channel: 0, every channel
+    bool showHidden = false;             // the last scan was a single-channel one (show_hidden)
     std::vector<uint8_t> scanned;        // each scan's channel, in order: 0, every channel
     bool connectSilent = false;  // connections that never answer
     bool connectFails = false;   // next connect() returns false (no event), then clears itself

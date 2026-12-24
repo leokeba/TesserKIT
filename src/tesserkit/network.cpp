@@ -432,7 +432,7 @@ void Network::describe(tesser::Object& o) {
                          .ui("suggest", "scan");
     // The last scan's access points, where a network's BSSID is picked
     // from (TesserUI's ui.options).
-    apsNode_ = &w.list("accessPoints", lastScan_,
+    apsNode_ = &w.list("accessPoints", apsScan_,
                        [](tesser::Object& e, ScanResult& r) {
                            e.value("bssid", [&r] { return formatMac(r.bssid); }).label("BSSID");
                            e.value("ssid", static_cast<const std::string&>(r.ssid)).label("Network");
@@ -630,10 +630,10 @@ StaConfig Network::config(const WifiNetwork& n, bool warn) const {
     c.ssid = n.ssid;
     c.password = n.password;
     // Its access point only, when the last scan heard it (on the locked
-    // channel) or heard nothing (a hidden network); otherwise any, rather
-    // than not joining at all. With a channel lock, any is the strongest
-    // there, pinned, so the driver can't take one elsewhere; so it is
-    // beside a service that needs the station awake, where the driver is
+    // channel, or by BSSID for a hidden network) or heard nothing; otherwise
+    // any, rather than not joining at all. With a channel lock, any is the
+    // strongest there, pinned, so the driver can't take one elsewhere; so it
+    // is beside a service that needs the station awake, where the driver is
     // given the channel too and takes the first access point it finds there.
     uint8_t b[6];
     bool awake = dev_.stationAwake();
@@ -655,16 +655,24 @@ StaConfig Network::config(const WifiNetwork& n, bool warn) const {
 const ScanResult* Network::strongest(const WifiNetwork& n, const uint8_t* pin) const {
     const ScanResult* best = nullptr;
     for (const ScanResult& r : lastScan_) {
-        if (r.ssid != n.ssid || (lock_.channel && r.channel != lock_.channel)) continue;
-        if (pin && memcmp(r.bssid, pin, sizeof(r.bssid)) != 0) continue;
+        if (lock_.channel && r.channel != lock_.channel) continue;
+        // A hidden network's record has an empty SSID, so a pin matches
+        // by BSSID alone; without a pin an empty SSID names nothing.
+        if (pin ? (memcmp(r.bssid, pin, sizeof(r.bssid)) != 0 || (!r.ssid.empty() && r.ssid != n.ssid))
+                : r.ssid != n.ssid) {
+            continue;
+        }
         if (!best || r.rssi > best->rssi) best = &r;
     }
     return best;
 }
 
 bool Network::heard(const WifiNetwork& n) const {
+    uint8_t b[6];
+    bool pinned = n.bssid[0] && parseMac(n.bssid, b);
     for (const ScanResult& r : lastScan_) {
-        if (r.ssid == n.ssid) return true;
+        // As in strongest(): a pinned hidden network is heard by its BSSID.
+        if (r.ssid == n.ssid || (pinned && r.ssid.empty() && memcmp(r.bssid, b, sizeof(b)) == 0)) return true;
     }
     return false;
 }
@@ -758,6 +766,11 @@ void Network::scanDone(const std::vector<ScanResult>& results, uint32_t nowMs) {
     scanWasSplit_ = false;
     gathered_.clear();
     lastScan_ = results;
+    // The listings show named networks only: a hidden network's record
+    // has an empty SSID (its BSSID and channel stay in lastScan_).
+    apsScan_.clear();
+    for (const ScanResult& r : results)
+        if (!r.ssid.empty()) apsScan_.push_back(r);
     apsNode_->changed();
     // Where the strongest saved network is: the nodes that joined it are on
     // its channel, and an access point that comes up instead goes there too.
@@ -774,8 +787,10 @@ void Network::scanDone(const std::vector<ScanResult>& results, uint32_t nowMs) {
     }
     if (saved && saved->channel && !stays) heardChannel_ = saved->channel;
     // One entry per network, strongest first, with its access points.
+    // Hidden records (empty SSID) are not entries: a name can't be shown.
     std::vector<std::vector<const ScanResult*>> groups;
     for (const ScanResult& r : results) {
+        if (r.ssid.empty()) continue;
         bool found = false;
         for (auto& g : groups) {
             if (g[0]->ssid != r.ssid) continue;
@@ -843,8 +858,8 @@ void Network::scanDone(const std::vector<ScanResult>& results, uint32_t nowMs) {
     }
     // Saved networks in range, strongest first (on the locked channel; a
     // lock that only prefers it takes any channel when none is heard
-    // there); if none is, every saved network in order (hidden ones don't
-    // show in scans), but those a strict lock keeps away.
+    // there); if none is, every saved network in order (a hidden one
+    // shows only by its pinned BSSID), but those a strict lock keeps away.
     candidates_.clear();
     std::vector<int> rssi;  // of each candidate, kept sorted strongest first (a few at most)
     for (int pass = lock_.channel ? 0 : 1; pass < 2 && candidates_.empty(); pass++) {
@@ -853,7 +868,13 @@ void Network::scanDone(const std::vector<ScanResult>& results, uint32_t nowMs) {
             StaConfig c = config(n);
             int best = -1000;
             for (const ScanResult& r : results) {
-                if (r.ssid != n.ssid || r.rssi <= best || (!pass && r.channel != lock_.channel)) continue;
+                // A pinned hidden network is heard by its BSSID, with an
+                // empty SSID: the BSSID filter below keeps it to the pin,
+                // and an empty SSID with no pin heard names nothing.
+                if ((r.ssid != n.ssid && !(r.ssid.empty() && c.bssidSet)) || r.rssi <= best ||
+                    (!pass && r.channel != lock_.channel)) {
+                    continue;
+                }
                 if (c.bssidSet && memcmp(r.bssid, c.bssid, sizeof(c.bssid)) != 0) continue;
                 best = r.rssi;
             }
@@ -896,7 +917,8 @@ void Network::announceChannel(const WifiNetwork& n) {
     // network the last scan heard; not heard, a strictly locked channel.
     const ScanResult* best = nullptr;
     for (const ScanResult& r : lastScan_) {
-        if (r.ssid != n.ssid) continue;
+        // A hidden network's record is empty-SSIDs, kept to its pin.
+        if (r.ssid != n.ssid && !(r.ssid.empty() && current_.bssidSet)) continue;
         if (current_.bssidSet && memcmp(r.bssid, current_.bssid, sizeof(current_.bssid)) != 0) continue;
         if (!best || r.rssi > best->rssi) best = &r;
     }

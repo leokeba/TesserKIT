@@ -87,6 +87,10 @@ public:
     bool scan(uint8_t channel) override {
         wifi_scan_config_t config = {};
         config.channel = channel;  // one channel: 5.3+ and 6.x alike
+        // Hidden networks too: the driver returns them with an empty SSID,
+        // which Network matches to a pinned network by BSSID
+        // (docs/DESIGN.md §5.2).
+        config.show_hidden = true;
         return esp_wifi_scan_start(&config, false) == ESP_OK;
     }
 
@@ -114,7 +118,9 @@ public:
         for (uint16_t i = 0; i < n; i++) {
             const wifi_ap_record_t& r = records[i];
             std::string ssid(reinterpret_cast<const char*>(r.ssid), strnlen(reinterpret_cast<const char*>(r.ssid), 32));
-            if (ssid.empty()) continue;
+            // An empty SSID is a hidden network (only show_hidden scans
+            // return them): keep it, by BSSID and channel, for a pinned
+            // network to match. Network keeps it out of the listings.
             ScanResult s;
             s.ssid = std::move(ssid);
             memcpy(s.bssid, r.bssid, sizeof(s.bssid));

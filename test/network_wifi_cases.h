@@ -551,6 +551,42 @@ TEST(network_split_scan_joins_with_the_heard_channel) {
     CHECK_EQ(r.fake.wifi.last.channel, static_cast<uint8_t>(11));
 }
 
+// A hidden network pinned to its access point: the single-channel scans
+// hear it with an empty SSID, matched by BSSID, so the first gather joins
+// it on its heard channel, with no all-channel attempt.
+TEST(network_split_scan_joins_hidden_pinned_from_the_gather) {
+    AwakeRig r;
+    r.air("Hidden", "password1", -50, 11);
+    r.fake.wifi.air.back().hidden = true;
+    r.fake.wifi.air.back().bssid[5] = 0x24;
+    r.net.defaultNetwork("Hidden", "password1");
+    CHECK(r.dev.begin());
+    CHECK_EQ(r.set("/sys/network/wifi/networks/Hidden/bssid", "\"10:11:12:13:14:24\"").status, Status::Ok);
+    r.run(5000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.fake.wifi.connects, 1);
+    CHECK_EQ(r.fake.wifi.last.channel, static_cast<uint8_t>(11));
+    CHECK(r.fake.wifi.last.bssidSet);
+    CHECK_EQ(r.fake.wifi.last.bssid[5], static_cast<uint8_t>(0x24));
+    CHECK_EQ(r.fake.wifi.scans, 13);  // one gather, no rescan
+}
+
+// An unpinned hidden network is not named by any scan record, so beside a
+// service that needs the station awake it still joins by the all-channel
+// attempt (the unheard cadence, kUnheardEvery): the first round tries it.
+TEST(network_split_scan_joins_unpinned_hidden_by_attempt) {
+    AwakeRig r;
+    r.air("Hidden", "password1", -50, 11);
+    r.fake.wifi.air.back().hidden = true;
+    r.net.defaultNetwork("Hidden", "password1");
+    CHECK(r.dev.begin());
+    r.run(5000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.fake.wifi.connects, 1);
+    CHECK_EQ(r.fake.wifi.last.channel, static_cast<uint8_t>(0));  // no channel heard
+    CHECK(!r.fake.wifi.last.bssidSet);
+}
+
 // A pin on a later channel: the stronger access point on channel 3 is
 // heard first, but the gathered scan's pin rule joins the pinned one on
 // channel 11, not the first channel's.

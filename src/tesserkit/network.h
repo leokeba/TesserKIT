@@ -287,7 +287,8 @@ private:
     std::vector<std::string> candidates_;
     size_t candidate_ = 0;
     StaConfig current_;  // the network being joined or joined
-    std::vector<ScanResult> lastScan_;  // the last scan's results
+    std::vector<ScanResult> lastScan_;  // the last scan's results, hidden ones included (empty SSID)
+    std::vector<ScanResult> apsScan_;  // lastScan_ without the empty-SSID (hidden) records, for accessPoints
     bool scanning_ = false;   // a scan slice is in flight (one channel, in a split scan)
     bool splitScan_ = false;  // gathering channel by channel, between slices too
     bool scanWasSplit_ = false;  // the scan scanDone() is finishing was split

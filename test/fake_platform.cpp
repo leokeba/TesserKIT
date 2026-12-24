@@ -108,6 +108,7 @@ bool Wifi::scan() {
     scans++;
     scanned.push_back(0);
     scanChannel = 0;
+    showHidden = false;
     if (!scanStarts) return false;
     if (!scanSilent) post(Event::Type::ScanDone);
     return true;
@@ -117,6 +118,7 @@ bool Wifi::scan(uint8_t channel) {
     scans++;
     scanned.push_back(channel);
     scanChannel = channel;
+    showHidden = true;  // the ESP platform's single-channel scan: show_hidden
     if (!scanStarts) return false;
     if (!scanSilent) post(Event::Type::ScanDone);
     return true;
@@ -126,14 +128,16 @@ std::vector<tesserkit::ScanResult> Wifi::scanResults() {
     resultsRead++;
     std::vector<tesserkit::ScanResult> out;
     for (Air& a : air) {
-        if (a.hidden) continue;
+        // A hidden network is heard only by a show_hidden scan, and then
+        // with an empty SSID, as the driver returns it.
+        if (a.hidden && !showHidden) continue;
         if (scanChannel && a.channel != scanChannel) continue;
         if (a.missed > 0) {
             a.missed--;
             continue;
         }
         tesserkit::ScanResult r;
-        r.ssid = a.ssid;
+        r.ssid = a.hidden ? std::string() : a.ssid;
         memcpy(r.bssid, a.bssid, sizeof(r.bssid));
         r.rssi = a.rssi;
         r.channel = a.channel;
