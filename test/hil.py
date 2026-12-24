@@ -887,6 +887,10 @@ def suite(name, cmd, boards, floors, work, restart_after=None):
     passed = sum(l.startswith('PASS') for l in lines)
     failed = sum(l.startswith('FAIL') for l in lines)
     log(f'== {name}: exit {rc}, {passed} passed, {failed} failed ({logf})')
+    lost = sum(1 for l in lines if l.startswith('  POST ')
+               and ('asked again' in l or 'no reply, but it restarted' in l))
+    if lost:
+        log(f'  {lost} replies lost')
     for line in text.splitlines():
         if line.startswith('FAIL') or line.startswith('SKIP'):
             log('  ' + line)

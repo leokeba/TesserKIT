@@ -534,6 +534,39 @@ class HilMain(unittest.TestCase):
                 setattr(hil, name, fn)
         self.assertIn('  ' + fail_line, out.getvalue())  # the whole line, `after:` probe included
 
+    def test_suite_counts_lost_replies(self):
+        # Scenario: a suite's log holds one lost reply of each kind
+        # e2e_http prints — a set_value() POST timed out and was asked again,
+        # and a restart() POST with no reply that still restarted the board.
+        # suite()'s summary must count them in one line, `  2 replies lost`,
+        # right after the `== <suite>: exit ...` line, so a board that starts
+        # dropping replies is visible in the run's output, not only in the
+        # suite log.
+        saved = {name: getattr(hil, name) for name in ('run', 'check_heap')}
+
+        def fake_run(cmd, out=None, **kw):
+            with open(out, 'w') as f:
+                f.write('PASS x\n')
+                f.write('  POST /led/on: timed out, asked again\n')
+                f.write('  POST /sys/restart: no reply, but it restarted (timed out; 3.0 s after the request: uptime 1 s, reset software)\n')
+            return 0
+
+        hil.run = fake_run
+        hil.check_heap = lambda boards, floors, after: None
+        out = io.StringIO()
+        try:
+            hil.suite = self._saved['suite']  # the real one, not setUp's stub
+            board = {'name': 'P', 'url': 'http://127.0.0.1:9', 'build': 'classic'}
+            with contextlib.redirect_stdout(out):
+                hil.suite('device', ['true'], [board], lambda b: 8192, self.tmp.name)
+        finally:
+            for name, fn in saved.items():
+                setattr(hil, name, fn)
+        text = out.getvalue()
+        self.assertIn('== device: exit 0, 1 passed, 0 failed', text)
+        self.assertIn('  2 replies lost', text)  # one of each kind, counted once each
+        self.assertLess(text.index('== device:'), text.index('  2 replies lost'))
+
     def test_ota_without_a_peer_skips(self):
         # Scenario: the boards file holds a gateway but no peer (the ota
         # suite runs against the peer board), and hil runs with --only ota.
