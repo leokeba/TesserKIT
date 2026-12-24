@@ -567,6 +567,33 @@ class HilMain(unittest.TestCase):
         self.assertIn('  2 replies lost', text)  # one of each kind, counted once each
         self.assertLess(text.index('== device:'), text.index('  2 replies lost'))
 
+    def test_suite_counts_no_lost_replies_when_none(self):
+        # Scenario: a suite's log holds no lost-reply lines — its POSTs all
+        # answered (including a POST line without either marker). suite()'s
+        # summary must print no `replies lost` line: the count is only
+        # reported when there is something to notice.
+        saved = {name: getattr(hil, name) for name in ('run', 'check_heap')}
+
+        def fake_run(cmd, out=None, **kw):
+            with open(out, 'w') as f:
+                f.write('PASS x\n')
+                f.write('  POST /led/on: 200\n')
+            return 0
+
+        hil.run = fake_run
+        hil.check_heap = lambda boards, floors, after: None
+        out = io.StringIO()
+        try:
+            hil.suite = self._saved['suite']  # the real one, not setUp's stub
+            board = {'name': 'P', 'url': 'http://127.0.0.1:9', 'build': 'classic'}
+            with contextlib.redirect_stdout(out):
+                hil.suite('device', ['true'], [board], lambda b: 8192, self.tmp.name)
+        finally:
+            for name, fn in saved.items():
+                setattr(hil, name, fn)
+        self.assertIn('== device: exit 0, 1 passed, 0 failed', out.getvalue())
+        self.assertNotIn('replies lost', out.getvalue())
+
     def test_ota_without_a_peer_skips(self):
         # Scenario: the boards file holds a gateway but no peer (the ota
         # suite runs against the peer board), and hil runs with --only ota.
