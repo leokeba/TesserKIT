@@ -157,6 +157,11 @@ bool Wifi::connect(const tesserkit::StaConfig& c) {
     for (Air& a : air) {
         if (a.ssid != c.ssid) continue;
         if (c.bssidSet && memcmp(a.bssid, c.bssid, sizeof(a.bssid)) != 0) continue;
+        // Given a channel, ESP-IDF's fast scan: the first one found there.
+        if (c.channel && a.channel == c.channel) {
+            best = &a;
+            break;
+        }
         if (!best || a.rssi > best->rssi) best = &a;
     }
     if (best) {

@@ -629,25 +629,26 @@ StaConfig Network::config(const WifiNetwork& n, bool warn) const {
     static_cast<IpConfig&>(c) = ipConfig(n.ip, warn ? what.c_str() : nullptr);
     c.ssid = n.ssid;
     c.password = n.password;
-    if (lock_.strict) c.channel = lock_.channel;
-    else if (const ScanResult* heard = strongest(n, nullptr)) {
-        // Heard: the driver scans only this channel, instead of every
-        // channel again (a split scan's gather already visited them).
-        c.channel = heard->channel;
-    }
     // Its access point only, when the last scan heard it (on the locked
     // channel) or heard nothing (a hidden network); otherwise any, rather
     // than not joining at all. With a channel lock, any is the strongest
-    // there, pinned, so the driver can't take one elsewhere.
+    // there, pinned, so the driver can't take one elsewhere; so it is
+    // beside a service that needs the station awake, where the driver is
+    // given the channel too and takes the first access point it finds there.
     uint8_t b[6];
+    bool awake = dev_.stationAwake();
     const ScanResult* r = nullptr;
-    if (n.bssid[0] && parseMac(n.bssid, b) && (lastScan_.empty() || strongest(n, b))) {
+    if (n.bssid[0] && parseMac(n.bssid, b) && ((r = strongest(n, b)) || lastScan_.empty())) {
         c.bssidSet = true;
         memcpy(c.bssid, b, sizeof(b));
-    } else if (lock_.channel && (r = strongest(n, nullptr))) {
+    } else if ((lock_.channel || awake) && (r = strongest(n, nullptr))) {
         c.bssidSet = true;
         memcpy(c.bssid, r->bssid, sizeof(c.bssid));
     }
+    // The channel of the access point asked for: the driver looks there
+    // first, rather than scan every channel again after a split scan.
+    if (lock_.strict) c.channel = lock_.channel;
+    else if (awake && r) c.channel = r->channel;
     return c;
 }
 
@@ -1083,7 +1084,7 @@ void Network::event(const Event& e) {
             break;
         case Event::Type::StaDisconnected:
             if (static_cast<StaReason>(e.value) == StaReason::Left) break;
-            if (sta_ == Sta::Scanning && (scanning_ || splitScan_)) {
+            if (sta_ == Sta::Scanning && splitScan_) {
                 // A disconnect mid-scan: the gather is partial, so the
                 // scan's rules must not read it. Start the round again
                 // from the first channel.

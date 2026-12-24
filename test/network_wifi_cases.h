@@ -569,8 +569,37 @@ TEST(network_split_scan_pin_on_a_later_channel) {
     CHECK(r.net.connected());
     CHECK(r.fake.wifi.last.bssidSet);
     CHECK_EQ(r.fake.wifi.last.bssid[5], static_cast<uint8_t>(0x24));
+    CHECK_EQ(r.fake.wifi.last.channel, static_cast<uint8_t>(11));  // the pinned one's, not the strongest's
     CHECK_EQ(r.value("/sys/network/wifi/status/bssid"), "\"10:11:12:13:14:24\"");
     CHECK_EQ(r.fake.wifi.scanned.size(), size_t(26));  // two gathered scans, no rescan
+}
+
+// Two access points on one channel: the driver, given a channel, takes the
+// first it finds there, so Network asks for the strongest by its address.
+TEST(network_split_scan_asks_for_the_strongest_access_point) {
+    AwakeRig r;
+    r.air("Home", "password1", -80, 6);
+    r.fake.wifi.air.back().bssid[5] = 0x40;
+    r.air("Home", "password1", -50, 6);
+    r.fake.wifi.air.back().bssid[5] = 0x24;
+    r.net.defaultNetwork("Home", "password1");
+    CHECK(r.dev.begin());
+    r.run(5000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.fake.wifi.last.channel, static_cast<uint8_t>(6));
+    CHECK_EQ(r.value("/sys/network/wifi/status/bssid"), "\"10:11:12:13:14:24\"");
+}
+
+// Without such a service the driver chooses, over every channel, as before.
+TEST(network_join_without_station_awake_leaves_the_channel_to_the_driver) {
+    NetRig r;
+    r.air("Home", "password1", -50, 11);
+    r.net.defaultNetwork("Home", "password1");
+    CHECK(r.dev.begin());
+    r.run(1000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.fake.wifi.last.channel, static_cast<uint8_t>(0));
+    CHECK(!r.fake.wifi.last.bssidSet);
 }
 
 // A disconnect while a gathered scan runs discards the partial gather:
