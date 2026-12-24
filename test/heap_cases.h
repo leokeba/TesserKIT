@@ -75,11 +75,22 @@ size_t download(rig::Rig& r, const char* path, std::string_view filename = {}) {
 // what is left.
 TEST(heap_cap_catches_an_overrun) {
     std::string before(4000, 'b');  // allocated before: freeing it gives nothing back
+    // Warm the accountant's lock before the cap starts: with TESSER_LOCK_CHECK
+    // on, Mutex::locked() emplaces into its registry on the first ranked lock
+    // and never shrinks, so doing that first lock inside the cap would count
+    // its 16 bytes against the heap this case measures.
+    (void)tesser::unsettledBytes();
     {
         alloccap::Heap h(8192, 1024);
         before = std::string();
         CHECK_EQ(h.live(), 0);
         char* small = new char[4000];
+        // Volatile write/read back: a plain byte the compiler can prove, so
+        // -O2 deletes the allocation and delete[] pair; volatile accesses
+        // must happen on real memory.
+        volatile char* v = small;
+        v[0] = 'x';
+        CHECK(v[0] == 'x');
         CHECK(h.live() >= 4000);
         CHECK(tesser::freeHeap() <= 8192 - 4000);
         CHECK(!tesser::reserveBytes(6000));  // refused: the floor kept
@@ -87,6 +98,9 @@ TEST(heap_cap_catches_an_overrun) {
         CHECK_EQ(h.live(), 0);
         CHECK(h.overruns().empty());
         char* big = new char[10000];  // what aborts on ESP-IDF
+        volatile char* bv = big;  // observable, as for `small`: -O2 keeps it
+        bv[0] = 'x';
+        CHECK(bv[0] == 'x');
         delete[] big;
         std::vector<alloccap::Overrun> o = h.overruns();
         CHECK_EQ(o.size(), size_t(1));
