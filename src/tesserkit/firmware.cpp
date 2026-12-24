@@ -557,7 +557,7 @@ void Firmware::describe(tesser::Object& o) {
              if (!c.isOk()) return c.status;
              setState(FirmwareState::Rebooting);
              dev.updating(true);
-             dev.restartIn(500);
+             dev.restartIn(Device::kReplyMs);
              return Status::Ok;
          })
             .label("Roll back")
@@ -652,7 +652,7 @@ void Firmware::installed() {
     progress_ = 100;
     progressNode_->changed();
     setState(FirmwareState::Rebooting);
-    dev_.restartIn(500);  // after the reply
+    dev_.restartIn(Device::kReplyMs);
 }
 
 Check Firmware::download(const std::string& url) {

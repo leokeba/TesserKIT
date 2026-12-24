@@ -209,9 +209,9 @@ class Device:
 def restart(dev, timeout=None, wait=60):
     """(ok, detail): POST /sys/restart, answered 200, or carried out.
 
-    The device restarts 500 ms after it answers, and TCP sends a lost segment
-    again only after a second or more: one segment lost on the way and the
-    reply never comes, however long the wait (measured 2026-12-24). So a
+    The device restarts 2 s after it answers (500 ms until 2026-12-24), and
+    TCP sends a lost segment again only after a second or more: a segment lost
+    twice, or older firmware, and the reply never comes, however long the wait. So a
     request that times out is settled by /sys/status, within `wait` s: a boot
     since the request, by software. Anything else is a FAIL line and False."""
     t = time.time()

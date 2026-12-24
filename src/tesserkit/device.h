@@ -332,6 +332,10 @@ public:
     // (the debounce's, or one waiting for memory), tried again every 250 ms.
     void restartIn(uint32_t ms);
     static constexpr uint32_t kRestartWaitMs = 3000;
+    // For a restart that answers a client first: TCP sends a lost segment
+    // again only after about a second, and the reply has to leave before the
+    // device does.
+    static constexpr uint32_t kReplyMs = 2000;
     // Erases the persisted state, then restarts. Thread-safe: the erase runs
     // in the device's task at its next loop (services' factoryReset()
     // included), so an action calling this replies first.

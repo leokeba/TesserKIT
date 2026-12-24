@@ -69,7 +69,7 @@ TEST(backup_restore) {
     CHECK_EQ(r.value("/sys/time/tz"), "\"EST5EDT\"");
     CHECK_EQ(r.storage.records.count("app"), 1u);  // saved at once
     CHECK(r.storage.records["sys"].find("woodstove") != std::string::npos);
-    r.run(900);
+    r.run(1900);
     CHECK_EQ(r.fake.core.restarts, 0);
     r.run(200);
     CHECK_EQ(r.fake.core.restarts, 1);

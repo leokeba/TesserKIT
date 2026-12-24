@@ -286,7 +286,7 @@ def test_mqtt(dev, host, port):
         # between is the broker's choice (a session taken over).
         t = time.time()
         e2e.restart(dev)  # a FAIL line if it didn't
-        sleep(3)
+        sleep(5)
         check('mqtt_online_after_restart', b.wait(pre + '/status', 'online', since=t, timeout=60) == 'online',
               b.last(pre + '/status'))
         mqtt_end(dev, token)

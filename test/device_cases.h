@@ -305,7 +305,7 @@ TEST(device_restart_after_the_reply) {
     CHECK(r.dev.begin());
     rig::Reply rep = r.set("/sys/restart");
     CHECK_EQ(rep.status, Status::Ok);
-    r.run(400);
+    r.run(1900);
     CHECK_EQ(r.fake.core.restarts, 0);
     r.run(200);
     CHECK_EQ(r.fake.core.restarts, 1);
@@ -321,7 +321,7 @@ TEST(device_restart_deauths_before_restarting) {
     CHECK(r.dev.begin());
     rig::Reply rep = r.set("/sys/restart");
     CHECK_EQ(rep.status, Status::Ok);
-    r.run(600);
+    r.run(2100);
     CHECK_EQ(r.fake.core.restarts, 1);
     CHECK_EQ(r.fake.core.deauths, 1);
     CHECK(r.fake.core.deauthBeforeRestart);
@@ -378,7 +378,7 @@ TEST(device_restart_saves_pending_changes) {
     CHECK(r.dev.begin());
     r.set("/sys/time/tz", "\"EST5EDT\"");
     r.set("/sys/restart");
-    r.run(600);
+    r.run(2100);
     CHECK_EQ(r.fake.core.restarts, 1);
     CHECK(r.storage.records["sys"].find("EST5EDT") != std::string::npos);
 }

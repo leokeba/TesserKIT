@@ -267,7 +267,8 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
 
 - Values that only change at boot (chip, flash, idf) are constants: zero cost per read.
 - Watched values (heap, uptime, temperature) are sampled only while someone is subscribed (TesserAPI §11), so a UI chart (TesserUI §7.7) replaces ESP32-sveltekit's analytics service and its device-side history.
-- `restart` answers first, then restarts after 500 ms, so the client sees the reply.
+- `restart` answers first, then restarts after 2 s (`Device::kReplyMs`), so the client sees the reply even when its first TCP segment is lost and sent again after about a second (500 ms until 2026-12-24: the reply never came).
+  A firmware's installation, its rollback and a settings restore wait the same.
 - **Every restart** (`dev.restartIn()`: `restart`, an update, a restore, the factory reset) saves what the persistence's debounce still holds first, and waits, at most 3 s past the time asked (`Device::kRestartWaitMs`), for what it would lose: a service's work in flight (`Service::busy()`: Auth's password hashes, §5.7) and a save that failed (no memory), tried again every 250 ms since each try rewrites every record.
   Past 3 s it restarts anyway, with a warning.
   Until 2026-10-27 it restarted at once, losing such a change.
@@ -1884,7 +1885,7 @@ CI enforces the room left in the app partition (§13: every release's image leav
   Of its 281 resident nodes, 256 have TesserAPI's `NodeMeta` (40 B), 251 a `UiMeta` (16 B), and there are 283 hints (16 B each), every one its own allocation with its heap header: about 64 B for a node's first `.label()`.
   TesserKIT's task adds 8 KB of stack with pollers (6 KB without).
   The target stays: TesserAPI's slimmer metadata (one allocation of about 24 B per node, flag hints as bits, rare fields apart, hints in tables that can stay in flash) would give back 9 KB, 12–15 KB with the tables. *(later)* Measured again then, as the free heap before and after `begin()` attaches the services.
-- **Flash nothing uses** (2026-10-22, ESP32; NowTP 0.6 had just taken `full` under CI's 16 KB gate): the full example turns off the soft-AP's WPA3 (SAE) and Enhanced Open (OWE) support (`CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=n`, `CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_SOFTAP=n`), 7.6 KB: Network's access point is open or WPA2, and the station keeps WPA3; and NimBLE logs its errors only (`CONFIG_BT_NIMBLE_LOG_LEVEL_ERROR`), 8.9 KB: its info lines were compiled in whatever the console's level.
+- **Flash nothing uses** (2026-10-22, ESP32; NowTP 0.6 had just taken `full` under CI's 16 KB gate): the full example turns off the soft-AP's WPA3 (SAE) and Enhanced Open (OWE) support (`CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=n`, `CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_SOFTAP=n`), 7.6 KB: Network's access point is open or WPA2, and the station keeps WPA3; the station's SAE-PK (`CONFIG_ESP_WIFI_ENABLE_SAE_PK=n`, 2026-12-24), 5.3 KB: it joins such networks with ordinary WPA3, without checking the access point's public key; and NimBLE logs its errors only (`CONFIG_BT_NIMBLE_LOG_LEVEL_ERROR`), 8.9 KB: its info lines were compiled in whatever the console's level.
   Applications can do the same.
 - **The full example's room:** with every service it outgrew its 1.75 MB slot's 16 KB margin on the classic ESP32 and the ESP32-S3 (CI, 2026-10-15: 14.9 and 14.0 KB free).
   Its sdkconfig makes assertions silent (`CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT`), which saves about 59 KB: a failed assert still panics with a backtrace and a core dump, whose address gives the file and line, but the console no longer prints them.

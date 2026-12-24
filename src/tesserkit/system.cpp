@@ -110,7 +110,7 @@ void System::describe(tesser::Object& o) {
             .ui("precision", 1);
     }
 
-    o.action("restart", [&dev] { dev.restartIn(500); })
+    o.action("restart", [&dev] { dev.restartIn(Device::kReplyMs); })
         .writeAccess(Access::Admin)
         .ui("confirm", "Restart the device?")
         .ui("style", "danger")

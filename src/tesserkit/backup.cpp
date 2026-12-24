@@ -69,7 +69,7 @@ Check Backup::restore(std::string_view text, std::vector<std::string>& skipped, 
     saved_ = s == Status::Ok;
     if (!saved_ && dev_.settingsWaiting().empty()) return Check::fail(s, "the settings couldn't be saved");
     if (!saved_) restart = false;
-    if (restart) dev_.restartIn(1000);
+    if (restart) dev_.restartIn(Device::kReplyMs);
     return Check::ok();
 }
 

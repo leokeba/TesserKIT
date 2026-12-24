@@ -203,7 +203,7 @@ def run_link_local(d, args):
     # 15 s for it, and the uptime says whether the device restarted.
     t0 = time.time()
     check('restart', *e2e.restart(d, timeout=15))
-    sleep(3)
+    sleep(5)  # it goes down 2 s after its reply, up to 3 s with the deauth
     st = wait_for('a link-local address again', lambda: (lambda s: s if eth_status_ok(s) else None)(
         d.value('/sys/network/ethernet/status')), timeout=60)
     check('restart_back', st, d.value('/sys/network/ethernet/status'))
@@ -279,7 +279,7 @@ def main():
     # A restart comes back over the cable.
     t0 = time.time()
     check('restart', *e2e.restart(d))
-    sleep(3)
+    sleep(5)
     up = wait_for('back over Ethernet', lambda: (d.value('/sys/network/ethernet/status') or {}).get('connected'),
                   timeout=40)
     check('restart_back', up, d.value('/sys/network/ethernet/status'))

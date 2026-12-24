@@ -122,13 +122,13 @@ class Loop:
 
     def restart(self):
         """POST /api/sys/restart; a timeout after it usually means the board
-        went down before answering. Verified 3 s later: a board still
+        went down before answering. Verified 5 s later: a board still
         answering with a long uptime did not restart -- reset it over the
         serial port (tk checks the MAC; --reset resets the CH340 board)."""
         t = time.time()
         status, _ = self.http("/api/sys/restart", method="POST", timeout=10)
         how = "posted" if status == 200 else f"post-status={status}"
-        time.sleep(3)
+        time.sleep(5)  # it goes down 2 s after its reply
         up = self.uptime_s()
         if up is not None and up > 60:
             self.say(f"  restart did not take (uptime {up} s, {how}): serial reset")

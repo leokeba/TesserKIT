@@ -42,7 +42,7 @@ TEST(firmware_upload_installs_and_restarts) {
     CHECK_EQ(r.value("/sys/firmware/progress"), "100");
     r.step();
     CHECK_EQ(r.dev.state(), State::Updating);
-    r.run(600);
+    r.run(2100);
     CHECK_EQ(r.fake.core.restarts, 1);
 }
 
@@ -116,7 +116,7 @@ TEST(firmware_download) {
     r.fake.core.runTasks();
     CHECK(r.fake.ota.installed == img);
     CHECK_EQ(r.fw.state(), FirmwareState::Rebooting);
-    r.run(600);
+    r.run(2100);
     CHECK_EQ(r.fake.core.restarts, 1);
 }
 
@@ -219,7 +219,7 @@ TEST(firmware_confirm_and_rollback_actions) {
     r.fake.ota.canRollBack = true;
     CHECK_EQ(r.set("/sys/firmware/rollback").status, Status::Ok);
     CHECK_EQ(r.fake.ota.rollbacks, 1);
-    r.run(600);
+    r.run(2100);
     CHECK_EQ(r.fake.core.restarts, 1);
 }
 
@@ -344,7 +344,7 @@ TEST(firmware_github_check_and_update) {
     r.fake.core.runTasks();
     CHECK(r.fake.ota.installed == img);
     CHECK_EQ(r.fw.state(), FirmwareState::Rebooting);
-    r.run(600);
+    r.run(2100);
     CHECK_EQ(r.fake.core.restarts, 1);
 }
 
