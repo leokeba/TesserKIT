@@ -74,7 +74,7 @@ Services are separate objects, given the device:
 tesserkit::Device dev("Heliostat");     // the device's label; hostname "heliostat-a67c"
 tesserkit::System sys(dev);              // /sys/status, restart, factory reset, core dump
 tesserkit::Network net(dev);             // /sys/network: Wi-Fi, access point, captive portal, mDNS
-tesserkit::Time clock(dev);              // /sys/time: SNTP, time zone, set from the browser
+tesserkit::Time timekeeper(dev);         // /sys/time: SNTP, time zone, set from the browser
 tesserkit::Firmware fw(dev);             // /sys/firmware: upload, update from a URL, rollback
 tesserkit::Backup backup(dev);           // /sys/backup: download and restore the settings
 
@@ -87,6 +87,7 @@ void loop() {}                           // nothing to do: TesserKIT runs in its
 
 - **Construction** declares nothing yet: services register with the device.
   `begin()` creates `/sys` (or adopts the one `dev.sys()` created on first use) and lets each service describe itself in registration order, then loads the persisted state, then starts the platform side of each service, then the transports.
+- **Names:** `timekeeper`, not `clock`: `clock`, `time`, `sleep` and `log` are C functions, and `nowtp` is a namespace, so a global of one of those names does not compile.
 - **The application's tree** is declared before `begin()`, so `load()` restores its persisted values with the services'.
   Nodes added after `begin()` need the API lock (TesserAPI §4.6).
 - **Options** (before `begin()`): `dev.hostname("helio")`, `dev.version("1.4.0")`, `dev.ui(false)` (headless: no page or bundle), `dev.httpPort(80)`, `dev.cors("*")`, `dev.task(false)` (the application calls `dev.loop()` itself), `dev.storage(storage)` (instead of NVS or Files' filesystem).
