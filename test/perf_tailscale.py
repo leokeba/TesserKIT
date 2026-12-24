@@ -10,8 +10,9 @@ connection measures the tunnel itself, with no file server in the way.
 Each round measures, 5 seconds each by default: raw TCP over the LAN,
 raw TCP over the tunnel, a file GET over the LAN and a file GET over
 the tunnel, starting on the other leg on alternate rounds. Then ping
-over each. Prints every round, the medians, /sys/tailscale/status
-queueDropped before and after, and /sys/status heap, minHeap and psram.
+over each. Prints every round with each leg's /sys/tailscale/status
+queueDropped delta, the medians, the before/after queueDropped, and
+/sys/status heap, minHeap and psram.
 The 256 KB test file it uploads is deleted afterwards.
 """
 import argparse
@@ -140,6 +141,7 @@ def main(argv=None):
             print(f'upload failed: HTTP {status}')
             return 1
         legs = {'raw LAN': [], 'raw tunnel': [], 'file LAN': [], 'file tunnel': []}
+        last_dropped = before_dropped
         for round_ in range(1, args.rounds + 1):
             order = [('raw LAN', lambda: raw_rate(host_of(lan), args.seconds)),
                      ('raw tunnel', lambda: raw_rate(host_of(tunnel), args.seconds)),
@@ -152,13 +154,23 @@ def main(argv=None):
                 try:
                     rate = measure()
                     if isinstance(rate, tuple):
-                        results.append(f'{name} {rate[0]:.0f} KB/s ({rate[1]} errors)')
+                        entry = f'{name} {rate[0]:.0f} KB/s ({rate[1]} errors)'
                         rate = rate[0]
                     else:
-                        results.append(f'{name} {rate:.0f} KB/s')
+                        entry = f'{name} {rate:.0f} KB/s'
                     legs[name].append(rate)
                 except Exception as e:
-                    results.append(f'{name} FAILED {e!r}')
+                    entry = f'{name} FAILED {e!r}'
+                # A failed leg measured no rate, but the dropped read below
+                # still attributes any drops during it to that leg.
+                dropped = queue_dropped([tunnel, lan])
+                if dropped is not None and last_dropped is not None:
+                    entry += f' (+{dropped - last_dropped} dropped)'
+                else:
+                    entry += ' (? dropped)'
+                if dropped is not None:
+                    last_dropped = dropped
+                results.append(entry)
             print(f'round {round_}: ' + '  '.join(results), flush=True)
     finally:
         try:
