@@ -128,6 +128,9 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y
 # about 16 KB of flash. The station still joins WPA3 networks.
 CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=n
 CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_SOFTAP=n
+# No SAE-PK (5.3 KB): the station joins a WPA3 network that has it with
+# ordinary WPA3, without checking the access point's public key.
+CONFIG_ESP_WIFI_ENABLE_SAE_PK=n
 
 # Ethernet without a DHCP server (a cable straight to a computer): a
 # link-local address (169.254/16) while DHCP keeps asking (DESIGN.md 5.2).
