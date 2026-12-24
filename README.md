@@ -161,6 +161,7 @@ tesserkit_lto()
 
 Its own `sdkconfig.defaults` comes second and wins: the flash size and partition table go there, and `CONFIG_LWIP_AUTOIP=y` for a board with Ethernet.
 Defaults apply to a new sdkconfig only, so delete the old one after adding them.
+A complete first project, built from three files, is in [DEVELOPING.md](docs/DEVELOPING.md#starting-one) under "In an application".
 
 ## Testing
 

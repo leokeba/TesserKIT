@@ -202,6 +202,102 @@ tk flash devkit-2 ~/.cache/tesserkit/build/build-hardware-esp32
 
 ### In an application
 
+#### Starting one
+
+A project of your own is three files: a `CMakeLists.txt`, an `sdkconfig.defaults`, and `main/main.cpp`, with `main/CMakeLists.txt` holding one line: `idf_component_register(SRCS "main.cpp" INCLUDE_DIRS ".")`.
+Set `TESSERKIT_PATH`, `TESSERAPI_PATH` and `TESSERUI_PATH` to your checkouts first: the project reads them, and `tk build` forwards variables already in the environment.
+Do not copy `examples/idf/minimal` out of this repository: its `CMakeLists.txt` computes the checkouts' paths from its place inside TesserKIT, so a copy fails at configure with `could not find requested file: .../cmake/deps.cmake`.
+
+The project's `CMakeLists.txt` names the checkouts, reads the shared defaults, and turns on link-time optimisation:
+
+```cmake
+cmake_minimum_required(VERSION 3.16)
+set(EXTRA_COMPONENT_DIRS "$ENV{TESSERAPI_PATH}" "$ENV{TESSERUI_PATH}" "$ENV{TESSERKIT_PATH}")
+set(SDKCONFIG_DEFAULTS "$ENV{TESSERKIT_PATH}/cmake/app.defaults;${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(waterer)
+include("$ENV{TESSERKIT_PATH}/cmake/lto.cmake")
+tesserkit_lto()
+```
+
+`EXTRA_COMPONENT_DIRS` puts the three libraries in the build, and `SDKCONFIG_DEFAULTS` puts `cmake/app.defaults` first: the settings every firmware on TesserKIT needs (WebSocket, rollback, core dumps, IPv4 only), so later savings reach the project with a pin update.
+If a service uses NowTP, add `"$ENV{NOWTP_PATH}"` to `EXTRA_COMPONENT_DIRS` as well.
+The project's own `sdkconfig.defaults` comes second and wins: copy `examples/idf/minimal/sdkconfig.defaults` whole, which is only the board's choices (flash size, partition table, no Files service, no mDNS browse client):
+
+```conf
+# Read after cmake/app.defaults, the settings every firmware on TesserKIT
+# shares (CMakeLists.txt).
+
+# TesserKIT's partition table: two OTA slots, a core dump, no filesystem.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="/path/to/TesserKIT/partitions/tesserkit_4mb.csv"
+# No Files service: TesserUI's file browser and editor chunks stay out of
+# flash (about 7 KB; TesserUI 45411fa).
+CONFIG_TESSERUI_NO_FILES_UI=y
+CONFIG_TESSERUI_NO_EDITOR=y
+# The browse client (espressif/mdns >= 1.16) costs about 13 KB and TesserKIT never browses.
+CONFIG_MDNS_ENABLE_BROWSE=n
+```
+
+The only line that must change is the partition table's: the example's `../../../partitions/tesserkit_4mb.csv` is relative to its place inside this repository, so give the absolute path of your TesserKIT checkout's `partitions/tesserkit_4mb.csv`.
+Defaults apply to a new sdkconfig only, so build in a fresh directory, or delete the old `sdkconfig` after changing them.
+
+Then `main/main.cpp`: declare the device and its services, then `dev.begin()` mounts them, a service under `/sys/<name>`:
+
+```cpp
+// A garden valve: a setting, a status value, actions and a timed close.
+#include <TesserKIT.h>
+#include "driver/gpio.h"
+
+namespace {
+constexpr gpio_num_t kValvePin = GPIO_NUM_2;
+
+class Valve : public tesserkit::Service {
+public:
+    explicit Valve(tesserkit::Device& dev) : Service(dev, "valve") {}
+    void describe(tesser::Object& o) override {
+        o.label("Valve");
+        openNode_ = &o.value("open", open_).readOnly();
+        o.value("seconds", seconds_).range(1, 600).unit("s").persist();
+        o.action("water", [this] { set(true); });
+        o.action("stop", [this] { set(false); });
+    }
+protected:
+    void start() override {
+        gpio_reset_pin(kValvePin);
+        gpio_set_direction(kValvePin, GPIO_MODE_OUTPUT);
+        gpio_set_level(kValvePin, 0);
+    }
+    void tick(uint32_t nowMs) override {
+        if (open_ && static_cast<int32_t>(nowMs - endMs_) >= 0) set(false);
+    }
+private:
+    void set(bool open) {
+        open_ = open;
+        endMs_ = dev_.loopMs() + static_cast<uint32_t>(seconds_) * 1000;
+        gpio_set_level(kValvePin, open);
+        openNode_->changed();
+    }
+    bool open_ = false;
+    int seconds_ = 30;
+    uint32_t endMs_ = 0;
+    tesser::Node* openNode_ = nullptr;
+};
+
+tesserkit::Device dev("Waterer");
+tesserkit::System sys(dev);
+tesserkit::Network net(dev);
+tesserkit::Time timekeeper(dev);
+Valve valve(dev);
+}  // namespace
+
+extern "C" void app_main() { dev.begin(); }
+```
+
+`set()` calls `changed()` on `open`, so a change the application makes itself is pushed and saved, not only a write through the interface.
+Build it from the project's directory with `tk build waterer --example .`, which puts the image in `$TK_BUILD_ROOT/build-waterer-esp32` (or `~/.cache/tesserkit/build`).
+
 An application built on these libraries works the same way, and tk knows none by name: a repository with a `deps.lock` and an ESP-IDF project in `firmware/` is one.
 Its `deps.lock` names its libraries (any of them, TesserMotion included), found by the same variables (`TESSERMOTION_PATH`) or beside it.
 
