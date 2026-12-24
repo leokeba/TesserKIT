@@ -2321,6 +2321,9 @@ def cmd_build(a):
     if a.flash:
         a.board, a.build_dir, a.release, a.wait = a.flash, bdir, None, True
         a.image = a.factory = a.baud = None
+        # cmd_flash reads a.erase; the build parser defines no --erase yet,
+        # so default to keeping settings (as `tk flash` without --erase).
+        a.erase = getattr(a, 'erase', False)
         cmd_flash(a)
 
 # ---- main -------------------------------------------------------------------

@@ -324,7 +324,7 @@ class GccCmakeArgs(unittest.TestCase):
 
 
 def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
-                         defines=None, pinned=False):
+                         defines=None, pinned=False, flash=None, flash_calls=None):
     """`tk.cmd_build` for the psram profile with `idf_shell` stubbed: it
     records the idf.py command line instead of running ESP-IDF and leaves an
     empty tk-build.log (which cmd_build reads on success). kit_here() and
@@ -334,8 +334,10 @@ def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
     sibling() finds it through TESSERAPI_PATH in env_over, unless
     sibling_dir stubs sibling() itself. With `pinned`, pinned_sources is
     stubbed to record its `skip` argument and return a TSESP_PATH only
-    when tsesp is not skipped. Returns (commands, exit code or 0, stderr,
-    pinned_sources `skip` calls)."""
+    when tsesp is not skipped. With `flash` naming a board, `cmd_flash` is
+    stubbed to record a copy of the namespace it was handed in
+    `flash_calls` (a list the caller supplies), instead of flashing.
+    Returns (commands, exit code or 0, stderr, pinned_sources `skip` calls)."""
     kit = os.path.join(d, 'kit')
     example = os.path.join(kit, 'examples', 'idf', 'full')
     os.makedirs(example, exist_ok=True)
@@ -357,10 +359,12 @@ def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
             env['TSESP_PATH'] = os.path.join(d, 'tsesp')
         return env
 
+    # No `erase` attribute: the build parser defines none (the flash
+    # parser's --erase is its own), so a --flash hand-off must supply it.
     a = types.SimpleNamespace(example=None, profile='psram', target=None,
                               pinned=pinned, dir=bdir, config=[],
                               define=['-DTAILSCALE=y'] if defines is None else defines,
-                              verbose=False, flash=None)
+                              verbose=False, flash=flash)
     # DEV is the beside-checkouts fallback (sibling()): point it at the
     # stand-in, so a real tsesp checkout beside the repository under test
     # can't leak into a "no checkout" case.
@@ -373,6 +377,10 @@ def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
                                                   side_effect=fake_pinned_sources))
     if sibling_dir is not None:
         patches.append(unittest.mock.patch.object(tk, 'sibling', return_value=sibling_dir))
+    if flash_calls is not None:
+        def record_flash(a):
+            flash_calls.append(types.SimpleNamespace(**vars(a)))
+        patches.append(unittest.mock.patch.object(tk, 'cmd_flash', side_effect=record_flash))
     err = io.StringIO()
     with unittest.mock.patch.dict(os.environ, env_over, clear=True), \
             contextlib.ExitStack() as stack:
@@ -536,6 +544,33 @@ class BuildTsespOptional(unittest.TestCase):
             self.assertEqual(len(commands), 1, f'one idf.py command, got {commands}')
             self.assertIn(f'OTHER_PATH="{other}"', commands[0])
             self.assertNotIn('MISSING_PATH', commands[0])
+
+
+class BuildFlash(unittest.TestCase):
+    def test_build_flash_sets_erase_default(self):
+        # Scenario: `tk build psram --flash s3-1 --dir <fresh>` builds the
+        # psram profile, then hands the fresh build directory to cmd_flash
+        # for board s3-1 and waits for it. The build parser defines no
+        # --erase, so cmd_build must give cmd_flash an erase default
+        # (False: settings kept, as `tk flash` without --erase) instead of
+        # crashing on the missing attribute after the build succeeds.
+        with tempfile.TemporaryDirectory() as d:
+            api = os.path.join(d, 'TesserAPI')
+            flash_calls = []
+            commands, code, _err, _pinned = run_cmd_build_result(
+                d, {'TESSERAPI_PATH': api}, flash='s3-1', flash_calls=flash_calls)
+            self.assertEqual(code, 0)
+            self.assertEqual(len(commands), 1, f'one idf.py command, got {commands}')
+            self.assertEqual(len(flash_calls), 1, 'cmd_build flashes once')
+        handed = flash_calls[0]
+        self.assertEqual(handed.board, 's3-1')
+        self.assertEqual(handed.build_dir, os.path.join(d, 'build'))
+        self.assertIsNone(handed.release)  # a build, not a GitHub release
+        self.assertTrue(handed.wait)       # --flash waits for the board
+        self.assertFalse(handed.erase)     # settings kept, as `tk flash` without --erase
+        self.assertIsNone(handed.image)
+        self.assertIsNone(handed.factory)
+        self.assertIsNone(handed.baud)
 
 
 def run_syntax(d, cmake_args, files=('a.cpp',)):
