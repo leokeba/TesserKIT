@@ -32,6 +32,9 @@ struct MqttRig : rig::Rig {
         fake.mqtt.connect();
         settle();
     }
+    // Past a connection's discovery deferral (Mqtt::kDiscoveryDelayMs), so
+    // the configs have queued and announced.
+    void discoveryWait() { run(tesserkit::Mqtt::kDiscoveryDelayMs + 200); }
 };
 
 TEST(mqtt_connects_with_its_settings) {
@@ -227,7 +230,7 @@ TEST(mqtt_follows_a_rename) {
         Renamed() { mqtt.homeAssistant(true); }
     } r;
     r.online();
-    r.run(200);
+    r.discoveryWait();
     std::string oldPre = r.pre(), oldHost = r.dev.hostname();
     std::string oldConfig = "homeassistant/switch/" + oldHost + "/led_on/config";
     CHECK(!r.fake.mqtt.retained[oldConfig].payload.empty());
@@ -240,7 +243,7 @@ TEST(mqtt_follows_a_rename) {
     CHECK_EQ(r.fake.mqtt.config.willTopic, "tesser/kitchen/status");
     CHECK_EQ(r.fake.mqtt.config.subscriptions[0], "tesser/kitchen/+/set");
     r.fake.mqtt.connect();
-    r.settle();
+    r.discoveryWait();
     r.fake.mqtt.message("tesser/kitchen/led/on/set", "true");
     r.settle();
     CHECK(r.on);
@@ -267,14 +270,14 @@ TEST(mqtt_rename_keeps_discovery_unique_ids) {
         Renamed() { mqtt.homeAssistant(true); }
     } r;
     r.online();
-    r.run(200);
+    r.discoveryWait();
     std::string oldConfig = "homeassistant/switch/" + r.dev.hostname() + "/led_on/config";
     std::string before = r.fake.mqtt.retained[oldConfig].payload;
     CHECK(!before.empty());
     CHECK_EQ(r.set("/sys/name", "\"Kitchen\"").status, Status::Ok);
     r.run(1100);  // the settings settle: the session restarts under the new name
     r.fake.mqtt.connect();
-    r.settle();
+    r.discoveryWait();
     std::string sw = r.fake.mqtt.retained["homeassistant/switch/kitchen/led_on/config"].payload;
     CHECK(!sw.empty());
     CHECK_EQ(at(before, "unique_id"), "\"c8f09ef4a67c_led_on\"");  // the MAC's, not the hostname's
@@ -313,7 +316,7 @@ TEST(mqtt_follows_a_network_hostname_rename) {
         }
     } r;
     r.online();
-    r.run(200);
+    r.discoveryWait();
     std::string oldPre = r.pre(), oldHost = r.dev.hostname();
     std::string oldConfig = "homeassistant/switch/" + oldHost + "/led_on/config";
     CHECK(!r.fake.mqtt.retained[oldConfig].payload.empty());
@@ -328,7 +331,7 @@ TEST(mqtt_follows_a_network_hostname_rename) {
     CHECK_EQ(r.fake.mqtt.config.willTopic, "tesser/kitchen/status");
     CHECK_EQ(r.fake.mqtt.config.subscriptions[0], "tesser/kitchen/+/set");
     r.fake.mqtt.connect();
-    r.settle();
+    r.discoveryWait();
     r.fake.mqtt.message("tesser/kitchen/led/on/set", "true");
     r.settle();
     CHECK(r.on);
@@ -355,7 +358,7 @@ TEST(mqtt_rename_with_its_own_prefix) {
     CHECK_EQ(r.set("/sys/mqtt/clientId", "\"lamp\"").status, Status::Ok);
     r.run(1100);
     r.fake.mqtt.connect();
-    r.settle();
+    r.discoveryWait();
     int sessions = r.fake.mqtt.sessions;
     std::string oldConfig = "homeassistant/switch/" + r.dev.hostname() + "/led_on/config";
     CHECK(!r.fake.mqtt.retained[oldConfig].payload.empty());
@@ -379,6 +382,7 @@ TEST(mqtt_rename_with_own_prefix_and_default_client_id) {
         Renamed() { mqtt.homeAssistant(true).prefix("home/lamp"); }
     } r;
     r.online();
+    r.discoveryWait();
     std::string oldHost = r.dev.hostname();
     std::string oldConfig = "homeassistant/switch/" + oldHost + "/led_on/config";
     CHECK(!r.fake.mqtt.retained[oldConfig].payload.empty());
@@ -390,7 +394,7 @@ TEST(mqtt_rename_with_own_prefix_and_default_client_id) {
     CHECK_EQ(r.fake.mqtt.config.willTopic, "home/lamp/status");  // the own prefix stays
     CHECK_EQ(r.fake.mqtt.config.subscriptions[0], "home/lamp/+/set");
     r.fake.mqtt.connect();
-    r.settle();
+    r.discoveryWait();
     CHECK_EQ(r.fake.mqtt.retained["home/lamp/status"].payload, "online");
     r.fake.mqtt.message("home/lamp/led/on/set", "true");
     r.settle();
@@ -416,7 +420,7 @@ TEST(mqtt_rename_with_its_own_client_id) {
     CHECK_EQ(r.set("/sys/mqtt/clientId", "\"lamp\"").status, Status::Ok);
     r.run(1100);  // the settings settle
     r.fake.mqtt.connect();
-    r.settle();
+    r.discoveryWait();
     CHECK_EQ(r.fake.mqtt.config.clientId, "lamp");
     int sessions = r.fake.mqtt.sessions;
     std::string oldHost = r.dev.hostname();
@@ -431,7 +435,7 @@ TEST(mqtt_rename_with_its_own_client_id) {
     CHECK_EQ(r.fake.mqtt.config.willTopic, "tesser/kitchen/status");
     CHECK_EQ(r.fake.mqtt.config.subscriptions[0], "tesser/kitchen/+/set");
     r.fake.mqtt.connect();
-    r.settle();
+    r.discoveryWait();
     CHECK_EQ(r.fake.mqtt.retained["tesser/kitchen/status"].payload, "online");
     r.fake.mqtt.message("tesser/kitchen/led/on/set", "true");
     r.settle();
@@ -532,7 +536,7 @@ struct HaRig : MqttRig {
 TEST(mqtt_discovery_announces_published_leaves) {
     HaRig r;
     r.online();
-    r.run(200);  // a few per period
+    r.discoveryWait();  // past the connection's deferral; a few per period
     std::string sw = r.config("switch", "led_on");
     CHECK_EQ(at(sw, "name"), "\"LED on\"");
     CHECK_EQ(at(sw, "unique_id"), "\"c8f09ef4a67c_led_on\"");  // the station MAC's, not the hostname's
@@ -567,6 +571,20 @@ TEST(mqtt_discovery_announces_published_leaves) {
     r.fake.mqtt.message(r.pre() + "/led/toggle/set", "null");
     r.settle();
     CHECK_EQ(r.toggles, 1);
+}
+
+TEST(mqtt_discovery_waits_for_the_boot_to_settle) {
+    // On a connection, discovery waits kDiscoveryDelayMs (DESIGN §5.8):
+    // announcing every entity in the connect burst sets the boot's heap
+    // floor (59.6-64.5 KB on gledopto-c; 73.3/73.6 KB deferred, 2026-12-24).
+    // The states and the bridge go out at once; only discovery defers.
+    HaRig r;
+    r.online();
+    CHECK(r.config("switch", "led_on").empty());
+    CHECK_EQ(r.value("/sys/mqtt/status/entities"), "0");
+    r.run(tesserkit::Mqtt::kDiscoveryDelayMs);  // past the window, plus the announce ticks
+    CHECK(!r.config("switch", "led_on").empty());
+    CHECK_EQ(r.value("/sys/mqtt/status/entities"), "7");
 }
 
 TEST(mqtt_discovery_waits_for_room) {
@@ -666,7 +684,7 @@ TEST(mqtt_drops_command_without_memory) {
 TEST(mqtt_discovery_removes_what_goes) {
     HaRig r;
     r.online();
-    r.run(200);
+    r.discoveryWait();
     std::string topic = "homeassistant/sensor/" + r.dev.hostname() + "/led_temperature/config";
     CHECK(!r.fake.mqtt.retained[topic].payload.empty());
     CHECK_EQ(r.set("/sys/mqtt/publish", "[{\"path\":\"/led/on\",\"interval\":0}]").status, Status::Ok);

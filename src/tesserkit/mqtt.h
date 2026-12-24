@@ -53,6 +53,10 @@ public:
     // of stack), the publishing task (4 KB) and the client's two 1 KB
     // buffers. A TLS session reserves kTlsBytes instead.
     static constexpr size_t kSessionBytes = 12 * 1024;
+    // Home Assistant discovery waits this long after a connection, so the
+    // connect burst (status, bridge, subscriptions) settles before the
+    // configs queue (docs/DESIGN.md section 5.8).
+    static constexpr uint32_t kDiscoveryDelayMs = 5000;
 
 protected:
     void start() override;
@@ -76,6 +80,7 @@ private:
     void command(const std::string& topic, const std::string& payload);
     void setError(const std::string& e);
     // Home Assistant discovery.
+    void scheduleDiscover();  // discover() after kDiscoveryDelayMs (a connection only)
     void discover();
     void collect(const tesser::Node& n, const std::string& path, tesser::Access write,
                  std::vector<std::string>& out) const;
@@ -120,6 +125,8 @@ private:
     // they go).
     Fingerprint discoverySettings_;  // a change announces again
     bool discoverDue_ = false;       // discover() found no memory
+    bool discoverPending_ = false;   // a connection's discovery is deferred
+    uint32_t discoverAtMs_ = 0;
     std::vector<std::string> pending_;
     std::vector<std::string> clearing_;
     std::vector<std::string> announced_;

@@ -276,7 +276,14 @@ void Mqtt::tick(uint32_t nowMs) {
             bridge();
         }
     }
-    if ((discoverySettings_.changed() || discoverDue_) && connected_) discover();
+    if (discoverPending_ && connected_ && static_cast<int32_t>(nowMs - discoverAtMs_) >= 0) {
+        discoverPending_ = false;
+        discover();
+    }
+    if ((discoverySettings_.changed() || discoverDue_) && connected_) {
+        discoverPending_ = false;  // announced now, not at the connection's delay
+        discover();
+    }
     // The session's state, read back once a second: its events pass
     // through the device's bounded queue, which can lose them (a burst of
     // other events while the task stalls). Without this a lost
@@ -318,11 +325,23 @@ void Mqtt::onConnected() {
     setError("");
     send(topicPrefix() + "/status", "online", true);
     bridge();
-    discover();
+    scheduleDiscover();
+}
+
+void Mqtt::scheduleDiscover() {
+    // The connect burst first: the status, the bridge and the subscriptions
+    // go out now, and the discovery configs (which build in this task) wait
+    // kDiscoveryDelayMs, past the boot's heap floor (docs/DESIGN.md §5.8).
+    // A change mid-session still announces at once (tick()); only a fresh
+    // connection defers. loopMs() is the round's time, as for every timer
+    // stamped from event().
+    discoverPending_ = true;
+    discoverAtMs_ = dev_.loopMs() + kDiscoveryDelayMs;
 }
 
 void Mqtt::onDisconnected(const std::string& why) {
     if (!why.empty()) setError(why);
+    discoverPending_ = false;  // a deferred discovery dies with its session
     if (!connected_) return;
     connected_ = false;
     status_->changed();
@@ -373,6 +392,7 @@ void Mqtt::connect() {
 
 void Mqtt::disconnect() {
     unbridge();
+    discoverPending_ = false;
     if (session_) client_->stop();
     session_ = 0;
     if (connected_) {
