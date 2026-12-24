@@ -242,13 +242,15 @@ class ExampleElfShaDefaults(unittest.TestCase):
                     self.assertNotIn(key, f.read(), path)
 
 
-def run_gcc(d, cmake_args, filt=None, **env_over):
-    """`tk test <KIT> --gcc` with a fake docker on PATH: it records its argv
+def run_gcc(d, cmake_args, filt=None, repo=None, **env_over):
+    """`tk test <repo> --gcc` with a fake docker on PATH: it records its argv
     (one argument per line, the bash script included) to d/docker-argv, so a
     case can check the command tk builds without Docker. cmake_args is the
-    TK_CMAKE_ARGS value the case sets, filt the per-case filter to pass, and
-    env_over more TK_* variables; returns the run and the recorded lines
-    (empty if the fake docker never ran)."""
+    TK_CMAKE_ARGS value the case sets, filt the per-case filter to pass,
+    repo the repository to test (default tk.KIT; a stand-in application
+    directory for the application cases), and env_over more TK_* variables;
+    returns the run and the recorded lines (empty if the fake docker never
+    ran)."""
     bindir = os.path.join(d, 'bin')
     os.makedirs(bindir)
     fake = os.path.join(bindir, 'docker')
@@ -259,7 +261,7 @@ def run_gcc(d, cmake_args, filt=None, **env_over):
     env = {'TK_CMAKE_ARGS': cmake_args, 'DOCKER_LOG': log,
            'PATH': f'{bindir}{os.pathsep}{os.environ["PATH"]}'}
     env.update(env_over)
-    args = ['test', tk.KIT] + ([filt] if filt else []) + ['--gcc']
+    args = ['test', repo or tk.KIT] + ([filt] if filt else []) + ['--gcc']
     r = run_tk(*args, **env)
     return r, (open(log).read().splitlines() if os.path.exists(log) else [])
 
@@ -835,6 +837,35 @@ class TestFilter(unittest.TestCase):
                           f'calls: {calls(lines)}')
             self.assertEqual(len([1 for t, _ in calls(lines) if t == 'cmake']), 2,
                              f'configure and build: {calls(lines)}')
+
+    def test_application_gcc_filtered_run_uses_no_tests_error(self):
+        # Scenario: `tk test <app> <filter> --gcc` for an application --
+        # a repository that is none of TEST_BINARY, known by a deps.lock
+        # and a firmware/ project (repo_dir/app_firmware) -- falls back
+        # to `ctest -R <filter>` inside the gcc:14 container, as the host
+        # branch does. ctest matches case names, and a filter naming no
+        # ctest case prints "No tests were found!!!" and still exits 0,
+        # so a mistyped filter passes silently. The gcc fallback must
+        # make a no-match filter fail, e.g. with
+        # `--no-tests=error` (CMake 3.20+), in the recorded docker
+        # script, not by running a test binary.
+        with tempfile.TemporaryDirectory() as d:
+            app = os.path.join(d, 'app')
+            os.makedirs(os.path.join(app, 'firmware'))
+            with open(os.path.join(app, 'deps.lock'), 'w') as f:
+                f.write('')
+            with open(os.path.join(app, 'firmware', 'CMakeLists.txt'), 'w') as f:
+                f.write('')
+            r, lines = run_gcc(d, '', filt='no_such_case', repo=app)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(lines, 'fake docker never ran')
+            script = lines[-1]
+            # The fallback keeps `ctest -R <filter>`, but with
+            # --no-tests=error so a filter matching no ctest case exits
+            # non-zero instead of passing silently.
+            self.assertIn('-R no_such_case --no-tests=error', script)
+            self.assertIn('ctest --test-dir /b', script)
+            self.assertNotIn('/b/tesserkit_tests', script)
 
 
 class FakeSerial:
