@@ -71,5 +71,47 @@ class PerLegDropped(unittest.TestCase):
                       lines[1].partition(': ')[2])
 
 
+    def test_per_leg_dropped_failed_and_unreadable(self):
+        # Copied from the per-leg loop in test/perf_tailscale.py:150-162.
+        # Scenario: the first leg (raw LAN) raises, the second leg's
+        # queueDropped read answers nothing (None), and the third leg
+        # brings the counter from 11 to 14. The failed leg still carries
+        # its (+1 dropped) delta, the unreadable leg shows (? dropped),
+        # and the third leg's delta spans from the last successful
+        # sample (11), not from zero or from the failed read.
+        calls = []
+
+        def raw_rate(host, seconds):
+            calls.append(host)
+            if len(calls) == 1:
+                raise RuntimeError('boom')
+            return 110
+
+        with mock.patch.object(perf_tailscale, 'request',
+                               return_value=(200, b'')), \
+             mock.patch.object(perf_tailscale, 'status_snapshot',
+                               return_value=(1000, 900, None)), \
+             mock.patch.object(perf_tailscale, 'queue_dropped',
+                               side_effect=[10, 11, None, 14, 14, 14, 14, 14,
+                                            14, 14, 14, 14, 14, 14]), \
+             mock.patch.object(perf_tailscale, 'raw_rate', raw_rate), \
+             mock.patch.object(perf_tailscale, 'file_rate', return_value=100), \
+             mock.patch.object(perf_tailscale, 'ping', return_value=None):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = perf_tailscale.main(['http://lan', 'http://tunnel',
+                                          '--rounds', '3', '--seconds', '1'])
+        self.assertEqual(rc, 0)
+        round1 = out.getvalue().splitlines()[1].partition(': ')[2]
+        self.assertIn("raw LAN FAILED RuntimeError('boom') (+1 dropped)", round1)
+        self.assertIn('raw tunnel 110 KB/s (? dropped)', round1)
+        self.assertIn('file LAN 100 KB/s (+3 dropped)', round1)
+        # The failed leg still counted a rate-free entry, the run went on
+        # through all rounds, and the whole-run delta is from before=10.
+        self.assertEqual(len(calls), 6)  # 2 raw legs a round, first raised
+        self.assertIn('after: queueDropped=14 (delta 4)',
+                      out.getvalue())
+
+
 if __name__ == '__main__':
     unittest.main()
