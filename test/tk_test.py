@@ -338,9 +338,9 @@ def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
     pinned_sources `skip` calls)."""
     kit = os.path.join(d, 'kit')
     example = os.path.join(kit, 'examples', 'idf', 'full')
-    os.makedirs(example)
+    os.makedirs(example, exist_ok=True)
     api = os.path.join(d, 'TesserAPI')
-    os.makedirs(api)
+    os.makedirs(api, exist_ok=True)
     bdir = os.path.join(d, 'build')
     commands = []
     pinned_calls = []
@@ -414,6 +414,31 @@ class BuildPathEnv(unittest.TestCase):
             self.assertIn(f'TSESP_PATH="{tsesp}"', commands[0])
             self.assertIn(f'TESSERAPI_PATH="{api}"', commands[0])
             self.assertIn('-DTAILSCALE=y', commands[0])
+
+    def test_stamp_env_records_forwarded_tsesp_path(self):
+        # Scenario: TSESP_PATH names an existing tsesp checkout that is not
+        # in deps.lock, so cmd_build forwards it into env (scripts/tk.py
+        # forwarding loop) and records that env in the build's stamp
+        # (d/build/tk-stamp.json, written from `want`). Running the build
+        # again with a different existing TSESP_PATH must leave the stamp's
+        # env carrying the second value, so a changed forwarded path is
+        # visible in the stamp (and differs from the first run's stamp).
+        with tempfile.TemporaryDirectory() as d:
+            first = os.path.join(d, 'tsesp-first')
+            second = os.path.join(d, 'tsesp-second')
+            os.makedirs(first)
+            os.makedirs(second)
+            api = os.path.join(d, 'TesserAPI')
+            stamp_file = os.path.join(d, 'build', 'tk-stamp.json')
+            run_cmd_build(d, {'TSESP_PATH': first, 'TESSERAPI_PATH': api})
+            with open(stamp_file) as f:
+                self.assertEqual(json.load(f)['env']['TSESP_PATH'], first)
+            commands = run_cmd_build(d, {'TSESP_PATH': second, 'TESSERAPI_PATH': api})
+            self.assertIn(f'TSESP_PATH="{second}"', commands[0])
+            with open(stamp_file) as f:
+                stamp = json.load(f)
+            self.assertEqual(stamp['env']['TSESP_PATH'], second)
+            self.assertEqual(stamp['env']['TESSERAPI_PATH'], api)
 
     def test_build_does_not_override_deps_lock_paths(self):
         # Scenario: TESSERAPI_PATH in the environment names a directory, but
