@@ -1003,6 +1003,50 @@ class Scripts(unittest.TestCase):
         self.assertIn('PASS relay large page: snapshot refused naming too_large', out)
         self.assertNotIn('FAIL relay large page', out)
 
+    def test_transfers_relay_large_page_full_profile(self):
+        # Full-profile peer (every service on, unlike classic whose /sys
+        # measured 6164 bytes and SKIPped): its /sys value page is
+        # expected to exceed the 8192-byte relayed-reply limit, so a
+        # subscription through the classic-gledopto gateway without a
+        # snapshot must deliver the restartAfter change, a snapshot
+        # subscription must be refused naming too_large, and the case
+        # must not write any sequencer steps to pad the page.  Copied
+        # from test_transfers_relay_large_page_pass above; the fake
+        # /sys payload stands in for the full profile's larger page
+        # until the hardware run measures the real sizes.
+        changed = threading.Event()
+        writes = []
+
+        def on_write(path, method, body):
+            writes.append((method, path))
+            if path.endswith('/sys/backup/restartAfter'):
+                changed.set()
+
+        def page_stream(server, h):
+            changed.wait(5)
+            h.chunk(json.dumps({'op': 'change', 'path': '/peers/x/sys',
+                                'body': {'backup': {'restartAfter': True}}}).encode() + b'\n')
+
+        big = json.dumps({'pad': 'x' * 12000}).encode()
+        s = Server({'/peers/x/sys/status/state': JSON,
+                    '/peers/x/sys': (200, 'application/json', big),
+                    '/peers/x/sys/backup/restartAfter': (200, 'application/json', b'false')},
+                   on_write=on_write, streams={'/peers/x/sys': page_stream},
+                   stream_refusals={'/peers/x/sys': (413, {'error': 'too_large', 'path': '/peers/x/sys',
+                                                           'message': 'response too large'})})
+        try:
+            rc, out = self.run_script('e2e_transfers.py', '--http', s.url, '--peer', 'x',
+                                      '--relay-large-page', '--envelope-timeout', '5')
+        finally:
+            s.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn(f'PASS relay large page: change arrives without snapshot '
+                      f'(/sys {len(big)} bytes > 8192)', out)
+        self.assertIn('PASS relay large page: snapshot refused naming too_large', out)
+        self.assertNotIn('FAIL relay large page', out)
+        self.assertNotIn('sequencer/steps', [path for _, path in writes])
+
     def test_transfers_relay_large_page_depth_schema(self):
         # /sys and the root fit a relayed reply, and so do the
         # subscribable ?depth= views, but the schema view of /sys
