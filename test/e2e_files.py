@@ -151,18 +151,26 @@ def clean_leftovers(dev):
 
 # The first blob's size when the partition has room for it, else the room
 # beyond the settings' reserve (Files::kSettingsReserve, 64 KB,
-# src/tesserkit/files.h:91), else None: less than 1 KB of room, or the
-# used/total read missed (unknown is not "no room").
+# src/tesserkit/files.h:91) minus BLOB_HEADROOM, else None: less than
+# 1 KB of room for the blob itself, or the used/total read missed
+# (unknown is not "no room").
 FIRST_BLOB_SIZE = 100 * 1024
 SETTINGS_RESERVE = 64 * 1024
 MIN_BLOB_SIZE = 1024
+# Room left for the small writes after the blob (the odd-name upload, the
+# replace): sized to the exact room, the blob leaves none, and a 7-byte
+# upload is refused 413 on the settings' reserve (seen on gledopto-c with
+# 204800 B of leftovers: blob 77824, then odd-name and filler FAIL).
+BLOB_HEADROOM = 16 * 1024
 
 
 def first_blob_size(dev, total):
     """The first blob's size: the fixed FIRST_BLOB_SIZE, or less when
     leftovers clean_leftovers doesn't remove (other cards' names, e.g.
     300 KB of backups) leave less than that beyond the settings'
-    reserve. None when less than MIN_BLOB_SIZE of room remains, or a
+    reserve. The shrunken size keeps BLOB_HEADROOM for the writes that
+    follow, so the checks after the blob still have room. None when
+    less than MIN_BLOB_SIZE of room remains beyond that headroom, or a
     read misses, so the caller SKIPs the blob checks."""
     if not isinstance(total, int) or isinstance(total, bool):
         return None
@@ -170,9 +178,27 @@ def first_blob_size(dev, total):
     if not isinstance(used, int) or isinstance(used, bool):
         return None
     room = total - used - SETTINGS_RESERVE
-    if room < MIN_BLOB_SIZE:
+    if room - BLOB_HEADROOM < MIN_BLOB_SIZE:
         return None
-    return min(FIRST_BLOB_SIZE, room)
+    return min(FIRST_BLOB_SIZE, room - BLOB_HEADROOM)
+
+
+# The filler for the too-large check below: how much to write first so a
+# refused upload stays below the 256 KB drain (see test_files). Free room
+# at most 128 KB needs no filler: the refused free+1 is drained already.
+# The old 64 KB floor broke when free was under 128 KB + the 64 KB
+# reserve: the filler itself was refused 413 on the reserve.
+FILLER_LEAVE_FREE = 128 * 1024
+
+
+def filler_size(free):
+    """Bytes to fill before the too-large check, from the free room read
+    before it: free - FILLER_LEAVE_FREE when free exceeds that, else 0.
+    A missed read (None) is unknown, not room to fill: 0, and the
+    too-large check SKIPs on the same miss."""
+    if not isinstance(free, int) or isinstance(free, bool) or free <= FILLER_LEAVE_FREE:
+        return 0
+    return free - FILLER_LEAVE_FREE
 
 
 def test_files(dev):
@@ -255,16 +281,14 @@ def test_files(dev):
     # a filler first leaves at most 128 KB free, keeping what is refused
     # below that drain even on a ~1.9 MB partition (a fixed 64 KB filler
     # left ~1.8 MB refused on s3-1). Size the filler from what's free,
-    # read before it: free - 128 KB, with a 64 KB floor for small
-    # partitions (and never more than what's free). Write it in pieces of
-    # at most 256 KB, and delete every piece afterwards. The used read
-    # after the filler gives the free room the refused upload exceeds.
+    # read before it (filler_size): none when 128 KB or less is free, so
+    # a small partition's filler is never refused on the 64 KB reserve.
+    # Write it in pieces of at most 256 KB, and delete every piece
+    # afterwards. The used read after the filler gives the free room the
+    # refused upload exceeds.
     used = get_tries(dev, '/sys/files/used', gap=0.2 * _wait_scale())
     free_before = total - used if total is not None and used is not None else None
-    if free_before is None or free_before <= 0:
-        filler_total = 64 * 1024 if free_before is None else 0
-    else:
-        filler_total = min(max(free_before - 128 * 1024, 64 * 1024), free_before)
+    filler_total = filler_size(free_before)
     pieces = []
     remaining = filler_total
     index = 0

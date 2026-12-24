@@ -639,8 +639,11 @@ class Scripts(unittest.TestCase):
         # same fake-dev shape, but this case drives the sizing helper
         # with a fake dev reporting used/total. A fake dev reporting
         # total 393216 and used 245760 leaves room 81920, less than the
-        # fixed 100 KB, so the helper must choose the shrunken size
-        # 81920 rather than the fixed blob.
+        # fixed 100 KB, so the helper must choose a shrunken size
+        # rather than the fixed blob: room minus BLOB_HEADROOM, so the
+        # small writes after the blob still have room (sized to the
+        # exact room, a 7-byte odd-name upload was refused 413 on
+        # gledopto-c).
         import e2e_files  # noqa: PLC2701  (the script under test, next to this file)
 
         class FakeDev:
@@ -660,7 +663,8 @@ class Scripts(unittest.TestCase):
                 return None
 
         dev = FakeDev(total=393216, used=245760)
-        self.assertEqual(e2e_files.first_blob_size(dev, 393216), 81920)
+        self.assertEqual(e2e_files.first_blob_size(dev, 393216),
+                         81920 - e2e_files.BLOB_HEADROOM)
         self.assertIn('/sys/files/used', dev.calls)  # sized from the live used
 
     def test_files_first_blob_size_keeps_fixed_when_room(self):
@@ -685,9 +689,10 @@ class Scripts(unittest.TestCase):
         # fixed 100 KB blob.
         self.assertEqual(e2e_files.first_blob_size(FakeDev(100000), 1048576),
                          e2e_files.FIRST_BLOB_SIZE)
-        # Exactly 1 KB of room (393216 - 326656 - 65536 = 1024) is the
-        # minimum that still uploads, not a SKIP.
-        self.assertEqual(e2e_files.first_blob_size(FakeDev(326656), 393216),
+        # Exactly BLOB_HEADROOM + 1 KB of room
+        # (393216 - 310272 - 65536 = 17408) leaves MIN_BLOB_SIZE for the
+        # blob itself: the minimum that still uploads, not a SKIP.
+        self.assertEqual(e2e_files.first_blob_size(FakeDev(310272), 393216),
                          e2e_files.MIN_BLOB_SIZE)
 
     def test_files_first_blob_size_skips_without_room(self):
@@ -716,6 +721,31 @@ class Scripts(unittest.TestCase):
         self.assertIsNone(e2e_files.first_blob_size(FakeDev(None), 393216))
         # So is a missing total.
         self.assertIsNone(e2e_files.first_blob_size(FakeDev(0), None))
+
+    def test_files_filler_size_leaves_128k_free(self):
+        # The too-large check's filler leaves at most 128 KB free, so a
+        # refused body stays below the 256 KB drain: on a ~1.9 MB
+        # partition the filler is free - 128 KB, in pieces. The copy:
+        # test_files_first_blob_size_shrinks_to_room above, but this case
+        # drives filler_size directly, no fake dev needed.
+        import e2e_files  # noqa: PLC2701  (the script under test, next to this file)
+
+        self.assertEqual(e2e_files.filler_size(1966080), 1966080 - 128 * 1024)
+        self.assertEqual(e2e_files.filler_size(200 * 1024), 72 * 1024)
+
+    def test_files_filler_size_none_when_free_is_small(self):
+        # Free at most 128 KB needs no filler: the refused free+1 is
+        # drained already. The old 64 KB floor filled 64 KB on a
+        # partition with 64 KB of free room beyond the 64 KB reserve,
+        # and the filler itself was refused 413 (seen on gledopto-c with
+        # leftovers). A missed free read (None) is unknown, not room.
+        import e2e_files  # noqa: PLC2701  (the script under test, next to this file)
+
+        self.assertEqual(e2e_files.filler_size(128 * 1024), 0)
+        self.assertEqual(e2e_files.filler_size(64 * 1024), 0)
+        self.assertEqual(e2e_files.filler_size(0), 0)
+        self.assertEqual(e2e_files.filler_size(None), 0)
+        self.assertEqual(e2e_files.filler_size(-1), 0)
 
 if __name__ == '__main__':
     unittest.main()
