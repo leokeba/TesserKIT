@@ -532,6 +532,43 @@ class BuildPathEnv(unittest.TestCase):
             self.assertIn('WARNING', output, 'a profiles/* edit is part of the hash')
             self.assertEqual(stamp()['defaults'], recreated)
 
+    def test_build_no_warning_for_stamp_without_defaults_hash(self):
+        # Scenario: a tk-stamp.json written before defaults hashing (no
+        # `defaults` key) over an existing sdkconfig has no baseline to
+        # compare against, so the build warns about nothing; it adopts
+        # the current defaults as its baseline, so a later edit warns.
+        with tempfile.TemporaryDirectory() as d:
+            example = os.path.join(d, 'kit', 'examples', 'idf', 'full')
+            os.makedirs(example)
+            os.makedirs(os.path.join(d, 'build'))
+            os.makedirs(os.path.join(d, 'TesserAPI'))
+            with open(os.path.join(example, 'sdkconfig.defaults'), 'w') as f:
+                f.write('CONFIG_LWIP_MAX_SOCKETS=16\n')
+            with open(os.path.join(d, 'build', 'sdkconfig'), 'w'):
+                pass
+            with open(os.path.join(d, 'build', 'tk-stamp.json'), 'w') as f:
+                json.dump({'env': {}, 'defs': [], 'target': 'esp32s3', 'config': []}, f)
+            env = {'TESSERAPI_PATH': os.path.join(d, 'TesserAPI')}
+
+            def build():
+                out = []
+                _, code, err, _ = run_cmd_build_result(d, env, defines=[], out=out)
+                self.assertEqual(code, 0, err)
+                return out[0]
+
+            output = build()
+            self.assertNotIn('WARNING', output, 'no baseline, no warning')
+            with open(os.path.join(d, 'build', 'tk-stamp.json')) as f:
+                adopted = json.load(f)['defaults']
+            self.assertEqual(adopted, tk.defaults_hash(example, 'esp32s3'),
+                             'the current defaults become the baseline')
+            with open(os.path.join(example, 'sdkconfig.defaults'), 'w') as f:
+                f.write('CONFIG_LWIP_MAX_SOCKETS=12\n')
+            output = build()
+            self.assertIn('WARNING', output, 'an edit after adoption warns')
+            with open(os.path.join(d, 'build', 'tk-stamp.json')) as f:
+                self.assertEqual(json.load(f)['defaults'], adopted)
+
     def test_build_does_not_override_deps_lock_paths(self):
         # Scenario: TESSERAPI_PATH in the environment names a directory, but
         # cmd_build resolves deps.lock siblings through sibling() (a beside
