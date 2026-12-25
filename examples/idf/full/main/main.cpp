@@ -34,6 +34,8 @@
 #include "driver/ledc.h"
 #include "esp_idf_version.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
 
@@ -260,6 +262,11 @@ tesser::UsbSerialJtagTransport usbApi(dev.api());
 }  // namespace
 
 extern "C" void app_main() {
+#if CRASH_AT_BOOT
+    // A broken update: the bootloader must go back to the previous image.
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    *static_cast<volatile int*>(nullptr) = 1;
+#endif
     // Factory defaults: what a new device, or one reset, starts with.
 #if defined(WIFI_SSID) && defined(WIFI_PASSWORD)
     net.defaultNetwork(WIFI_SSID, WIFI_PASSWORD);
