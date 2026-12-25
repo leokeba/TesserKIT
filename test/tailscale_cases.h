@@ -396,6 +396,35 @@ TEST(tailscale_says_when_the_engine_has_no_memory) {
     CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"connecting\"");
 }
 
+TEST(tailscale_init_failure_then_success_carries_packets) {
+    // A failed init frees (or never takes) the datagram and scratch buffers,
+    // so the retry after the delay must build a usable engine: a tunnel
+    // packet and a datagram both reach it.
+    TsRig r;
+    r.node.initFails = true;
+    r.up();
+    r.sync();
+    CHECK_EQ(r.node.inits, 1);
+    CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"not enough memory\"");
+    r.node.initFails = false;
+    r.fake.core.now += 10000;
+    r.sync();
+    CHECK_EQ(r.node.inits, 2);
+    r.node.onTick = [&](uint32_t) {
+        if (!r.node.st.ip) r.node.address(kTailnet);
+    };
+    r.sync();
+    CHECK(r.fake.tunnel.isUp);
+    r.fake.tunnel.out(reinterpret_cast<const uint8_t*>("ping"), 4);
+    r.pass();
+    CHECK_EQ(r.node.packets.size(), size_t(1));
+    CHECK_EQ(r.node.packets[0], "ping");
+    r.fake.udp.deliver(41641, "wg-data", 0x0A000002, 41641);
+    r.pass();
+    CHECK_EQ(r.node.datagrams.size(), size_t(1));
+    CHECK_EQ(r.node.datagrams[0], "wg-data");
+}
+
 TEST(tailscale_retries_a_task_that_didnt_start) {
     TsRig r;
     r.fake.core.spawnFails = true;

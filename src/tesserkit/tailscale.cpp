@@ -382,9 +382,17 @@ uint32_t Tailscale::step(uint32_t nowMs) {
 
 void Tailscale::bringUp(uint32_t nowMs, const Wanted& want) {
     generation_ = want.generation;
-    if (!datagram_) datagram_ = static_cast<uint8_t*>(malloc(kDatagramBytes));
-    if (!scratch_) scratch_ = static_cast<uint8_t*>(malloc(kMtu));
-    bool ok = datagram_ && scratch_ && node_->init(want.config, *this);
+    // init() first: on a no-PSRAM build it takes its block through a
+    // contiguous reservation (size + 1 KB) from the largest heap block, and
+    // the 2,780 B of datagram and scratch held before it can tip that into
+    // "not enough memory" on a re-enable, where the heap is no longer
+    // pristine. Both buffers are small enough to take afterwards.
+    bool ok = node_->init(want.config, *this);
+    if (ok) {
+        if (!datagram_) datagram_ = static_cast<uint8_t*>(malloc(kDatagramBytes));
+        if (!scratch_) scratch_ = static_cast<uint8_t*>(malloc(kMtu));
+        ok = datagram_ && scratch_;
+    }
     if (!ok) {
         initFailedAt_ = nowMs ? nowMs : 1;
         free(datagram_);
