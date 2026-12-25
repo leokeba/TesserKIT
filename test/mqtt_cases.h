@@ -99,6 +99,33 @@ TEST(mqtt_publishes_leaves_retained) {
     CHECK_EQ(r.value("/sys/mqtt/status/published"), std::to_string(r.fake.mqtt.published.size()));
 }
 
+// The bridge's subscription loses notifications: events are queued into
+// its LocalClient's inbox (16) at once, with no tick to process them, so
+// the ones past the limit are dropped and the subscription is marked
+// missed. Its next change notification then carries "overflow": the patch
+// alone would publish only the changed leaf, and the bridge must re-read
+// the whole /led subtree so the other values reach the broker again.
+TEST(mqtt_overflow_rereads_whole_subtree) {
+    MqttRig r;
+    r.online();
+    std::string p = r.pre();
+    CHECK_EQ(r.fake.mqtt.retained[p + "/led/on"].payload, "false");
+    CHECK_EQ(r.fake.mqtt.retained[p + "/led/brightness"].payload, "10");
+    CHECK_EQ(r.fake.mqtt.retained[p + "/led/name"].payload, "\"lamp\"");
+    // Fill the bridge's inbox past its 16 queued notifications.
+    for (int i = 0; i < 20; i++) r.pressed->emit(i);
+    // Forget what the broker holds, then change one leaf only: the overflow
+    // patch names brightness alone, so on and name can come back only
+    // through the re-read of the whole subtree.
+    r.fake.mqtt.retained.clear();
+    r.fake.mqtt.published.clear();
+    CHECK_EQ(r.set("/led/brightness", "42").status, Status::Ok);
+    r.settle();
+    CHECK_EQ(r.fake.mqtt.retained[p + "/led/brightness"].payload, "42");
+    CHECK_EQ(r.fake.mqtt.retained[p + "/led/on"].payload, "false");
+    CHECK_EQ(r.fake.mqtt.retained[p + "/led/name"].payload, "\"lamp\"");
+}
+
 TEST(mqtt_publishes_at_most_once_per_interval) {
     MqttRig r;
     r.mqtt.publish("/led/brightness", 1000);
