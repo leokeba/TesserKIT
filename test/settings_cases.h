@@ -399,6 +399,12 @@ TEST(settings_move_marker_fs_save_failed) {
         CHECK(!r.files.holdsSettings());
         CHECK_EQ(r.value("/sys/status/settings"),
                  "\"in NVS: moving them to the filesystem failed (the filesystem couldn't be written)\"");
+        // The move reported it (settings_store.cpp:182, moveSettings' fail);
+        // logError's host format is "E tesser: " + the message + a newline.
+        const std::vector<std::string> lines = r.recentLines();
+        CHECK(std::find(lines.begin(), lines.end(),
+                        "E tesser: tesserkit: settings stay in NVS: the filesystem couldn't be written") !=
+              lines.end());
         CHECK_EQ(r.fake.nvs.records["gone"], nvs["gone"]);  // the older copy, kept
         CHECK_EQ(r.fake.nvs.records["@version"], std::to_string(tesserkit::Device::kSettingsVersion));
         CHECK_EQ(r.records(), "");  // nothing written, the marker's save refused
