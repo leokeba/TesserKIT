@@ -306,6 +306,50 @@ class Scripts(unittest.TestCase):
         self.assertIn('DONE pass=', out)  # it went on to the end
         self.assertEqual(rc, 0, out)
 
+    def test_device_set_setting_lost_reply(self):
+        # Scenario: the /sys/time/tz write in test_persistence loses its
+        # reply -- the first POST to the route hangs (no answer), the write
+        # after it answers 200. The route list is keyed on access order
+        # (the handler looks a route up for every method): the first lookup
+        # is the leading GET for the old value, the second is the POST
+        # that stores 'EST5EDT', and every lookup after it answers 200.
+        # Before the fix, d.set() takes the lost reply for a failed write
+        # and 'set_setting' FAILs the run; the fix sends the value again
+        # (d.set_value), so the check PASSes and the script prints
+        # 'asked again'. The copy: test_device_persistence_miss_recovers
+        # above, whose Routes subclass keys one route on access order.
+        class Routes(dict):
+            def __init__(self, routes):
+                super().__init__(routes)
+                self.tz_accesses = 0
+
+            def get(self, path, default=None):
+                if path == '/sys/time/tz':
+                    self.tz_accesses += 1
+                    if self.tz_accesses == 2:  # the POST that stores the value
+                        return 'hang'
+                return super().get(path, default)
+
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/status/uptime': [(200, 'application/json', b'100'),
+                                           (200, 'application/json', b'5')],
+                    '/sys/time/tz': (200, 'application/json', b'"EST5EDT"'),
+                    '/sys/status/resetReason': [GARBAGE, (200, 'application/json', b'"software"')]})
+        s.routes = Routes(s.routes)
+        try:
+            rc, out = self.run_script('e2e_device.py', s.url, '--only', 'test_persistence')
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The lost reply is asked again and the write lands on the retry:
+        # 'set_setting' PASSes where d.set() FAILed the run on the hang,
+        # and the retry is said, not hidden.
+        self.assertIn('PASS set_setting', out)
+        self.assertNotIn('FAIL set_setting', out)
+        self.assertIn('asked again', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+        self.assertEqual(rc, 0, out)
+
     def test_device_no_args(self):
         # No URL: the usage block and a non-zero exit, as bench, hil,
         # e2e_secure and e2e_udp do -- not an IndexError from Device(args[0]).

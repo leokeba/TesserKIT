@@ -60,7 +60,10 @@ def _dig(obj, *keys):
 
 class Device(e2e.Device):
     def __init__(self, base):
-        super().__init__(base, timeout=20)
+        # The exchange timeout (set_value's, among others) scales with the
+        # waits, so a host run against a fake that hangs rides a timeout
+        # out in a couple of seconds instead of 20 s.
+        super().__init__(base, timeout=20 * _wait_scale())
 
     def request(self, method, path, body=None, raw=False, headers=None, timeout=20):
         """(status, headers, body) of `path` from the root (not under /api):
@@ -253,8 +256,8 @@ def test_time(d):
 def test_persistence(d):
     level = random.randint(1, 250)
     old_tz = d.value('/sys/time/tz')
-    check('set_value', d.set(APP + '/brightness', level)[0] == 200)
-    check('set_setting', d.set('/sys/time/tz', 'EST5EDT')[0] == 200)
+    check('set_value', d.set_value(APP + '/brightness', level) == 200)
+    check('set_setting', d.set_value('/sys/time/tz', 'EST5EDT') == 200)
     sleep(3)  # the debounce
     ok, how = e2e.restart(d)
     check('restart', ok, how)
@@ -277,7 +280,7 @@ def test_persistence(d):
         print('SKIP reset_reason: the resetReason read missed after the restart')
     else:
         check('reset_reason', reason == 'software', reason)
-    d.set('/sys/time/tz', old_tz)
+    d.set_value('/sys/time/tz', old_tz)
 
 
 def test_backup(d):
@@ -291,7 +294,7 @@ def test_backup(d):
         backup = None
     nets = _dig(backup, 'sys', 'network', 'wifi', 'networks')
     check('backup_has_secrets', isinstance(nets, list) and any(isinstance(n, dict) and n.get('password') for n in nets), raw[:200])
-    d.set('/sys/backup/restartAfter', False)
+    d.set_value('/sys/backup/restartAfter', False)
     if not isinstance(_dig(backup, APP[1:]), dict):
         check('restore', False, 'no settings backup to restore')
         check('restored_value', False)
@@ -303,7 +306,7 @@ def test_backup(d):
         check('restored_value', d.value(APP + '/brightness') == 42)
     status, _, body = d.request('PUT', '/api/sys/backup/settings', b'not json')
     check('restore_garbage', status == 400, (status, body))
-    d.set('/sys/backup/restartAfter', True)
+    d.set_value('/sys/backup/restartAfter', True)
 
 
 def test_bad_image(d):
