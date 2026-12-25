@@ -541,6 +541,10 @@ bool Peers::signIn(RemoteNode& node, const PeerSettings* settings, uint32_t nowM
     // Its own account, or the one of every node.
     const std::string& user = settings && !settings->user.empty() ? settings->user : account_.name;
     const std::string& password = settings && !settings->user.empty() ? settings->password : account_.password;
+    // No account, and none before: nothing to keep for the device.
+    if (user.empty() && std::none_of(signIns_.begin(), signIns_.end(), [&id](const SignIn& k) { return k.id == id; })) {
+        return state && setSignIn(*state, "", "");
+    }
     SignIn& s = signInFor(id);
     std::string credentials = user.empty() ? std::string() : user + '\n' + password;
     if (credentials != s.credentials) {

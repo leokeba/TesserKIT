@@ -4,6 +4,7 @@
 
 #include <memory>
 
+#include "alloc_cap.h"
 #include "rig.h"
 #include "udp_cases.h"
 
@@ -881,6 +882,29 @@ TEST(peers_sign_in_retries_a_failed_login) {
     r.run(15000);
     CHECK_EQ(r.logins, 2);  // retried with the same credentials
     CHECK_EQ(r.status("signIn"), "\"couldn't sign in: node is busy\"");
+}
+
+// With no account for any node, signing in is a no-op for each peer: it
+// must not keep a SignIn record per peer (88 B each, and the vector's
+// spare places on top), which at a fleet's worth of peers costs ~1.4 KB.
+TEST(peers_no_account_keeps_no_sign_in_record) {
+    PeersRig r;
+    r.start();
+    r.discoverOverNowTp();
+    r.run(1000);
+    alloccap::Heap h(1 << 20);
+    for (int i = 0; i < 8; i++) {
+        uint8_t macBytes[6] = {0x10, 0x52, 0x1c, 0x75, 0xf3, static_cast<uint8_t>(0x80 + i)};
+        std::string name = "node-" + std::to_string(i);
+        r.now()->peerSeen(r.mac(macBytes), name, 0x1234, r.mac(macBytes));
+        r.pumpAll(200);
+    }
+    r.run(1000);
+    CHECK_EQ(r.status("signIn"), "\"\"");  // still reported, just not stored
+    // Measured the same way: 11,496 B live before, 9,704 B after (1,792 B
+    // for the eight records and the vector's spare places). The limit is
+    // halfway between, so either change shows up as a failure.
+    CHECK(h.live() < 10600);
 }
 
 }  // namespace peers_cases
