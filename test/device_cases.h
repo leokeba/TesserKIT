@@ -526,6 +526,34 @@ TEST(device_http_start_failure_shows_error) {
     }
 }
 
+// The server start fails again on the retry: begin() is false again and
+// the state stays "error" (no second error transition); only a begin()
+// that starts the server brings "online".
+TEST(device_http_start_failure_retry_stays_error) {
+    SysRig r;
+    std::vector<tesserkit::State> seen;
+    r.dev.onState([&seen](tesserkit::State s) { seen.push_back(s); });
+    r.dev.failNextServerStart();
+    CHECK(!r.dev.begin());  // the server fails, but the device starts
+    r.step();               // the task runs: the state shows the failure
+    CHECK_EQ(r.dev.state(), tesserkit::State::Error);
+    CHECK_EQ(r.value("/sys/status/state"), "\"error\"");
+    r.dev.failNextServerStart();
+    CHECK(!r.dev.begin());  // retry beside the running task: fails again
+    r.step();
+    CHECK_EQ(r.dev.state(), tesserkit::State::Error);
+    CHECK_EQ(r.value("/sys/status/state"), "\"error\"");
+    CHECK(r.dev.begin());  // a retry that starts the server clears the failure
+    r.step();
+    CHECK_EQ(r.dev.state(), tesserkit::State::Online);  // no Network: serving is online
+    CHECK_EQ(r.value("/sys/status/state"), "\"online\"");
+    CHECK_EQ(seen.size(), 2u);  // one error transition, not one per failed attempt
+    if (seen.size() == 2) {
+        CHECK_EQ(seen[0], tesserkit::State::Error);
+        CHECK_EQ(seen[1], tesserkit::State::Online);
+    }
+}
+
 // A service whose default changed in a later TesserKIT: speed was 3 before
 // settings version 1, 5 since. Its migrate() drops the old default.
 struct Demo : tesserkit::Service {
