@@ -142,4 +142,34 @@ TEST(firmware_peers_unconfirmed_image_isnt_sent) {
     CHECK(!r.installed);
 }
 
+// A cancelled update's answer must not be taken for the next node's:
+// ask lamp-f37c, cancel before its answer is carried, start an update of
+// the silent beta, then let lamp-f37c's late answer arrive while beta is
+// being checked. The answer belongs to the cancelled round, so beta must
+// stay "checking" and nothing must be sent to it.
+TEST(firmware_peers_late_answer_after_cancel) {
+    PeerFwRig r;
+    r.online();
+    r.pump(1000);
+    // A second node, silent: mounted, never answering.
+    const uint8_t mac[6] = {0x24, 0x6f, 0x28, 0, 0, 1};
+    r.link()->endpoint().peerSeen(udp_cases::ip(98), "beta", 0x4321, tesser::PeerAddress::fromBytes(mac, 6));
+    r.pump(100);
+    CHECK(tesserkit::findNode(r.dev.api(), "/peers/beta") != nullptr);
+    CHECK_EQ(r.set("/sys/firmware/peers/update", "\"lamp-f37c\"").status, Status::Ok);
+    r.step(20);  // lamp-f37c is asked: its answer isn't carried yet
+    CHECK_EQ(r.value("/sys/firmware/peers/state"), "\"checking lamp-f37c (1 of 1)\"");
+    CHECK_EQ(r.set("/sys/firmware/peers/cancel", "null").status, Status::Ok);
+    CHECK_EQ(r.set("/sys/firmware/peers/update", "\"beta\"").status, Status::Ok);
+    r.step(20);  // beta is asked
+    CHECK_EQ(r.value("/sys/firmware/peers/state"), "\"checking beta (1 of 1)\"");
+    r.pump(200);  // lamp-f37c's answer arrives; beta said nothing
+    CHECK_EQ(r.value("/sys/firmware/peers/nodes/beta/result"), "\"checking\"");
+    CHECK_EQ(r.value("/sys/firmware/peers/nodes/beta/version"), "\"\"");
+    CHECK_EQ(r.set("/sys/firmware/peers/cancel", "null").status, Status::Ok);
+    CHECK(rig::drainBackground());
+    CHECK(!r.installed);
+    CHECK(r.received.empty());
+}
+
 }  // namespace firmware_peers_cases

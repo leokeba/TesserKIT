@@ -48,6 +48,7 @@ private:
     Firmware& fw_;
     std::vector<Entry> entries_;
     size_t at_ = 0;
+    uint32_t round_ = 0;  // one per update(): a cancelled round's answer must not land in the next
     bool named_ = false;  // one node asked for by name
     Step step_ = Step::Idle;
     uint32_t size_ = 0;
@@ -131,6 +132,7 @@ Check Firmware::PeerUpdates::update(const std::string& name) {
     nodesNode_->changed();
     named_ = !name.empty();
     at_ = 0;
+    round_++;
     if (!client_) client_.reset(new tesser::LocalClient(fw_.dev_.api()));  // Admin: an admin asked
     step_ = Step::Next;
     setState("starting");
@@ -258,7 +260,9 @@ void Firmware::PeerUpdates::tick(uint32_t nowMs) {
             setState(text);
             step_ = Step::Reading;
             size_t at = at_;
-            bool sent = client_->get("/peers/" + e.node + "/sys/firmware", [this, at](Status s, JsonVariantConst b) {
+            uint32_t round = round_;
+            bool sent = client_->get("/peers/" + e.node + "/sys/firmware", [this, at, round](Status s, JsonVariantConst b) {
+                if (round != round_) return;  // an answer from a cancelled round
                 if (step_ != Step::Reading || at != at_) return;  // cancelled meanwhile
                 decide(entries_[at_], s, b);
             });
