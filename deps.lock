@@ -3,7 +3,7 @@
 # and the launcher it publishes (.github/workflows/release.yml). One
 # owner/repo@sha per line. Update it with scripts/pin.sh, after the
 # siblings' commits are pushed, and commit it with the change that needs them.
-leokeba/TesserAPI@4c508afb0b6dcce53c946f28018e25cb5e995ba3
+leokeba/TesserAPI@2864292afbc103bfa3757f9a85f0090d74ea6dab
 leokeba/TesserUI@3771b34ee4f14c0ee415af54f496b62e1cc2f530
-leokeba/NowTP@3b3813b9a032dc50b0af257c0448aeec6ef29483
+leokeba/NowTP@acd7f0f483e2611fe99bddb73c10d855367c5ce5
 leokeba/tsesp@e2f393d1b48bd6c800e8ba5253072877942d71d5
