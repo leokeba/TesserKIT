@@ -2122,6 +2122,25 @@ class CheckHeap(unittest.TestCase):
         self.assertLess(self.clock.now, 80)  # ~67 s after the fix, 99 s before
         self.assertLessEqual(len(calls), 10)
 
+    def test_board_answering_after_slow_misses_is_checked(self):
+        # Scenario: the board comes back on the third read, each read
+        # having taken its full 3 s timeout. check_heap must stop at
+        # that answer, record no failure, and log the heap line.
+        reads = []
+
+        def comes_back(board):
+            reads.append(board['name'])
+            self.clock.now += 3  # urlopen's timeout on a miss
+            if len(reads) < 3:
+                return None
+            return {'heap': 20000, 'minHeap': 15000, 'uptime': 12, 'resetReason': 'poweron'}
+
+        out = self.run_check_heap(comes_back)
+        self.assertEqual(hil.FAILURES, [])
+        self.assertEqual(len(reads), 3)
+        self.assertLess(self.clock.now, 60)  # stopped at the answer, not the bound
+        self.assertIn('heap 20000, lowest 15000', out)
+
 
 class FakeClock:
     """hil.time's stand-in: time() reads `now`, sleep() advances it."""
