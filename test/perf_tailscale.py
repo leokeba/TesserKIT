@@ -12,7 +12,9 @@ raw TCP over the tunnel, a file GET over the LAN, a file GET over the
 tunnel, a file PUT over the LAN and a file PUT over the tunnel,
 starting on the other leg on alternate rounds. Then ping
 over each. Prints every round with each leg's /sys/tailscale/status
-queueDropped delta, the medians, the before/after queueDropped, and
+queueDropped delta, the medians (followed by a `degraded` note when a
+LAN leg falls below 60% of its tunnel counterpart or ping LAN avg
+exceeds 100 ms), the before/after queueDropped, and
 /sys/status heap, minHeap and psram.
 The 256 KB test file it uploads is deleted afterwards.
 """
@@ -30,6 +32,16 @@ import urllib.request
 PROBE_PORT = 5001
 FILENAME = 'perf_tailscale.bin'
 FILE_BYTES = 256 * 1024
+# A LAN leg at less than this share of its same-workload tunnel median means
+# the LAN itself collapsed (LAN should never run that far below the tunnel),
+# and a ping LAN avg above this means the LAN link itself is slow. Either
+# marks the whole visit degraded, so pooled medians don't mix it with
+# clean visits. LAN legs are not compared with each other: raw, file and
+# PUT have different baselines.
+LAN_TUNNEL_PAIRS = (('raw LAN', 'raw tunnel'), ('file LAN', 'file tunnel'),
+                    ('PUT LAN', 'PUT tunnel'))
+DEGRADED_LAN_FRACTION = 0.6
+DEGRADED_PING_AVG_MS = 100.0
 
 
 def host_of(url):
@@ -142,6 +154,34 @@ def ping(host):
     return None
 
 
+def ping_avg_ms(line):
+    """The avg field of a `min/avg/max` ping line, or None if unreadable."""
+    if not line or '=' not in line:
+        return None
+    fields = line.rpartition('=')[2].split('/')
+    if len(fields) < 2:
+        return None
+    try:
+        return float(fields[1])
+    except ValueError:
+        return None
+
+
+def degraded_reasons(medians, ping_lan=None):
+    """Why this visit is degraded, in words; empty when it is clean."""
+    reasons = []
+    for lan, tunnel in LAN_TUNNEL_PAIRS:
+        if lan in medians and tunnel in medians and medians[tunnel] > 0 \
+                and medians[lan] < DEGRADED_LAN_FRACTION * medians[tunnel]:
+            reasons.append(
+                f'{lan} median {medians[lan]:.0f} KB/s is below 60% of '
+                f'{tunnel} median {medians[tunnel]:.0f} KB/s')
+    avg = ping_avg_ms(ping_lan)
+    if avg is not None and avg > DEGRADED_PING_AVG_MS:
+        reasons.append(f'ping LAN avg {avg:.1f} ms exceeds 100 ms')
+    return reasons
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('lan_url')
@@ -208,12 +248,18 @@ def main(argv=None):
         except Exception as e:
             print(f'deleted {FILENAME}: FAILED {e!r}')
 
+    medians = {name: statistics.median(legs[name]) for name in legs
+               if legs[name]}
     for name in ('raw LAN', 'raw tunnel', 'file LAN', 'file tunnel',
                  'PUT LAN', 'PUT tunnel'):
-        if legs[name]:
-            print(f'median {name}: {statistics.median(legs[name]):.0f} KB/s')
-    print(f'ping LAN: {ping(host_of(lan))}')
+        if name in medians:
+            print(f'median {name}: {medians[name]:.0f} KB/s')
+    ping_lan = ping(host_of(lan))
+    print(f'ping LAN: {ping_lan}')
     print(f'ping tunnel: {ping(host_of(tunnel))}')
+    reasons = degraded_reasons(medians, ping_lan)
+    if reasons:
+        print(f'degraded: {"; ".join(reasons)}')
     after_dropped = queue_dropped([tunnel, lan])
     after_status = status_snapshot(tunnel) or status_snapshot(lan)
     print(f'after: queueDropped={after_dropped} (delta '

@@ -120,5 +120,65 @@ class PerLegDropped(unittest.TestCase):
                       out.getvalue())
 
 
+class DegradedVisit(unittest.TestCase):
+    def run_main(self, raw_rate, file_rate, put_rate, ping_lines):
+        with mock.patch.object(perf_tailscale, 'request',
+                               return_value=(200, b'')), \
+             mock.patch.object(perf_tailscale, 'status_snapshot',
+                               return_value=(1000, 900, None)), \
+             mock.patch.object(perf_tailscale, 'queue_dropped',
+                               return_value=10), \
+             mock.patch.object(perf_tailscale, 'raw_rate', raw_rate), \
+             mock.patch.object(perf_tailscale, 'file_rate', file_rate), \
+             mock.patch.object(perf_tailscale, 'put_rate', put_rate), \
+             mock.patch.object(perf_tailscale, 'ping',
+                               side_effect=ping_lines):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = perf_tailscale.main(['http://lan', 'http://tunnel',
+                                          '--rounds', '3', '--seconds', '1'])
+        self.assertEqual(rc, 0)
+        return out.getvalue().splitlines()
+
+    def test_lan_median_below_tunnel_is_degraded(self):
+        # B2-shaped round set: raw LAN collapses to 281 while raw tunnel
+        # stays at 550 (281 < 60% of 550), the other legs stay clean and
+        # ping is clean, so only the LAN/tunnel ratio can flag the visit.
+        def raw_rate(host, seconds):
+            return 281 if host == 'lan' else 550
+
+        lines = self.run_main(raw_rate, lambda url, seconds: 255,
+                              lambda url, seconds: 40,
+                              ['rtt min/avg/max/mdev = 1.0/12.0/30.0/5.0 ms',
+                               'rtt min/avg/max/mdev = 5.0/20.0/40.0/8.0 ms'])
+        self.assertIn('median raw LAN: 281 KB/s', lines)
+        self.assertIn('median raw tunnel: 550 KB/s', lines)
+        degraded = [line for line in lines if line.startswith('degraded:')]
+        self.assertEqual(len(degraded), 1)
+        self.assertIn('raw LAN', degraded[0])
+        self.assertIn('raw tunnel', degraded[0])
+
+    def test_ping_lan_avg_over_100ms_is_degraded(self):
+        # Rates clean on both legs; only ping LAN avg (123.4 ms) exceeds
+        # 100 ms, so only the ping check can flag the visit.
+        lines = self.run_main(lambda host, seconds: 550,
+                              lambda url, seconds: 255,
+                              lambda url, seconds: 40,
+                              ['rtt min/avg/max/mdev = 1.0/123.4/200.0/50.0 ms',
+                               'rtt min/avg/max/mdev = 5.0/20.0/40.0/8.0 ms'])
+        degraded = [line for line in lines if line.startswith('degraded:')]
+        self.assertEqual(len(degraded), 1)
+        self.assertIn('ping LAN avg 123.4 ms', degraded[0])
+
+    def test_clean_run_is_not_degraded(self):
+        # Equal LAN/tunnel medians and a fast ping: no degraded note.
+        lines = self.run_main(lambda host, seconds: 550,
+                              lambda url, seconds: 255,
+                              lambda url, seconds: 40,
+                              ['rtt min/avg/max/mdev = 1.0/12.0/30.0/5.0 ms',
+                               'rtt min/avg/max/mdev = 5.0/20.0/40.0/8.0 ms'])
+        self.assertFalse(any('degraded' in line for line in lines))
+
+
 if __name__ == '__main__':
     unittest.main()
