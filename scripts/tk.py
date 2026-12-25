@@ -2151,11 +2151,20 @@ def pinned_sources(owner, skip=frozenset()):
             if subprocess.run(['git', 'cat-file', '-e', sha + '^{commit}'], cwd=src,
                               capture_output=True).returncode:
                 run(['git', 'fetch', '-q', 'origin'], src, f'{repo}: fetching {sha[:7]}')
-            os.makedirs(dest + '.part', exist_ok=True)
-            tar = subprocess.run(f'git archive {sha} | tar -x -C "{dest}.part"', shell=True, cwd=src)
-            if tar.returncode:
-                die(f'{repo}: no commit {sha} (is {src} a clone of it?)')
-            os.replace(dest + '.part', dest)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            # A directory of its own: another build may be fetching the same commit.
+            with tempfile.TemporaryDirectory(prefix=repo + '.', dir=os.path.dirname(dest)) as tmp:
+                part = os.path.join(tmp, repo)
+                os.mkdir(part)
+                tar = subprocess.run(f'set -o pipefail; git archive {sha} | tar -x -C "{part}"',
+                                     shell=True, executable='/bin/bash', cwd=src)
+                if tar.returncode:
+                    die(f'{repo}: no commit {sha} (is {src} a clone of it?)')
+                try:
+                    os.rename(part, dest)
+                except OSError:
+                    if not os.path.isdir(dest):  # not the other build's copy: a real error
+                        raise
         env[dep_vars(repo)[1]] = dest
     return env
 

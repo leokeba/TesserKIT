@@ -595,6 +595,38 @@ class BuildPathEnv(unittest.TestCase):
             self.assertIn(f'TESSERAPI_PATH="{real}"', commands[0])
             self.assertNotIn(decoy, commands[0])
 
+class PinnedSources(unittest.TestCase):
+    def test_two_builds_fetch_the_same_commit(self):
+        """Two `tk build --pinned` at once: the second finds the first's copy in
+        place when it is done, and neither leaves a temporary directory."""
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, 'TesserAPI')
+            os.mkdir(src)
+            git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@localhost']
+            write_file(src, 'a.txt', b'a')
+            for args in (['init', '-q'], ['add', '.'], ['commit', '-qm', 'a']):
+                subprocess.run(git + args, cwd=src, check=True)
+            sha = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=src, check=True,
+                                 capture_output=True, text=True).stdout.strip()
+            rename, started, nested = os.rename, [], []
+
+            def late_rename(part, dest):
+                if not started:  # the other build finishes just before this one
+                    started.append(True)
+                    nested.append(tk.pinned_sources(d))
+                rename(part, dest)
+
+            with unittest.mock.patch.object(tk, 'CACHE', d), \
+                    unittest.mock.patch.object(tk, 'pins', lambda owner: {'TesserAPI': sha}), \
+                    unittest.mock.patch.object(tk, 'sibling', lambda repo, owner: src), \
+                    unittest.mock.patch.object(os, 'rename', late_rename):
+                env = tk.pinned_sources(d)
+            self.assertEqual(nested, [env])
+            parent = os.path.join(d, 'src', sha[:12])
+            self.assertEqual(os.listdir(parent), ['TesserAPI'])
+            self.assertEqual(os.listdir(os.path.join(parent, 'TesserAPI')), ['a.txt'])
+
+
 class BuildTsespOptional(unittest.TestCase):
     """deps.lock pins tsesp, but only Tailscale builds need it: a missing
     checkout stops a `-D TAILSCALE=y` build and lets any other build go on,
