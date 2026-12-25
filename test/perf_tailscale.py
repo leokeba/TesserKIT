@@ -8,8 +8,9 @@ The device runs examples/idf/full built with -DPROFILE=psram -DTAILSCALE=y
 -DTAILSCALE_PROBE=y: the probe sends zeros on TCP port 5001, so a raw
 connection measures the tunnel itself, with no file server in the way.
 Each round measures, 5 seconds each by default: raw TCP over the LAN,
-raw TCP over the tunnel, a file GET over the LAN and a file GET over
-the tunnel, starting on the other leg on alternate rounds. Then ping
+raw TCP over the tunnel, a file GET over the LAN, a file GET over the
+tunnel, a file PUT over the LAN and a file PUT over the tunnel,
+starting on the other leg on alternate rounds. Then ping
 over each. Prints every round with each leg's /sys/tailscale/status
 queueDropped delta, the medians, the before/after queueDropped, and
 /sys/status heap, minHeap and psram.
@@ -106,6 +107,29 @@ def file_rate(url, seconds):
     return (rate, errors) if errors else rate
 
 
+def put_rate(url, seconds):
+    """KB/s of repeated PUTs of the test file, for `seconds` seconds."""
+    path = '/sys/files/file?filename=' + urllib.parse.quote(FILENAME)
+    data = bytes(range(256)) * (FILE_BYTES // 256)
+    start = time.monotonic()
+    total, errors = 0, 0
+    while True:
+        left = seconds - (time.monotonic() - start)
+        if left <= 0:
+            break
+        try:
+            status, _ = request(url, path, data=data, method='PUT',
+                                timeout=max(15.0, min(60.0, left)))
+            if status == 200:
+                total += len(data)
+            else:
+                errors += 1
+        except Exception:
+            errors += 1
+    rate = total / (time.monotonic() - start) / 1000
+    return (rate, errors) if errors else rate
+
+
 def ping(host):
     """The min/avg/max line of `ping -c 15`, or None when unavailable."""
     if not shutil.which('ping'):
@@ -140,13 +164,16 @@ def main(argv=None):
         if status != 200:
             print(f'upload failed: HTTP {status}')
             return 1
-        legs = {'raw LAN': [], 'raw tunnel': [], 'file LAN': [], 'file tunnel': []}
+        legs = {'raw LAN': [], 'raw tunnel': [], 'file LAN': [], 'file tunnel': [],
+                'PUT LAN': [], 'PUT tunnel': []}
         last_dropped = before_dropped
         for round_ in range(1, args.rounds + 1):
             order = [('raw LAN', lambda: raw_rate(host_of(lan), args.seconds)),
                      ('raw tunnel', lambda: raw_rate(host_of(tunnel), args.seconds)),
                      ('file LAN', lambda: file_rate(lan, args.seconds)),
-                     ('file tunnel', lambda: file_rate(tunnel, args.seconds))]
+                     ('file tunnel', lambda: file_rate(tunnel, args.seconds)),
+                     ('PUT LAN', lambda: put_rate(lan, args.seconds)),
+                     ('PUT tunnel', lambda: put_rate(tunnel, args.seconds))]
             if round_ % 2 == 0:
                 order.reverse()
             results = []
@@ -181,7 +208,8 @@ def main(argv=None):
         except Exception as e:
             print(f'deleted {FILENAME}: FAILED {e!r}')
 
-    for name in ('raw LAN', 'raw tunnel', 'file LAN', 'file tunnel'):
+    for name in ('raw LAN', 'raw tunnel', 'file LAN', 'file tunnel',
+                 'PUT LAN', 'PUT tunnel'):
         if legs[name]:
             print(f'median {name}: {statistics.median(legs[name]):.0f} KB/s')
     print(f'ping LAN: {ping(host_of(lan))}')

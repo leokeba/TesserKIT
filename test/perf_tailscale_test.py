@@ -17,17 +17,17 @@ import perf_tailscale  # noqa: E402
 
 class PerLegDropped(unittest.TestCase):
     def test_per_leg_dropped_delta(self):
-        # Copied from the per-leg loop in test/perf_tailscale.py:150-162.
-        # Scenario: three rounds of four legs (raw/file x LAN/tunnel), each
-        # leg measuring 110 KB/s (raw) or 100 KB/s (file), while
-        # /sys/tailscale/status queueDropped rises from 10 before the run
-        # to 12 after the first leg, stays 12, then rises to 15, 17, 17,
-        # 20, 20, 22, 22, 25, 25, 28 and 28 after the last leg (the final
-        # 28 is the whole-run after read). Every round line must carry the
-        # delta since the previous queueDropped sample, e.g.
-        # 'raw tunnel 110 KB/s (+2 dropped)'.
-        dropped = mock.Mock(side_effect=[10, 12, 12, 15, 17, 17, 20, 20,
-                                         22, 22, 25, 25, 28, 28])
+        # Copied from the per-leg loop in test/perf_tailscale.py:180-200.
+        # Scenario: three rounds of six legs (raw/file/PUT x LAN/tunnel),
+        # each leg measuring 110 KB/s (raw), 100 KB/s (file) or 40 KB/s
+        # (PUT), while /sys/tailscale/status queueDropped rises from 10
+        # before the run in +2/+0/+3 steps after each leg, to 40 after
+        # the last leg and 40 again for the whole-run after read. Every
+        # round line must carry the delta since the previous
+        # queueDropped sample, e.g. 'raw tunnel 110 KB/s (+2 dropped)'.
+        dropped = mock.Mock(side_effect=[10, 12, 12, 15, 17, 17, 20, 22,
+                                         22, 25, 27, 27, 30, 32, 32, 35,
+                                         37, 37, 40, 40])
         with mock.patch.object(perf_tailscale, 'request',
                                return_value=(200, b'')), \
              mock.patch.object(perf_tailscale, 'status_snapshot',
@@ -35,6 +35,7 @@ class PerLegDropped(unittest.TestCase):
              mock.patch.object(perf_tailscale, 'queue_dropped', dropped), \
              mock.patch.object(perf_tailscale, 'raw_rate', return_value=110), \
              mock.patch.object(perf_tailscale, 'file_rate', return_value=100), \
+             mock.patch.object(perf_tailscale, 'put_rate', return_value=40), \
              mock.patch.object(perf_tailscale, 'ping', return_value=None):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -44,19 +45,16 @@ class PerLegDropped(unittest.TestCase):
         lines = out.getvalue().splitlines()
         self.assertIn('before: queueDropped=10 heap/minHeap/psram=(1000, 900, None)',
                       lines)
-        self.assertIn('after: queueDropped=28 (delta 18) '
+        self.assertIn('after: queueDropped=40 (delta 30) '
                       'heap/minHeap/psram=(1000, 900, None)', lines)
-        # 1 before + 12 legs + 1 after, tunnel first on every read.
-        self.assertEqual(dropped.call_count, 14)
+        # 1 before + 18 legs + 1 after, tunnel first on every read.
+        self.assertEqual(dropped.call_count, 20)
         for call in dropped.call_args_list:
             self.assertEqual(call.args, (['http://tunnel', 'http://lan'],))
         # Each leg's delta against the previous sample (before=10, then
         # 12, 12, 15, ...): zeros included, so a leg with no drops is
         # still attributed rather than left silent.
-        expected = ['(+2 dropped)', '(+0 dropped)', '(+3 dropped)',
-                    '(+2 dropped)', '(+0 dropped)', '(+3 dropped)',
-                    '(+0 dropped)', '(+2 dropped)', '(+0 dropped)',
-                    '(+3 dropped)', '(+0 dropped)', '(+3 dropped)']
+        expected = ['(+2 dropped)', '(+0 dropped)', '(+3 dropped)'] * 6
         deltas = []
         for line in lines:
             if line.startswith('round '):
@@ -69,10 +67,16 @@ class PerLegDropped(unittest.TestCase):
                       lines[1].partition(': ')[2])
         self.assertIn('file tunnel 100 KB/s (+2 dropped)',
                       lines[1].partition(': ')[2])
+        self.assertIn('PUT LAN 40 KB/s (+0 dropped)',
+                      lines[1].partition(': ')[2])
+        self.assertIn('PUT tunnel 40 KB/s (+3 dropped)',
+                      lines[1].partition(': ')[2])
+        self.assertIn('median PUT LAN: 40 KB/s', lines)
+        self.assertIn('median PUT tunnel: 40 KB/s', lines)
 
 
     def test_per_leg_dropped_failed_and_unreadable(self):
-        # Copied from the per-leg loop in test/perf_tailscale.py:150-162.
+        # Copied from the per-leg loop in test/perf_tailscale.py:180-200.
         # Scenario: the first leg (raw LAN) raises, the second leg's
         # queueDropped read answers nothing (None), and the third leg
         # brings the counter from 11 to 14. The failed leg still carries
@@ -93,9 +97,11 @@ class PerLegDropped(unittest.TestCase):
                                return_value=(1000, 900, None)), \
              mock.patch.object(perf_tailscale, 'queue_dropped',
                                side_effect=[10, 11, None, 14, 14, 14, 14, 14,
-                                            14, 14, 14, 14, 14, 14]), \
+                                            14, 14, 14, 14, 14, 14, 14, 14, 14,
+                                            14, 14, 14]), \
              mock.patch.object(perf_tailscale, 'raw_rate', raw_rate), \
              mock.patch.object(perf_tailscale, 'file_rate', return_value=100), \
+             mock.patch.object(perf_tailscale, 'put_rate', return_value=40), \
              mock.patch.object(perf_tailscale, 'ping', return_value=None):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -106,6 +112,7 @@ class PerLegDropped(unittest.TestCase):
         self.assertIn("raw LAN FAILED RuntimeError('boom') (+1 dropped)", round1)
         self.assertIn('raw tunnel 110 KB/s (? dropped)', round1)
         self.assertIn('file LAN 100 KB/s (+3 dropped)', round1)
+        self.assertIn('PUT LAN 40 KB/s (+0 dropped)', round1)
         # The failed leg still counted a rate-free entry, the run went on
         # through all rounds, and the whole-run delta is from before=10.
         self.assertEqual(len(calls), 6)  # 2 raw legs a round, first raised
