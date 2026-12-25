@@ -472,13 +472,25 @@ class ArtNetServer(http.server.ThreadingHTTPServer):
 
         def answer(self):
             n = int(self.headers.get('Content-Length') or 0)
-            if n:
-                self.rfile.read(n)
+            raw = self.rfile.read(n) if n else b''
             path = self.path[len('/api'):] if self.path.startswith('/api') else self.path
             dev = self.server
             status = 200
             with dev.lock:
-                if path == '/sys/auth/open':
+                if self.command == 'PATCH' and path == '/led':
+                    # The script's teardown restoring /led: apply the write,
+                    # as the device would, so a later GET /led shows it.
+                    try:
+                        values = json.loads(raw)
+                    except (ValueError, UnicodeDecodeError):
+                        values = {}
+                    if isinstance(values, dict):
+                        if isinstance(values.get('brightness'), int) and not isinstance(values.get('brightness'), bool):
+                            dev.brightness = values['brightness']
+                        if isinstance(values.get('on'), bool):
+                            dev.on = values['on']
+                    body = json.dumps({'brightness': dev.brightness, 'on': dev.on}).encode()
+                elif path == '/sys/auth/open':
                     body = b'true'
                 elif path == '/led':
                     body = json.dumps({'brightness': dev.brightness, 'on': dev.on}).encode()

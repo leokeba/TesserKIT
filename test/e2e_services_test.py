@@ -85,7 +85,7 @@ class Scripts(unittest.TestCase):
             s.stop()
         self.assertEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
-        self.assertIn('DONE pass=8 fail=0', out)
+        self.assertIn('DONE pass=9 fail=0', out)
 
     def test_services_artnet_stream_lost_last_frame(self):
         # Scenario: the stream's last datagram is lost on the way (the bench
@@ -111,7 +111,7 @@ class Scripts(unittest.TestCase):
         # with every check passing, as against a device that lost nothing.
         self.assertEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
-        self.assertIn('DONE pass=8 fail=0', out)
+        self.assertIn('DONE pass=9 fail=0', out)
 
     def test_services_artnet_first_frame_lost(self):
         # Scenario: the first single-datagram check's frame is lost on the way
@@ -137,7 +137,7 @@ class Scripts(unittest.TestCase):
         # with every check passing, as against a device that lost nothing.
         self.assertEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
-        self.assertIn('DONE pass=8 fail=0', out)
+        self.assertIn('DONE pass=9 fail=0', out)
 
     def test_services_artnet_first_poll_lost(self):
         # Scenario: the first Art-Poll is lost on the way, so no PollReply
@@ -159,7 +159,7 @@ class Scripts(unittest.TestCase):
         # as against a device that lost nothing.
         self.assertEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
-        self.assertIn('DONE pass=8 fail=0', out)
+        self.assertIn('DONE pass=9 fail=0', out)
 
     def test_services_artnet_gate_frame_lost(self):
         # Scenario: the gate-off check's frame is lost on the way (the bench
@@ -185,7 +185,7 @@ class Scripts(unittest.TestCase):
         # with every check passing, as against a device that lost nothing.
         self.assertEqual(rc, 0, out)
         self.assertNotIn('Traceback', out)
-        self.assertIn('DONE pass=8 fail=0', out)
+        self.assertIn('DONE pass=9 fail=0', out)
 
     def test_services_artnet_port_busy(self):
         # Another program holds UDP 6454 (TouchDesigner, QLC+, any Art-Net
@@ -216,6 +216,33 @@ class Scripts(unittest.TestCase):
         self.assertTrue(any(l.startswith('FAIL ') and '6454' in l
                             for l in out.splitlines()), out)
         self.assertIn('DONE pass=0 fail=1', out)
+
+    def test_services_artnet_led_restored(self):
+        # Scenario: test_artnet drives /led over Art-Net (channel 1 to
+        # /led/brightness 100, 37, 80; channel 2 gating /led/on) and never
+        # restores it; /led is persisted (examples/idf/full/main/main.cpp:100-104),
+        # so a full run leaves the board at {"on": True, "brightness": 80} --
+        # the same bug class as the mqtt section, out of de2767f's scope.
+        # Copied from test_services_mqtt_led_restored: run
+        # `e2e_services.py --only artnet` against ArtNetServer, whose DMX
+        # writes dirty its /led, and done when, after the run, GET /led on
+        # the fake device equals its pre-run value {'brightness': 128,
+        # 'on': False}. test_artnet must capture /led before its first DMX
+        # send and restore it in a finally, with a check saying so.
+        self.skip_if_artnet_port_busy()
+        initial = {'brightness': 128, 'on': False}  # ArtNetServer's start
+        s = ArtNetServer()
+        try:
+            rc, out = self.run_script('e2e_services.py', s.url, '--only', 'artnet')
+            final = e2e_http.Device(s.url).value('/led')
+        finally:
+            s.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertIn('DONE pass=9 fail=0', out)
+        # The DMX cases ran (they leave brightness 80 / on true), so this is
+        # not vacuous: the run left the LED as it found it.
+        self.assertEqual(final, initial)
 
     def test_fakes_artnet_bind_failure_closes_socket(self):
         # Scenario: another program holds UDP 6454 (TouchDesigner, QLC+, any
@@ -264,7 +291,7 @@ class Scripts(unittest.TestCase):
         self.skip_if_artnet_port_busy()
         rc, out = self.run_script('e2e_services.py', dead_url(), '--only', 'artnet')
         self.assert_clean_failure(rc, out)
-        self.assertIn('DONE pass=0 fail=7', out)
+        self.assertIn('DONE pass=0 fail=8', out)
 
     def test_services_html(self):
         self.skip_if_artnet_port_busy()
@@ -274,7 +301,8 @@ class Scripts(unittest.TestCase):
         finally:
             s.stop()
         self.assert_clean_failure(rc, out)
-        self.assertIn('DONE pass=0 fail=7', out)
+        # The restore check passes against the HTML page's 200 reply.
+        self.assertIn('DONE pass=1 fail=7', out)
 
     def test_services_close(self):
         self.skip_if_artnet_port_busy()
@@ -284,7 +312,7 @@ class Scripts(unittest.TestCase):
         finally:
             s.stop()
         self.assert_clean_failure(rc, out)
-        self.assertIn('DONE pass=0 fail=7', out)
+        self.assertIn('DONE pass=0 fail=8', out)
 
     def test_services_mqtt_broker_down(self):
         # --broker at an address where nothing listens: the script must not

@@ -17,8 +17,8 @@ device not already connected to it (MQTT_URI in the example's secrets.h) is
 pointed at it, and its MQTT settings are put back after - or left off when
 they were unreadable or an interrupted run had already pointed the device
 here, since the broker is gone between runs. The LED's values are captured
-before the MQTT command cases and put back after them: /led is persisted, so
-they would survive the run. The device restarts once. A
+before the Art-Net and MQTT command cases and put back after them: /led is
+persisted, so they would survive the run. The device restarts once. A
 device with an admin account (as test/e2e_device.py leaves it) is signed in
 to with --user and --password.
 """
@@ -87,104 +87,115 @@ def test_artnet(dev):
         return
     sock.settimeout(2)
     target = (dev.host, 6454)
-    raw = dev.value('/sys/artnet/status/packets')
-    before = raw if isinstance(raw, (int, float)) else 0
+    # The DMX cases below leave /led at test values (brightness 80, on), and
+    # /led is persisted: capture it before the first send and put it back in
+    # the teardown, the way test_mqtt does, so a --only artnet run leaves the
+    # board as it found it.
+    led_before = dev.value('/led')
+    try:
+        raw = dev.value('/sys/artnet/status/packets')
+        before = raw if isinstance(raw, (int, float)) else 0
 
-    # One frame is one datagram, and the bench Wi-Fi loses some in bursts
-    # (the losses that failed artnet_stream_last_value on 2026-12-15 and in
-    # the 11-28 and 12-08 runs): waiting once reads a lost frame as a wrong
-    # value. Re-send it inside the 5 s window instead, its sequence counting
-    # on as a console's does (the device counts a repeated one as a sequence
-    # error), stopping as soon as /led shows it; a genuinely wrong value
-    # still fails, the re-send carrying the same frame.
-    seq = 1
+        # One frame is one datagram, and the bench Wi-Fi loses some in bursts
+        # (the losses that failed artnet_stream_last_value on 2026-12-15 and in
+        # the 11-28 and 12-08 runs): waiting once reads a lost frame as a wrong
+        # value. Re-send it inside the 5 s window instead, its sequence counting
+        # on as a console's does (the device counts a repeated one as a sequence
+        # error), stopping as soon as /led shows it; a genuinely wrong value
+        # still fails, the re-send carrying the same frame.
+        seq = 1
 
-    def send_until(channels, shown):
-        nonlocal seq
+        def send_until(channels, shown):
+            nonlocal seq
+            led = None
+            end = time.time() + 5.0 * _wait_scale()
+            while time.time() < end and led is None:
+                sock.sendto(art_dmx(0, channels, sequence=seq), target)
+                sleep(0.025)
+                seq = seq % 255 + 1
+                led = (lambda v: v if shown(v) else None)(dev.value('/led'))
+            return led
+
+        led = send_until([100, 200], lambda v: field(v, 'brightness') == 100)
+        check('artnet_channel_to_brightness', field(led, 'brightness') == 100, led)
+        check('artnet_gate_on', field(led, 'on') is True, led)
+
+        led = send_until([37, 10], lambda v: v and not field(v, 'on'))
+        check('artnet_gate_off', field(led, 'on') is False and field(led, 'brightness') == 37, led)
+
+        sock.sendto(art_dmx(5, [250, 250]), target)  # another universe
+        sleep(0.5)
+        led = dev.value('/led')
+        check('artnet_other_universe_ignored', field(led, 'brightness') == 37, led)
+        st = dev.value('/sys/artnet/status')
+        pkts, uni, age = field(st, 'packets'), field(st, 'universe'), field(st, 'age')
+        check('artnet_status', isinstance(pkts, (int, float)) and pkts >= before + 3 and uni == 5
+              and isinstance(age, (int, float)) and age >= 0, st)
+
+        # A stream at 40 frames a second, as a console sends.
+        t0 = time.time()
+        for i in range(80):
+            sock.sendto(art_dmx(0, [i + 1, 255], sequence=i % 255 + 1), target)
+            sleep(0.025)
+        rate = 80 / (time.time() - t0)
+        # A console keeps streaming while the value is waited for, so a datagram
+        # lost on the way is re-sent by the next frame: a console never stops.
+        # Waiting once for the last frame read one loss as a wrong brightness
+        # (the 2026-12-15 gledopto-c run and the 11-28 and 12-08 nightlies
+        # failed this check that way). Keep the last frame going inside the
+        # window, its sequence counting on as a console's does: the device
+        # counts a repeated one as a sequence error.
         led = None
         end = time.time() + 5.0 * _wait_scale()
+        k = 0
         while time.time() < end and led is None:
-            sock.sendto(art_dmx(0, channels, sequence=seq), target)
+            sock.sendto(art_dmx(0, [80, 255], sequence=(80 + k) % 255 + 1), target)
             sleep(0.025)
-            seq = seq % 255 + 1
-            led = (lambda v: v if shown(v) else None)(dev.value('/led'))
-        return led
+            k += 1
+            led = (lambda v: v if field(v, 'brightness') == 80 else None)(dev.value('/led'))
+        check('artnet_stream_last_value', field(led, 'brightness') == 80 and field(led, 'on'), led)
+        print(f'     ({rate:.0f} frames/s sent)')
 
-    led = send_until([100, 200], lambda v: field(v, 'brightness') == 100)
-    check('artnet_channel_to_brightness', field(led, 'brightness') == 100, led)
-    check('artnet_gate_on', field(led, 'on') is True, led)
-
-    led = send_until([37, 10], lambda v: v and not field(v, 'on'))
-    check('artnet_gate_off', field(led, 'on') is False and field(led, 'brightness') == 37, led)
-
-    sock.sendto(art_dmx(5, [250, 250]), target)  # another universe
-    sleep(0.5)
-    led = dev.value('/led')
-    check('artnet_other_universe_ignored', field(led, 'brightness') == 37, led)
-    st = dev.value('/sys/artnet/status')
-    pkts, uni, age = field(st, 'packets'), field(st, 'universe'), field(st, 'age')
-    check('artnet_status', isinstance(pkts, (int, float)) and pkts >= before + 3 and uni == 5
-          and isinstance(age, (int, float)) and age >= 0, st)
-
-    # A stream at 40 frames a second, as a console sends.
-    t0 = time.time()
-    for i in range(80):
-        sock.sendto(art_dmx(0, [i + 1, 255], sequence=i % 255 + 1), target)
-        sleep(0.025)
-    rate = 80 / (time.time() - t0)
-    # A console keeps streaming while the value is waited for, so a datagram
-    # lost on the way is re-sent by the next frame: a console never stops.
-    # Waiting once for the last frame read one loss as a wrong brightness
-    # (the 2026-12-15 gledopto-c run and the 11-28 and 12-08 nightlies
-    # failed this check that way). Keep the last frame going inside the
-    # window, its sequence counting on as a console's does: the device
-    # counts a repeated one as a sequence error.
-    led = None
-    end = time.time() + 5.0 * _wait_scale()
-    k = 0
-    while time.time() < end and led is None:
-        sock.sendto(art_dmx(0, [80, 255], sequence=(80 + k) % 255 + 1), target)
-        sleep(0.025)
-        k += 1
-        led = (lambda v: v if field(v, 'brightness') == 80 else None)(dev.value('/led'))
-    check('artnet_stream_last_value', field(led, 'brightness') == 80 and field(led, 'on'), led)
-    print(f'     ({rate:.0f} frames/s sent)')
-
-    # A console polls again when a reply goes missing: one lost datagram is
-    # the link, not the device (the bench Wi-Fi loses some in bursts: the
-    # 2026-12-15 soak missed 14 of 2256 polls, each within a ping loss).
-    # Poll every second inside the window; the checks below stay on the
-    # reply itself. The wait stops at the next Poll, not the window's end:
-    # a wait that ran to the end would eat the whole (scaled) window and
-    # the re-send would never happen.
-    reply = None
-    end = time.time() + 3 * _wait_scale()
-    next_poll = 0.0
-    while time.time() < end:
-        now = time.time()
-        if now >= next_poll:
-            sock.sendto(art_poll(), target)
-            next_poll = now + 1.0 * _wait_scale()
-        sock.settimeout(max(0.05, min(0.5, end - now, next_poll - now)))
-        try:
-            data, addr = sock.recvfrom(1024)
-        except socket.timeout:
-            continue
-        if addr[0] == dev.host and data[8:10] == struct.pack('<H', 0x2100):
-            reply = data
-            break
-    if check('artnet_poll_reply', reply is not None and len(reply) == 239,
-             'no PollReply within 3 s' if reply is None else len(reply)):
-        ip = '.'.join(str(b) for b in reply[10:14])
-        short = reply[26:44].split(b'\0')[0].decode()
-        long_ = reply[44:108].split(b'\0')[0].decode()
-        # The short name is the device's name (/sys/name, else its label and
-        # MAC end), cut to 17 characters; the long one its hostname.
-        name = dev.value('/sys/name') or ''
-        host = dev.value('/sys/network/host') or dev.value('/sys/network/hostname')
-        check('artnet_poll_reply_fields', ip == dev.host and short and (not name or short == name[:17]) and
-              long_ == host, (ip, short, long_, name, host))
-    sock.close()
+        # A console polls again when a reply goes missing: one lost datagram is
+        # the link, not the device (the bench Wi-Fi loses some in bursts: the
+        # 2026-12-15 soak missed 14 of 2256 polls, each within a ping loss).
+        # Poll every second inside the window; the checks below stay on the
+        # reply itself. The wait stops at the next Poll, not the window's end:
+        # a wait that ran to the end would eat the whole (scaled) window and
+        # the re-send would never happen.
+        reply = None
+        end = time.time() + 3 * _wait_scale()
+        next_poll = 0.0
+        while time.time() < end:
+            now = time.time()
+            if now >= next_poll:
+                sock.sendto(art_poll(), target)
+                next_poll = now + 1.0 * _wait_scale()
+            sock.settimeout(max(0.05, min(0.5, end - now, next_poll - now)))
+            try:
+                data, addr = sock.recvfrom(1024)
+            except socket.timeout:
+                continue
+            if addr[0] == dev.host and data[8:10] == struct.pack('<H', 0x2100):
+                reply = data
+                break
+        if check('artnet_poll_reply', reply is not None and len(reply) == 239,
+                 'no PollReply within 3 s' if reply is None else len(reply)):
+            ip = '.'.join(str(b) for b in reply[10:14])
+            short = reply[26:44].split(b'\0')[0].decode()
+            long_ = reply[44:108].split(b'\0')[0].decode()
+            # The short name is the device's name (/sys/name, else its label and
+            # MAC end), cut to 17 characters; the long one its hostname.
+            name = dev.value('/sys/name') or ''
+            host = dev.value('/sys/network/host') or dev.value('/sys/network/hostname')
+            check('artnet_poll_reply_fields', ip == dev.host and short and (not name or short == name[:17]) and
+                  long_ == host, (ip, short, long_, name, host))
+    finally:
+        # /led is persisted: put it back even when a check failed or the run
+        # was interrupted, and say so when it could not be restored.
+        check('artnet_led_restored', led_before is not None
+              and dev.request('PATCH', '/led', led_before)[0] == 200, led_before)
+        sock.close()
 
 
 # ---- MQTT ------------------------------------------------------------------
