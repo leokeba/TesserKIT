@@ -41,7 +41,7 @@ function(tesserkit_example_defaults files)
     set(${files} ${${files}} "${CMAKE_BINARY_DIR}/args.defaults" PARENT_SCOPE)
 endfunction()
 
-# Link-time optimisation of TesserKIT, TesserAPI and NowTP (cmake/lto.cmake,
+# Link-time optimisation of TesserKIT, TesserAPI, NowTP, TesserUI and main (cmake/lto.cmake,
 # DESIGN.md 11 and 15): on unless -DLTO=n. Not a Kconfig option, so it
 # doesn't go through tesserkit_example_defaults; call tesserkit_example_lto()
 # after project(), when the components' libraries exist. CMake keeps -DLTO

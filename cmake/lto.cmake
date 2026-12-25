@@ -1,8 +1,9 @@
-# Link-time optimisation of TesserKIT, TesserAPI and NowTP (DESIGN.md 11
-# and 15): -flto on those components' compiles and on the final link, about
-# 48 KB less on every profile. Call tesserkit_lto() after project(), when
-# the components' libraries exist; it is a no-op off ESP-IDF and for a
-# component that isn't in the build (an application without NowTP, say).
+# Link-time optimisation of TesserKIT, TesserAPI, NowTP, TesserUI and the
+# application's main (DESIGN.md 11 and 15): -flto on those components'
+# compiles and on the final link, about 48 KB less on every profile. Call
+# tesserkit_lto() after project(), when the components' libraries exist; it
+# is a no-op off ESP-IDF and for a component that isn't in the build (an
+# application without NowTP, say).
 # The examples call it unless -DLTO=n (cmake/example.cmake); an application
 # opts in: it includes this file and calls tesserkit_lto() after its
 # project().
@@ -13,7 +14,7 @@ function(tesserkit_lto)
     endif()
     idf_build_get_property(components BUILD_COMPONENTS)
     set(found "")
-    foreach(name tesserkit tesserapi nowtp)
+    foreach(name tesserkit tesserapi nowtp tesserui main)
         foreach(c ${components})
             # The component's name is its directory (EXTRA_COMPONENT_DIRS) or
             # "<namespace>__<name>" (the component manager).
