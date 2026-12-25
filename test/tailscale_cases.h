@@ -290,6 +290,17 @@ TEST(tailscale_unix_time_waits_for_the_clock) {
     CHECK_EQ(r.node.host->unixTime(), tesserkit::Time::kValidAfterMs / 1000 + 5);
 }
 
+TEST(tailscale_unix_time_waits_for_a_counted_clock) {
+    // Scenario: the clock has been running but is still unset (epoch 5000 ms,
+    // far below kValidAfterMs), so unixTime() must still report 0 rather
+    // than the counted milliseconds divided by 1000.
+    TsRig r;
+    r.up();
+    r.sync();
+    r.fake.clock.epoch = 5000;
+    CHECK_EQ(r.node.host->unixTime(), 0);
+}
+
 TEST(tailscale_follows_the_link) {
     TsRig r;
     r.up();
