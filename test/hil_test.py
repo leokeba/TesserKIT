@@ -2082,5 +2082,59 @@ class PinYieldsThePort(unittest.TestCase):
         self.assertIn('(reason 202)', text)  # the log went on after the pin
 
 
+class CheckHeap(unittest.TestCase):
+    """hil.check_heap(): a board away after a suite gets a minute to answer."""
+
+    def setUp(self):
+        hil.FAILURES.clear()
+        self._saved = hil.status, hil.time
+        self.clock = FakeClock()
+        hil.time = self.clock
+
+    def tearDown(self):
+        hil.status, hil.time = self._saved
+        hil.FAILURES.clear()
+
+    def run_check_heap(self, status):
+        hil.status = status
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            hil.check_heap([{'name': 'B'}], lambda b: 1000, 'boot')
+        return out.getvalue()
+
+    def test_retry_window_is_wall_time(self):
+        # Scenario: the board never answers, and every status() read takes
+        # its full 3 s timeout before returning None (a hung port, not a
+        # refused one). check_heap must give up after ~60 s of wall time,
+        # not after 60 s of 5 s sleeps plus 12 x 3 s of reads (~99 s).
+        # The fake clock advances 3 s per read and 5 s per sleep, so the
+        # window is measured without waiting it out.
+        calls = []
+
+        def slow_miss(board):
+            calls.append(board['name'])
+            self.clock.now += 3  # urlopen's timeout in hil.status
+            return None
+
+        self.run_check_heap(slow_miss)
+        self.assertEqual(hil.FAILURES, ['boot: B not answering'])
+        self.assertGreaterEqual(self.clock.now, 60)  # the full minute
+        self.assertLess(self.clock.now, 80)  # ~67 s after the fix, 99 s before
+        self.assertLessEqual(len(calls), 10)
+
+
+class FakeClock:
+    """hil.time's stand-in: time() reads `now`, sleep() advances it."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 if __name__ == '__main__':
     unittest.main()

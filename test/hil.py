@@ -801,10 +801,9 @@ def check_heap(boards, floors, after):
         s = status(b)
         # A suite may end with a restart (transfers: the peer's new image),
         # so a board away is waited for a minute before it counts.
-        waited = 0
-        while not s and waited < 60:
+        start = time.time()
+        while not s and time.time() - start < 60:
             time.sleep(5)
-            waited += 5
             s = status(b)
         if not s:
             FAILURES.append(f'{after}: {b["name"]} not answering')
