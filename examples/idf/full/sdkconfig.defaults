@@ -76,6 +76,8 @@ CONFIG_MBEDTLS_PEM_WRITE_C=n
 # back on. About 2.7 KB of flash (measured 2026-12-17, ESP-IDF 6.1).
 CONFIG_MBEDTLS_PEM_PARSE_C=n
 CONFIG_MBEDTLS_PKCS7_C=n
+# Nothing here enables renegotiation at run time (mbedtls_ssl_conf_renegotiation), so mbedTLS refuses it anyway.
+CONFIG_MBEDTLS_SSL_RENEGOTIATION=n
 # The station joins personal networks (open, WPA2, WPA3), not enterprise
 # (802.1X) ones, which Network has no settings for.
 CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
