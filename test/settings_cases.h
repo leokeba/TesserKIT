@@ -570,6 +570,12 @@ TEST(settings_save_waits_for_memory) {
         CHECK(r.file(".settings/sys.json").find("EST5EDT") == std::string::npos);
         // Told, not silent: a change not saved yet is lost at a restart.
         CHECK_EQ(r.value("/sys/status/settings"), "\"\\\"sys\\\" waiting to be saved: not enough free memory\"");
+        // The wait reported it (settings_store.cpp:106, SettingsStore::wait);
+        // logError's host format is "E tesser: " + the message + a newline.
+        const std::vector<std::string> lines = r.recentLines();
+        CHECK(std::find(lines.begin(), lines.end(),
+                        "E tesser: tesserkit: settings \"sys\" waiting to be saved: not enough free memory") !=
+              lines.end());
     }
     r.run(200);
     CHECK(r.file(".settings/sys.json").find("EST5EDT") != std::string::npos);
