@@ -1424,8 +1424,8 @@ void Network::updateAp(uint32_t nowMs) {
         want = apUp_ || nowMs - lostAtMs_ >= kApFallbackMs;
     }
     uint8_t channel = apChannelWanted();
-    if (want && !apUp_) {
-        startAp(channel);
+    if (want && !apUp_ && static_cast<int32_t>(nowMs - apRetryAtMs_) >= 0) {
+        if (!startAp(channel)) apRetryAtMs_ = nowMs + kApRetryMs;
     } else if (want && channel != apStartedOn_ && !online() && apClients_ == 0 && sta_ == Sta::Waiting) {
         // A saved network heard on another channel since it came up: it
         // moves there, between the station's rounds and only while nobody
@@ -1434,7 +1434,7 @@ void Network::updateAp(uint32_t nowMs) {
                            static_cast<unsigned>(channel));
         wifi_->stopAp();
         apUp_ = false;
-        startAp(channel);
+        if (!startAp(channel)) apRetryAtMs_ = nowMs + kApRetryMs;
     } else if (!want && apUp_) {
         wifi_->stopAp();
         apUp_ = false;
@@ -1467,7 +1467,11 @@ bool Network::startAp(uint8_t channel) {
     // rather than after a missed frame (as before the station joins).
     Platform& p = dev_.platform();
     if (p.nowtp && p.nowtp->status().channel != channel) p.nowtp->announceChannelChange(channel);
-    if (!wifi_->startAp(c)) return false;
+    if (!wifi_->startAp(c)) {
+        tesser::logWarning("tesserkit: access point \"%s\" didn't start on channel %u", c.ssid.c_str(),
+                           static_cast<unsigned>(channel));
+        return false;
+    }
     apUp_ = true;
     apStartedOn_ = channel;
     apAddr_ = wifi_->apIp();

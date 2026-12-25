@@ -117,6 +117,7 @@ public:
     static constexpr uint32_t kScanTimeoutMs = 15000;
     static constexpr uint32_t kApFallbackMs = 15000;  // not joined: the AP comes up
     static constexpr uint32_t kApLingerMs = 30000;    // joined: the AP goes down
+    static constexpr uint32_t kApRetryMs = 1000;      // a refused AP start is retried this often, not every tick
     // A round that found its network's access point full (a phone's hotspot
     // takes about 5 stations) is tried again after this: each round scans
     // every channel, which the access point's clients and ESP-NOW lose
@@ -304,6 +305,7 @@ private:
     std::vector<tesser::Pending> scanWaiters_;
     uint32_t connectedAtMs_ = 0;
     uint32_t lostAtMs_ = 0;
+    uint32_t apRetryAtMs_ = 0;  // next attempt after a refused startAp
     std::string failure_;      // why the last attempt failed: "\"Home\": not found (reason 201)"
     std::string failureShown_; // the last one toasted
     std::string staState_;     // wifi/status/state

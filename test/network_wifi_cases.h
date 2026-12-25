@@ -937,6 +937,28 @@ TEST(network_ap_fallback_at_boot_with_mode_never) {
     CHECK(r.fake.wifi.captive);
 }
 
+// When the platform refuses to start the access point, Network::startAp
+// must say so (WARN) instead of failing silently, and must not claim the
+// access point is up. The fallback retries on later ticks.
+TEST(network_ap_start_failure_is_logged) {
+    NetRig r;
+    r.air("Home", "password1");
+    r.net.defaultNetwork("Home", "password1");
+    r.net.stationMode(tesserkit::StationMode::Never);
+    CHECK(r.dev.begin());
+    r.fake.wifi.failStartAp = true;
+    r.run(tesserkit::Network::kApFallbackMs + 100);
+    CHECK(!r.net.connected());
+    CHECK(!r.fake.wifi.apUp);  // a refused start is not claimed as up
+    bool warned = false;
+    for (const std::string& line : r.recentLines())
+        if (line.find("didn't start") != std::string::npos) warned = true;
+    CHECK(warned);
+    r.fake.wifi.failStartAp = false;
+    r.run(tesserkit::Network::kApRetryMs + 100);
+    CHECK(r.fake.wifi.apUp);  // the retry brings it up
+}
+
 TEST(network_power_save) {
     NetRig r;
     r.air("Home", "password1");
