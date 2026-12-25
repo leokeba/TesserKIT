@@ -1330,8 +1330,8 @@ void Network::checkSettings(uint32_t nowMs) {
             bool otherAp = (pinned && (!info || memcmp(joined.bssid, c.bssid, sizeof(c.bssid)) != 0)) ||
                            (n && lock_.channel && (!info || joined.channel != lock_.channel) &&
                             (lock_.strict || strongest(*n, nullptr)));
-            if (!n || c.password != current_.password || c.staticIp != current_.staticIp || c.ip != current_.ip ||
-                c.mask != current_.mask || c.gateway != current_.gateway || c.dns != current_.dns || otherAp) {
+            if (!n || c.password != current_.password ||
+                static_cast<const IpConfig&>(c) != static_cast<const IpConfig&>(current_) || otherAp) {
                 wifi_->disconnect();
                 lost(nowMs);
                 join(nowMs);
