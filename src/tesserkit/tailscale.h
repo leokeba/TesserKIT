@@ -84,6 +84,7 @@ public:
 protected:
     void start() override;
     void tick(uint32_t nowMs) override;
+    void factoryReset() override;
 
 private:
     // What the device's task asks of the engine task, under mutex_.
@@ -186,6 +187,12 @@ private:
     bool changed_ = false;         // the report has news
     uint32_t reportedAt_ = 0;
     uint32_t initFailedAt_ = 0;    // init() found no memory, then (0: it didn't)
+
+    // The secrets records, from the engine task (stateSave) and the device's
+    // task (storeKey, factoryReset). Once a factory reset sets reset_, no
+    // save writes the keys back.
+    tesser::Mutex stateMutex_{tesser::kRankLeaf, "tailscale state"};
+    bool reset_ = false;
 
     // The tunnel's queue, from the IP stack's task.
     tesser::Mutex queueMutex_{tesser::kRankLeaf, "tailscale queue"};

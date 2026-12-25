@@ -189,7 +189,22 @@ void Tailscale::start() {
     ask();
 }
 
+void Tailscale::factoryReset() {
+    // A leaf lock only: the device task must not wait for the engine. A save
+    // may have landed between the secrets' erase and this call, so take both
+    // records out again, and refuse every save from now on.
+    tesser::MutexGuard g(stateMutex_);
+    reset_ = true;
+    tesser::Storage* secrets = dev_.secretStorage();
+    if (secrets) {
+        secrets->remove(kStateRecord);
+        secrets->remove(kKeyRecord);
+    }
+}
+
 bool Tailscale::storeKey(const std::string& key) {
+    tesser::MutexGuard g(stateMutex_);
+    if (reset_) return false;
     tesser::Storage* secrets = dev_.secretStorage();
     if (secrets && !(key.empty() ? secrets->remove(kKeyRecord) : secrets->save(kKeyRecord, key))) return false;
     keyStored_ = secrets && !key.empty();
@@ -546,6 +561,11 @@ int Tailscale::stateLoad(uint8_t* buf, size_t cap) {
 }
 
 bool Tailscale::stateSave(const uint8_t* data, size_t len) {
+    // Under the same leaf lock as factoryReset(): a save racing the reset
+    // either lands before it (and is removed) or sees reset_ and writes
+    // nothing, claiming success so the engine does not retry.
+    tesser::MutexGuard g(stateMutex_);
+    if (reset_) return len != 0;
     tesser::Storage* secrets = dev_.secretStorage();
     if (!secrets) return false;
     if (!len) return secrets->remove(kStateRecord);

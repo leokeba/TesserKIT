@@ -442,4 +442,33 @@ TEST(tailscale_without_an_engine_says_so) {
     CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"not in this firmware\"");
 }
 
+TEST(tailscale_factory_reset_then_engine_saves) {
+    // Scenario (from zz_factory_reset_then_engine_saves): seed the secrets
+    // with a "tailscale" state record, bring the engine up, factory-reset
+    // (which erases the secrets and calls each service's factoryReset),
+    // then let the engine task's next pass call stateSave(). The reset must
+    // leave the keys gone: the engine's save after the reset writes nothing.
+    TsRig r;
+    r.fake.secrets.records["tailscale"] = "keys";
+    r.fake.secrets.records["tailscale-key"] = "tskey-auth-stored";
+    r.up();
+    r.sync();
+    r.dev.factoryReset();
+    r.run(40);  // the device task erases the secrets and calls factoryReset()
+    CHECK(!r.fake.secrets.records.count("tailscale"));
+    CHECK(!r.fake.secrets.records.count("tailscale-key"));
+    // The engine task's next pass saves its state: too late to write it back.
+    int passes = 0;
+    r.node.onTick = [&](uint32_t) {
+        static const uint8_t blob[4] = {'t', 's', 'n', '1'};
+        CHECK(r.node.host->stateSave(blob, sizeof(blob)));
+        passes++;
+    };
+    r.pass();
+    CHECK_EQ(passes, 1);
+    r.run(2000);
+    CHECK(!r.fake.secrets.records.count("tailscale"));
+    CHECK(!r.fake.secrets.records.count("tailscale-key"));
+}
+
 }  // namespace tailscale_cases
