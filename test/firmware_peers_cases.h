@@ -172,4 +172,26 @@ TEST(firmware_peers_late_answer_after_cancel) {
     CHECK(r.received.empty());
 }
 
+// Cancelling while a node is being checked: the round ends at once, the
+// node is marked skipped, and when its answer is later carried nothing
+// is sent to it.
+TEST(firmware_peers_cancel) {
+    PeerFwRig r;
+    r.online();
+    r.pump(1000);
+    auto reply = std::make_shared<rig::Reply>();
+    r.admin.request(rig::Op::Set, "/sys/firmware/peers/update", "\"\"",
+                    [reply](Status s, JsonVariantConst) { reply->status = s; reply->done = true; });
+    r.admin.process();
+    r.step(20);  // asks the lamp; its answer isn't carried yet
+    CHECK_EQ(r.set("/sys/firmware/peers/cancel", "null").status, Status::Ok);
+    CHECK_EQ(r.value("/sys/firmware/peers/state"), "\"cancelled\"");
+    for (int i = 0; i < 100; i++) r.pump(20);
+    CHECK(rig::drainBackground());
+    CHECK_EQ(r.value("/sys/firmware/peers/busy"), "false");
+    CHECK_EQ(r.result(), "\"skipped: cancelled\"");
+    CHECK(!r.installed);
+    CHECK(r.received.empty());
+}
+
 }  // namespace firmware_peers_cases
