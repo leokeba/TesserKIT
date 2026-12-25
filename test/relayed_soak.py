@@ -58,13 +58,26 @@ def parse_ping_stats(output):
     """Median/p95/max RTT and packet loss from ping output.
 
     Per-packet `time=` lines give the RTT distribution. Without them
-    (e.g. `ping -q`) there is no distribution to summarise, so this
-    returns None. Returns a dict with keys median, p95, max, loss
-    (percent) and received, all RTTs in ms rounded to one decimal.
+    (e.g. `ping -q`) the summary line is all that survives: median
+    falls back to avg, and p95 to max, the only defensible bound from
+    a summary. Returns None when neither is present. The result is a
+    dict with keys median, p95, max, loss (percent) and received,
+    all RTTs in ms rounded to one decimal.
     """
     times = [float(m) for m in TIME_RE.findall(output)]
     if not times:
-        return None
+        summary = SUMMARY_RE.search(output)
+        if not summary:
+            return None
+        _min, avg, max_ms, _mdev = (float(m) for m in summary.groups())
+        loss, received = _loss_percent(output)
+        return {
+            'median': round(avg, 1),
+            'p95': round(max_ms, 1),
+            'max': round(max_ms, 1),
+            'loss': round(loss, 1),
+            'received': received if received is not None else 0,
+        }
     loss, received = _loss_percent(output)
     ordered = sorted(times)
     return {

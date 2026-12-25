@@ -48,5 +48,31 @@ class PingStats(unittest.TestCase):
             'ping: median 219.8 ms p95 260.0 ms max 260.0 ms loss 9.1%')
 
 
+    def test_ping_stats_from_summary_line_only(self):
+        # Scenario: canned `ping -q` output, as the 2026-12-25 soak
+        # recorded it: no per-packet time= lines, only the statistics
+        # block. Eleven packets transmitted, ten received (9.1% loss),
+        # rtt min/avg/max/mdev = 200.0/219.6/260.0/18.2 ms. With no
+        # distribution available, parse_ping_stats must fall back to
+        # the summary: median = avg 219.6, max = 260.0, p95 = max
+        # (the summary's worst case, the only defensible bound), and
+        # loss 9.1, and format_ping_stats must print the same line
+        # shape as the per-packet case.
+        output = (
+            'PING 100.64.0.1 (100.64.0.1) 56(84) bytes of data.\n'
+            '\n'
+            '--- 100.64.0.1 ping statistics ---\n'
+            '11 packets transmitted, 10 received, 9.1% packet loss, time 2000ms\n'
+            'rtt min/avg/max/mdev = 200.0/219.6/260.0/18.2 ms\n'
+        )
+        stats = relayed_soak.parse_ping_stats(output)
+        self.assertEqual(stats, {
+            'median': 219.6, 'p95': 260.0, 'max': 260.0, 'loss': 9.1,
+            'received': 10})
+        self.assertEqual(
+            relayed_soak.format_ping_stats(stats),
+            'ping: median 219.6 ms p95 260.0 ms max 260.0 ms loss 9.1%')
+
+
 if __name__ == '__main__':
     unittest.main()
