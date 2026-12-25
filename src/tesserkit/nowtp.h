@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "tesserkit/device.h"
+#include "tesserkit/fingerprint.h"
 
 namespace tesserkit {
 
@@ -98,7 +99,6 @@ private:
     };
     static constexpr int32_t kRssiStepDb = 10;
 
-    uint32_t restartGen() const;
     bool settled(uint32_t nowMs) const;
     void begin();
     void refresh();
@@ -152,10 +152,9 @@ private:
     tesser::Node* timeIntervalNode_ = nullptr;
     tesser::Node* pairingNode_ = nullptr;
     tesser::Node* restartNode_ = nullptr;
-    std::vector<tesser::Node*> restartSettings_;  // what applies at the next boot
+    Fingerprint restartSettings_;  // what applies at the next boot
     uint32_t enabledGen_ = 0, channelGen_ = 0, longRangeGen_ = 0, txPowerGen_ = 0, broadcastRateGen_ = 0, unicastRateGen_ = 0,
              timeReferenceGen_ = 0, timeIntervalGen_ = 0;
-    uint32_t restartGen_ = 0;
     uint32_t polledAtMs_ = 0;
     uint32_t startMs_ = 0;
 };

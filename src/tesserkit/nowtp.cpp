@@ -368,7 +368,7 @@ void NowTp::describe(tesser::Object& o) {
                         })
                         .persist();
     restartSettings_.clear();
-    restartSettings_.push_back(&o.value("mountPeers", mountPeers_)
+    restartSettings_.add(&o.value("mountPeers", mountPeers_)
                                     .persist()
                                     .label("Show nodes nearby")
                                     .doc("Mounts the TesserAPI nodes found nearby under /peers, each with its page"));
@@ -458,14 +458,14 @@ void NowTp::describe(tesser::Object& o) {
                             .label("Country code")
                             .doc("The two-letter code ('US', 'FR', 'JP', '01' for world-safe) selecting the allowed channels and power limits; empty: the driver's own")
                             .ui("advanced");
-    restartSettings_.push_back(countryCodeNode_);
+    restartSettings_.add(countryCodeNode_);
     autoPowerFallbackNode_ = &o.value("autoPowerFallback", autoPowerFallback_)
                                   .persist()
                                   .label("Automatic power fallback")
                                   .doc("Lower the transmit power when a peer doesn't acknowledge, so a weak link works")
                                   .ui("advanced");
-    restartSettings_.push_back(autoPowerFallbackNode_);
-    restartSettings_.push_back(&o.value("pairingCode", pairingCode_)
+    restartSettings_.add(autoPowerFallbackNode_);
+    restartSettings_.add(&o.value("pairingCode", pairingCode_)
                                     .validate(limits::atMost<limits::kSecret>)
                                     .secret()
                                     .persist()
@@ -615,13 +615,6 @@ void NowTp::describe(tesser::Object& o) {
 #endif
 }
 
-uint32_t NowTp::restartGen() const {
-    // Generations only grow, so the sum changes whenever one of them does.
-    uint32_t sum = 0;
-    for (const tesser::Node* n : restartSettings_) sum += n->generation();
-    return sum;
-}
-
 void NowTp::start() {
     Platform& p = dev_.platform();
     if (!p.nowtp) p.nowtp = espNowTp();
@@ -641,7 +634,7 @@ void NowTp::start() {
         timeReferenceGen_ = timeReferenceNode_->generation();
         timeIntervalGen_ = timeIntervalNode_->generation();
     }
-    restartGen_ = restartGen();
+    restartSettings_.seen();
     // Nodes found are mounted at the root, beside the application's tree,
     // where TesserUI's menu shows them (TesserUI's DESIGN.md section 6.3).
     if (mountPeers_) peersObject_ = &dev_.api().object("peers").label("Nodes nearby").ui("icon", "target");
@@ -838,9 +831,7 @@ void NowTp::tick(uint32_t nowMs) {
             if (started_) radio_->timeInterval(timeInterval_ * 1000);
         }
     }
-    uint32_t rg = restartGen();
-    if (rg != restartGen_) {
-        restartGen_ = rg;
+    if (restartSettings_.changed()) {
         if (!restart_) {
             restart_ = true;
             restartNode_->changed();
