@@ -280,7 +280,11 @@ def test_persistence(d):
         print(f'SKIP persisted_value: the {APP}/brightness read missed after the restart')
     else:
         check('persisted_value', v == level, v)
-    check('persisted_setting', d.value('/sys/time/tz') == 'EST5EDT')
+    tz = get_tries(d, '/sys/time/tz', gap=0.5 * _wait_scale())
+    if tz is None:
+        print('SKIP persisted_setting: the /sys/time/tz read missed after the restart')
+    else:
+        check('persisted_setting', tz == 'EST5EDT', tz)
     reason = get_tries(d, '/sys/status/resetReason', gap=0.5 * _wait_scale())
     if reason is None:
         print('SKIP reset_reason: the resetReason read missed after the restart')

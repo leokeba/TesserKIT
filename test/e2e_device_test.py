@@ -391,6 +391,55 @@ class Scripts(unittest.TestCase):
         self.assertIn('DONE pass=', out)  # it went on to the end
         self.assertEqual(rc, 0, out)
 
+    def test_device_persistence_setting_miss_recovers(self):
+        # The persisted_setting read in test_persistence misses twice and
+        # the bounded retry recovers it: the handler looks a route up for
+        # every method, so the tz route's first two accesses -- the
+        # leading old_tz GET and the POST storing 'EST5EDT' -- must answer,
+        # while the check's first two GETs miss (GARBAGE, like the captive
+        # portal the 2026-12-06-2200 bench answered) and its third answers
+        # '"EST5EDT"'.  The copy: test_device_persistence_miss_recovers
+        # above, the same first-read-misses-then-answers shape for the
+        # persisted_value and reset_reason reads, applied here to the
+        # persisted_setting read (which since b5839ce reads through
+        # get_tries).  The other routes answer as in that case.
+        class Routes(dict):
+            def __init__(self, routes):
+                super().__init__(routes)
+                self.accesses = 0
+
+            def get(self, path, default=None):
+                if path == '/sys/time/tz':
+                    self.accesses += 1
+                    if self.accesses <= 2:  # leading old_tz GET, then the POST
+                        return super().get(path, default)
+                    if self.accesses <= 4:  # the check's first two GETs miss
+                        return GARBAGE
+                    return (200, 'application/json', b'"EST5EDT"')
+                return super().get(path, default)
+
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/status/uptime': [(200, 'application/json', b'100'),
+                                           (200, 'application/json', b'5')],
+                    '/sys/time/tz': (200, 'application/json', b'"EST5EDT"'),
+                    '/sys/status/resetReason': [GARBAGE, (200, 'application/json', b'"software"')]})
+        s.routes = Routes(s.routes)
+        try:
+            rc, out = self.run_script('e2e_device.py', s.url, '--only', 'test_persistence')
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The bounded retry rides the check's two misses out and reads the
+        # stored tz: 'persisted_setting' PASSes where a single read FAILed
+        # the run on the first miss, and no SKIP line is printed -- the
+        # value is known.  The restore writes the recovered old value back,
+        # so the run is otherwise clean.
+        self.assertIn('PASS persisted_setting', out)
+        self.assertNotIn('SKIP persisted_setting', out)
+        self.assertNotIn('FAIL ', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+        self.assertEqual(rc, 0, out)
+
     def test_device_set_setting_lost_reply(self):
         # Scenario: the /sys/time/tz write in test_persistence loses its
         # reply -- the first POST to the route hangs (no answer), the write
