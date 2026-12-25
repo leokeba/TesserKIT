@@ -292,6 +292,46 @@ class Scripts(unittest.TestCase):
         self.assertIn('DONE pass=', out)  # it went on to the end
         self.assertEqual(rc, 0, out)
 
+    def test_device_persistence_old_tz_miss_recovers(self):
+        # The leading /sys/time/tz read misses once and the bounded retry
+        # recovers it: the route list serves GARBAGE first and the
+        # '(200, "EST5EDT")' answer second, repeating the last, and routes
+        # resolve for every method, so the first lookup (the leading GET)
+        # misses, the POST storing 'EST5EDT' and the persisted_setting
+        # read get the second answer, and the restore writes the recovered
+        # old value back -- never a null body, never a SKIP line.  The
+        # copy: test_device_persistence_miss_recovers below, the same
+        # first-read-misses-then-answers shape.  on_write captures every
+        # /sys/time/tz write, so the test can count them.
+        writes = []
+
+        def capture(path, method, body):
+            if path == '/sys/time/tz':
+                writes.append(body)
+
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/status/uptime': [(200, 'application/json', b'100'),
+                                           (200, 'application/json', b'5')],
+                    '/sys/time/tz': [GARBAGE, (200, 'application/json', b'"EST5EDT"')],
+                    '/sys/status/resetReason': [GARBAGE]},
+                   on_write=capture)
+        try:
+            rc, out = self.run_script('e2e_device.py', s.url, '--only', 'test_persistence')
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The bounded retry recovers the old value, so the restore writes
+        # it back: two /sys/time/tz writes, both 'EST5EDT', and no SKIP
+        # restore_tz line -- the single leading read took the miss for
+        # None and restored a null body instead.
+        self.assertEqual(writes, [b'"EST5EDT"', b'"EST5EDT"'], writes)
+        self.assertNotIn('SKIP restore_tz', out)
+        self.assertIn('PASS set_setting', out)
+        self.assertIn('PASS persisted_setting', out)
+        self.assertNotIn('FAIL ', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+        self.assertEqual(rc, 0, out)
+
     def test_device_persistence_miss_recovers(self):
         # The leading read of each persistence check misses and the reads
         # after it answer: the route list serves GARBAGE first and repeats
