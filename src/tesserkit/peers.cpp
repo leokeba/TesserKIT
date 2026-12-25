@@ -10,6 +10,7 @@
 #include "tesser/udp_link.h"
 
 #include "tesserkit/limits.h"
+#include "tesserkit/udp_api.h"
 
 namespace tesserkit {
 
@@ -22,6 +23,9 @@ using tesser::Status;
 using tesser::TransportKind;
 
 namespace {
+
+// A declared address without a port: UDP's default port, not this device's setting.
+constexpr uint16_t kAddressPort = UdpApi::kDefaultPort;
 
 int hexDigit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -130,7 +134,7 @@ void describe(tesser::Object& o, PeerSettings& s) {
         .doc("Reached over UDP at this address even when it isn't discovered (another subnet)")
         .validate([](const std::string& v) {
             PeerAddress a;
-            return v.empty() || tesser::parseUdpAddress(v, 8484, a)
+            return v.empty() || tesser::parseUdpAddress(v, kAddressPort, a)
                        ? Check::ok()
                        : Check::fail(Status::InvalidValue, "an IPv4 address, with a port or not");
         })
@@ -368,7 +372,7 @@ void Peers::keepDeclared() {
     for (const PeerSettings& s : settings_) {
         PeerAddress a;
         if (parseId(s.id, a)) kept_->devices.push_back(a);
-        if (!s.address.empty() && tesser::parseUdpAddress(s.address, 8484, a)) kept_->addresses.push_back(a);
+        if (!s.address.empty() && tesser::parseUdpAddress(s.address, kAddressPort, a)) kept_->addresses.push_back(a);
     }
 }
 
@@ -399,7 +403,7 @@ void Peers::declare() {
         for (const std::string& d : declared_) seen = seen || d == done;
         if (seen) continue;
         PeerAddress device, address;
-        if (!parseId(s.id, device) || !tesser::parseUdpAddress(s.address, 8484, address)) continue;
+        if (!parseId(s.id, device) || !tesser::parseUdpAddress(s.address, kAddressPort, address)) continue;
         declared_.push_back(done);
         if (RemoteNode* n = RemoteNode::byDevice(*peers_, device)) {
             // Found already: one more way to reach it, unless UDP has one.
