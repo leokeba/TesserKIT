@@ -2265,6 +2265,8 @@ Without losing a feature:
   Bare `-flto` only: with `-flto=auto`, xtensa GCC 15.2 silently drops the LTO plugin when ESP-IDF's own `-fno-lto` is also on the link line.
   Its IRAM functions stay in `.iram0.text` (checked with `test/pulses_probe`), and `addr2line` still names TesserKIT's functions and lines in the LTO ELF.
   TesserUI and `main` joined on 2026-12-25: −3,280 B on `full`/ESP32 (local ESP-IDF 6.1), `.iram0.text` unchanged at 116,179 B and `app_main` resolving to `main.cpp`.
+- **No registration of global destructors** (measured 2026-12-25 on `full`/ESP32, local ESP-IDF 6.1, on top of LTO for `main`: −2,000 B and `.dram0.bss` −384 B, with neither `on_exits` nor `tesserkit::Device::~Device()` left in the ELF): the example's services are globals, so the compiler registers each destructor with `__cxa_atexit`, but nothing on the chip ever exits, so the registrations only keep the destructors linked and picolibc's 384 B `on_exits` table in RAM.
+  Defining `__cxa_atexit` as a stub that returns 0 at the end of `main.cpp` lets LTO drop the registrations; an application with global services can define the same stub at the end of its own `main`.
 - **TesserAPI's callback glue, RemoteFile's lambdas and its three base64 encoders** (about 8 KB; bench card `tesserapi-shrink`).
 
 With a small cost, Leo's call:

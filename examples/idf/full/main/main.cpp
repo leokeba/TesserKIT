@@ -402,3 +402,16 @@ extern "C" void app_main() {
     xTaskCreate(tailscaleProbeTask, "tsprobe", 4096, nullptr, 5, nullptr);
 #endif
 }
+
+// The services above are globals, so the compiler would register each one's
+// destructor with __cxa_atexit. Nothing on the chip ever exits, so those
+// registrations do nothing: they only keep the destructors linked and
+// picolibc's 384 B on_exits table in .dram0.bss. With main in LTO the
+// compiler sees this stub is a no-op and drops the registrations (2,000 B
+// of flash and 384 B of RAM on full/ESP32); an application with global
+// services can define the same stub at the end of its own main.
+extern "C" int __cxa_atexit(void (*destructor)(void*), void* arg, void*) noexcept {
+    (void)destructor;
+    (void)arg;
+    return 0;
+}
