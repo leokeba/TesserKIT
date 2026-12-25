@@ -521,6 +521,30 @@ TEST(tailscale_shows_a_login_link_to_admins_only) {
     CHECK(r.as(tesser::Access::User, rig::Op::Get, "/sys/tailscale/status").body.find("abc123") == std::string::npos);
 }
 
+TEST(tailscale_hides_the_login_link_once_logged_in) {
+    // Scenario: the node first needs a login (link shown), then logs in
+    // (Running) while the engine still returns the old login link; the
+    // status loginUrl must go empty again once logged in.
+    TsRig r;
+    r.ts.authKey("");
+    r.up();
+    r.node.onTick = [&](uint32_t) {
+        if (r.node.st.state != TailscaleState::NeedsLogin) {
+            r.node.url = "https://login.tailscale.com/a/abc123";
+            r.node.state(TailscaleState::NeedsLogin);
+        }
+    };
+    r.sync();
+    CHECK_EQ(r.value("/sys/tailscale/status/loginUrl"), "\"https://login.tailscale.com/a/abc123\"");
+    r.node.onTick = [&](uint32_t) {
+        if (r.node.st.state == TailscaleState::Running) return;
+        r.node.state(TailscaleState::Running);  // logged in; r.node.url stays set
+    };
+    r.sync();
+    CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"connected\"");
+    CHECK_EQ(r.value("/sys/tailscale/status/loginUrl"), "\"\"");
+}
+
 TEST(tailscale_without_an_engine_says_so) {
     TsRig r;
     r.dev.platform().tailscale = nullptr;
