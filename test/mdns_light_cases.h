@@ -97,33 +97,33 @@ TEST(mdns_light_probe_and_announce) {
     CHECK(announce(want, a));
 
     mdns.tick(0);
-    CHECK_EQ(sock.out.size(), size_t(1));
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;
     CHECK_EQ(sock.out.back().iface, NetIf::Station);
     CHECK_EQ(sock.out.back().toIp, kGroup);
     CHECK_EQ(sock.out.back().toPort, uint16_t(5353));
     expectPacket("probe 1", sock.out.back().data, p.bytes());
 
     mdns.tick(249);
-    CHECK_EQ(sock.out.size(), size_t(1));  // the second probe is not due yet
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;  // the second probe is not due yet
     mdns.tick(250);
-    CHECK_EQ(sock.out.size(), size_t(2));
+    if (!CHECK_EQ(sock.out.size(), size_t(2))) return;
     mdns.tick(500);
-    CHECK_EQ(sock.out.size(), size_t(3));
+    if (!CHECK_EQ(sock.out.size(), size_t(3))) return;
 
     mdns.tick(749);
-    CHECK_EQ(sock.out.size(), size_t(3));  // the conflict window after the last probe
+    if (!CHECK_EQ(sock.out.size(), size_t(3))) return;  // the conflict window after the last probe
     mdns.tick(750);
-    CHECK_EQ(sock.out.size(), size_t(4));
+    if (!CHECK_EQ(sock.out.size(), size_t(4))) return;
     expectPacket("announcement 1", sock.out.back().data, a.bytes());
 
     mdns.tick(1749);
-    CHECK_EQ(sock.out.size(), size_t(4));
+    if (!CHECK_EQ(sock.out.size(), size_t(4))) return;
     mdns.tick(1750);
-    CHECK_EQ(sock.out.size(), size_t(5));
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;
     expectPacket("announcement 2", sock.out.back().data, a.bytes());
 
     mdns.tick(2750);
-    CHECK_EQ(sock.out.size(), size_t(5));  // the round is done: nothing more
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;  // the round is done: nothing more
 }
 
 TEST(mdns_light_conflict_renames) {
@@ -134,7 +134,7 @@ TEST(mdns_light_conflict_renames) {
 
     mdns.tick(0);
     mdns.tick(250);
-    CHECK_EQ(sock.out.size(), size_t(2));
+    if (!CHECK_EQ(sock.out.size(), size_t(2))) return;
 
     // An answer holding our name at another address: the name is taken.
     Message c;
@@ -147,7 +147,7 @@ TEST(mdns_light_conflict_renames) {
     // No goodbye: "myhost" was never announced (the round was still
     // probing), and a rename during probing sends none.  The first probe
     // of myhost-2 goes out.
-    CHECK_EQ(sock.out.size(), size_t(3));
+    if (!CHECK_EQ(sock.out.size(), size_t(3))) return;
     Message p;
     CHECK(probe(hostOf("myhost-2", kIp1, "1.2.3", "", 80), p));
     expectPacket("first probe of myhost-2", sock.out[2].data, p.bytes());
@@ -162,7 +162,7 @@ TEST(mdns_light_conflict_renames) {
     mdns.tick(1000);
     // No goodbye under myhost-2 either: it too was still probing.  The
     // first probe of myhost-3 goes out.
-    CHECK_EQ(sock.out.size(), size_t(5));
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;
     Message p3;
     CHECK(probe(hostOf("myhost-3", kIp1, "1.2.3", "", 80), p3));
     expectPacket("first probe of myhost-3", sock.out[4].data, p3.bytes());
@@ -173,6 +173,7 @@ TEST(mdns_light_conflict_renames) {
     Message a;
     CHECK(announce(hostOf("myhost-3", kIp1, "1.2.3", "", 80), a));
     mdns.tick(1750);
+    if (!CHECK_EQ(sock.out.size(), size_t(8))) return;  // probes at 1250 and 1500, then the announcement
     expectPacket("announcement of myhost-3", sock.out.back().data, a.bytes());
 }
 
@@ -188,7 +189,7 @@ TEST(mdns_light_conflict_host_allowed) {
 
     mdns.tick(0);
     mdns.tick(250);
-    CHECK_EQ(sock.out.size(), size_t(2));
+    if (!CHECK_EQ(sock.out.size(), size_t(2))) return;
 
     // An answer holding our name at another address: the name is taken.
     Message c;
@@ -201,7 +202,7 @@ TEST(mdns_light_conflict_host_allowed) {
     // No goodbye: "myhost" was never announced (the round was still
     // probing), and a rename during probing sends none. The first probe
     // of myhost-2 goes out.
-    CHECK_EQ(sock.out.size(), size_t(3));
+    if (!CHECK_EQ(sock.out.size(), size_t(3))) return;
     Message p;
     CHECK(probe(hostOf("myhost-2", kIp1, "1.2.3", "", 80), p));
     expectPacket("first probe of myhost-2", sock.out[2].data, p.bytes());
@@ -237,19 +238,19 @@ TEST(mdns_light_tiebreak_higher_keeps) {
     hear(sock, NetIf::Station, 0xC0A80163u, 5353, p);
 
     mdns.tick(0);
-    CHECK_EQ(sock.out.size(), size_t(1));  // our probe only: nothing answered
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;  // our probe only: nothing answered
     CHECK_EQ(sock.out[0].toIp, kGroup);
 
     // We keep probing: the lower one's probe is ignored while we probe.
     mdns.tick(250);
     mdns.tick(500);
-    CHECK_EQ(sock.out.size(), size_t(3));
+    if (!CHECK_EQ(sock.out.size(), size_t(3))) return;
 
     // Past the third probe the name is ours: the lower one's next probe is
     // answered -- the A record + SRV, TXT per service, unicast to the prober.
     hear(sock, NetIf::Station, 0xC0A80163u, 5353, p);
     mdns.tick(600);
-    CHECK_EQ(sock.out.size(), size_t(4));
+    if (!CHECK_EQ(sock.out.size(), size_t(4))) return;
     CHECK_EQ(sock.out[3].toIp, 0xC0A80163u);
     CHECK_EQ(sock.out[3].toPort, uint16_t(5353));
     std::vector<Record> r;
@@ -273,7 +274,7 @@ TEST(mdns_light_announced_defends_higher_probe) {
     mdns.set(true, "duel", "1.2.3", 80);
     mdns.address(NetIf::Station, kIp1);  // 192.168.1.100: the lower address
     announceRound(mdns, 0);
-    CHECK_EQ(sock.out.size(), size_t(5));  // announced as "duel"
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;  // announced as "duel"
 
     // A probe from a higher address (192.168.1.101) for the same name: we
     // hold it -- answer with our A record, unicast to the prober.
@@ -282,7 +283,7 @@ TEST(mdns_light_announced_defends_higher_probe) {
     CHECK(probe(theirs, p));
     hear(sock, NetIf::Station, kOther, 5353, p);
     mdns.tick(2000);
-    CHECK_EQ(sock.out.size(), size_t(6));
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;
     CHECK_EQ(sock.out.back().toIp, kOther);
     std::vector<Record> r;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
@@ -295,7 +296,7 @@ TEST(mdns_light_announced_defends_higher_probe) {
 
     // Nothing re-probed and no rename: the round is done, the name stays.
     mdns.tick(3000);
-    CHECK_EQ(sock.out.size(), size_t(6));
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;
 }
 
 TEST(mdns_light_tiebreak_lower_renames) {
@@ -312,11 +313,11 @@ TEST(mdns_light_tiebreak_lower_renames) {
     hear(sock, NetIf::Station, kIp1, 5353, p);
 
     mdns.tick(0);
-    CHECK_EQ(sock.out.size(), size_t(0));  // no goodbye and no probe: we wait a second
+    if (!CHECK_EQ(sock.out.size(), size_t(0))) return;  // no goodbye and no probe: we wait a second
 
     // A second later we probe the same name again.
     mdns.tick(1000);
-    CHECK_EQ(sock.out.size(), size_t(1));
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;
     Message p2;
     CHECK(probe(hostOf("myhost", 0xC0A80163u, "1.2.3", "", 80), p2));
     expectPacket("re-probe of myhost", sock.out[0].data, p2.bytes());
@@ -331,7 +332,7 @@ TEST(mdns_light_tiebreak_lower_renames) {
     mdns.tick(1250);
     // No goodbye: "myhost" was never announced (the round was still
     // probing).  The rename goes straight to the first probe of myhost-2.
-    CHECK_EQ(sock.out.size(), size_t(2));
+    if (!CHECK_EQ(sock.out.size(), size_t(2))) return;
     Message p3;
     CHECK(probe(hostOf("myhost-2", 0xC0A80163u, "1.2.3", "", 80), p3));
     expectPacket("first probe of myhost-2", sock.out[1].data, p3.bytes());
@@ -343,6 +344,7 @@ TEST(mdns_light_tiebreak_lower_renames) {
     Message a;
     CHECK(announce(hostOf("myhost-2", 0xC0A80163u, "1.2.3", "", 80), a));
     mdns.tick(2000);
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;  // probes at 1500 and 1750, then the announcement
     expectPacket("announcement of myhost-2", sock.out.back().data, a.bytes());
 }
 
@@ -358,7 +360,7 @@ TEST(mdns_light_reprobe_rearms_on_each_loss) {
     mdns.address(NetIf::Station, kIp1);  // 192.168.1.100: the lower address
 
     mdns.tick(0);
-    CHECK_EQ(sock.out.size(), size_t(1));  // probe 1 of myhost
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;  // probe 1 of myhost
 
     // A probe for myhost from a higher address (192.168.1.101): they keep the
     // name; we do not rename at once, and the round restarts a second later.
@@ -366,24 +368,24 @@ TEST(mdns_light_reprobe_rearms_on_each_loss) {
     CHECK(probe(hostOf("myhost", kOther, "9.9.9", "", 80), p));
     hear(sock, NetIf::Station, kOther, 5353, p);
     mdns.tick(250);
-    CHECK_EQ(sock.out.size(), size_t(1));  // the restart cancels probe 2
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;  // the restart cancels probe 2
 
     // A second losing probe 250 ms later: the wait restarts from here.
     hear(sock, NetIf::Station, kOther, 5353, p);
     mdns.tick(500);
-    CHECK_EQ(sock.out.size(), size_t(1));
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;
 
     // First loss + 1000 ms (1250) is not due: the second losing probe moved
     // the wait.
     mdns.tick(1250);
-    CHECK_EQ(sock.out.size(), size_t(1));
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;
     mdns.tick(1499);
-    CHECK_EQ(sock.out.size(), size_t(1));
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;
 
     // The re-probe goes out at last loss + kReprobeDelayMs (1500 ms): the
     // same name, byte for byte the first probe -- no rename happened.
     mdns.tick(1500);
-    CHECK_EQ(sock.out.size(), size_t(2));
+    if (!CHECK_EQ(sock.out.size(), size_t(2))) return;
     CHECK_EQ(sock.out.back().iface, NetIf::Station);
     CHECK_EQ(sock.out.back().toIp, kGroup);
     CHECK_EQ(sock.out.back().toPort, uint16_t(5353));
@@ -398,7 +400,7 @@ TEST(mdns_light_answers_queries) {
     mdns.set(true, "myhost", "1.2.3", 80);
     mdns.address(NetIf::Station, kIp1);
     announceRound(mdns, 0);
-    CHECK_EQ(sock.out.size(), size_t(5));
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;
 
     Message q;
     q.query();
@@ -408,7 +410,7 @@ TEST(mdns_light_answers_queries) {
     hear(sock, NetIf::Station, kOther, 5353, q);
 
     mdns.tick(2000);
-    CHECK_EQ(sock.out.size(), size_t(6));
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;
     CHECK_EQ(sock.out.back().iface, NetIf::Station);
     CHECK_EQ(sock.out.back().toIp, kGroup);  // no unicast-response bit: the group
     CHECK_EQ(sock.out.back().toPort, uint16_t(5353));
@@ -434,7 +436,7 @@ TEST(mdns_light_answers_queries) {
     CHECK(q2.addQuestion("other.local", Type::A));
     hear(sock, NetIf::Station, kOther, 5353, q2);
     mdns.tick(2100);
-    CHECK_EQ(sock.out.size(), size_t(6));
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;
 }
 
 TEST(mdns_light_query_gated_while_probing) {
@@ -450,18 +452,18 @@ TEST(mdns_light_query_gated_while_probing) {
     mdns.address(NetIf::Station, kIp1);
 
     mdns.tick(0);  // probe 1: the name is not claimed yet
-    CHECK_EQ(sock.out.size(), size_t(1));
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;
 
     Message q;
     q.query();
     CHECK(q.addQuestion("myhost.local", Type::A));
     hear(sock, NetIf::Station, kOther, 5353, q);
     mdns.tick(250);  // the query is drained before the timers: no answer, probe 2
-    CHECK_EQ(sock.out.size(), size_t(2));
+    if (!CHECK_EQ(sock.out.size(), size_t(2))) return;
 
     mdns.tick(500);  // probe 3: sent reaches 3, the claim begins (announcement phase)
     mdns.tick(750);  // announcement 1: the name is claimed outright
-    CHECK_EQ(sock.out.size(), size_t(4));
+    if (!CHECK_EQ(sock.out.size(), size_t(4))) return;
 
     // A query now: answered, unicast to the querier (the QU bit).
     Message q2;
@@ -469,7 +471,7 @@ TEST(mdns_light_query_gated_while_probing) {
     CHECK(q2.addQuestion("myhost.local", Type::A, true));
     hear(sock, NetIf::Station, kOther, 5353, q2);
     mdns.tick(800);
-    CHECK_EQ(sock.out.size(), size_t(5));
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;
     CHECK_EQ(sock.out.back().toIp, kOther);
     std::vector<Record> r;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
@@ -498,7 +500,7 @@ TEST(mdns_light_qu_unicast) {
     hear(sock, NetIf::Station, kOther, 5353, q);
 
     mdns.tick(2000);
-    CHECK_EQ(sock.out.size(), size_t(6));
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;
     CHECK_EQ(sock.out.back().iface, NetIf::Station);
     CHECK_EQ(sock.out.back().toIp, kOther);
     CHECK_EQ(sock.out.back().toPort, uint16_t(5353));
@@ -518,7 +520,7 @@ TEST(mdns_light_response_has_no_questions) {
     mdns.set(true, "myhost", "1.2.3", 80);
     mdns.address(NetIf::Station, kIp1);
     announceRound(mdns, 0);
-    CHECK_EQ(sock.out.size(), size_t(5));
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;
 
     // RFC 6762 section 6: a response MUST NOT contain questions; avahi drops
     // a whole response whose QDCOUNT is not zero. Bytes 4-5 of the header
@@ -529,11 +531,11 @@ TEST(mdns_light_response_has_no_questions) {
     hear(sock, NetIf::Station, kOther, 5353, q);
 
     mdns.tick(2000);
-    CHECK_EQ(sock.out.size(), size_t(6));
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;
     CHECK_EQ(sock.out.back().toIp, kGroup);  // no unicast-response bit: the group
     CHECK_EQ(sock.out.back().toPort, uint16_t(5353));
     const std::vector<uint8_t>& d = sock.out.back().data;
-    CHECK(d.size() >= size_t(6));
+    if (!CHECK(d.size() >= size_t(6))) return;
     CHECK_EQ(d[4], uint8_t(0));  // QDCOUNT high byte
     CHECK_EQ(d[5], uint8_t(0));  // QDCOUNT low byte
     std::vector<Record> r;
@@ -553,11 +555,11 @@ TEST(mdns_light_response_has_no_questions) {
     hear(sock, NetIf::Station, kOther, 5353, q2);
 
     mdns.tick(2100);
-    CHECK_EQ(sock.out.size(), size_t(7));
+    if (!CHECK_EQ(sock.out.size(), size_t(7))) return;
     CHECK_EQ(sock.out.back().toIp, kOther);
     CHECK_EQ(sock.out.back().toPort, uint16_t(5353));
     const std::vector<uint8_t>& d2 = sock.out.back().data;
-    CHECK(d2.size() >= size_t(6));
+    if (!CHECK(d2.size() >= size_t(6))) return;
     CHECK_EQ(d2[4], uint8_t(0));  // QDCOUNT high byte
     CHECK_EQ(d2[5], uint8_t(0));  // QDCOUNT low byte
     std::vector<Record> r2;
@@ -576,7 +578,7 @@ TEST(mdns_light_legacy_unicast) {
     mdns.set(true, "myhost", "1.2.3", 80);
     mdns.address(NetIf::Station, kIp1);
     announceRound(mdns, 0);
-    CHECK_EQ(sock.out.size(), size_t(5));
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;
 
     // A query heard from a port other than 5353 is a legacy unicast one
     // (RFC 6762 section 6.7): the answer goes back by unicast to the
@@ -589,13 +591,13 @@ TEST(mdns_light_legacy_unicast) {
     hear(sock, NetIf::Station, kOther, 40000, q);
 
     mdns.tick(2000);
-    CHECK_EQ(sock.out.size(), size_t(6));  // one response
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;  // one response
     CHECK_EQ(sock.out.back().iface, NetIf::Station);
     CHECK_EQ(sock.out.back().toIp, kOther);
     CHECK_EQ(sock.out.back().toPort, uint16_t(40000));
 
     const std::vector<uint8_t>& d = sock.out.back().data;
-    CHECK(d.size() >= size_t(12));
+    if (!CHECK(d.size() >= size_t(12))) return;
     // The header repeats the query's ID (RFC 1035 section 4.1.1).
     CHECK_EQ((static_cast<unsigned>(d[0]) << 8) | d[1], 0x1234u);
     // QDCOUNT one: the question is echoed, byte for byte, right after the
@@ -604,7 +606,7 @@ TEST(mdns_light_legacy_unicast) {
     CHECK_EQ(d[5], uint8_t(1));
     const std::vector<uint8_t>& qb = q.bytes();
     bool echoed = d.size() >= qb.size();
-    for (size_t i = 12; i < qb.size() && echoed; i++) echoed = d[i] == qb[i];
+    for (size_t i = 12; i < d.size() && i < qb.size() && echoed; i++) echoed = d[i] == qb[i];
     CHECK(echoed);
 
     // The Answer Section, read with the wire parser on a copy whose ID is
@@ -631,7 +633,7 @@ TEST(mdns_light_goodbye_on_down) {
     announceRound(mdns, 0);
 
     mdns.address(NetIf::Station, 0);
-    CHECK_EQ(sock.out.size(), size_t(6));
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;
     CHECK_EQ(sock.out.back().iface, NetIf::Station);
     std::vector<Record> r;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
@@ -643,7 +645,7 @@ TEST(mdns_light_goodbye_on_down) {
     }
 
     mdns.tick(3000);
-    CHECK_EQ(sock.out.size(), size_t(6));  // the interface is down: nothing more
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;  // the interface is down: nothing more
 }
 
 TEST(mdns_light_off_says_goodbye) {
@@ -654,7 +656,7 @@ TEST(mdns_light_off_says_goodbye) {
     announceRound(mdns, 0);
 
     mdns.set(false, "", "", 0);
-    CHECK_EQ(sock.out.size(), size_t(6));
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;
     std::vector<Record> r;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
     if (!r.empty()) {
@@ -663,7 +665,7 @@ TEST(mdns_light_off_says_goodbye) {
     }
 
     mdns.tick(3000);
-    CHECK_EQ(sock.out.size(), size_t(6));  // off: the socket is not even polled
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;  // off: the socket is not even polled
 }
 
 TEST(mdns_light_hostname_change) {
@@ -674,7 +676,7 @@ TEST(mdns_light_hostname_change) {
     announceRound(mdns, 0);
 
     mdns.set(true, "other", "1.2.3", 80);
-    CHECK_EQ(sock.out.size(), size_t(6));  // the goodbye under the old name
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;  // the goodbye under the old name
     std::vector<Record> r;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
     if (!r.empty()) {
@@ -683,6 +685,7 @@ TEST(mdns_light_hostname_change) {
     }
 
     mdns.tick(2000);
+    if (!CHECK_EQ(sock.out.size(), size_t(7))) return;  // the goodbye, then the first probe of other
     Message p;
     CHECK(probe(hostOf("other", kIp1, "1.2.3", "", 80), p));
     expectPacket("first probe of other", sock.out.back().data, p.bytes());
@@ -698,10 +701,10 @@ TEST(mdns_light_goodbye_between_announcements) {
     mdns.set(true, "myhost", "1.2.3", 80);
     mdns.address(NetIf::Station, kIp1);
     for (uint32_t d : {0u, 250u, 500u, 750u}) mdns.tick(d);
-    CHECK_EQ(sock.out.size(), size_t(4));  // three probes and the first announcement
+    if (!CHECK_EQ(sock.out.size(), size_t(4))) return;  // three probes and the first announcement
 
     mdns.set(true, "other", "1.2.3", 80);
-    CHECK_EQ(sock.out.size(), size_t(5));  // the goodbye under the old name
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;  // the goodbye under the old name
     std::vector<Record> r;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
     if (!r.empty()) {
@@ -719,19 +722,19 @@ TEST(mdns_light_records_changed_reannounce) {
 
     // The records changed: the announcement goes out at once, no probe round.
     mdns.set(true, "myhost", "2.0", 80);
-    CHECK_EQ(sock.out.size(), size_t(6));
+    if (!CHECK_EQ(sock.out.size(), size_t(6))) return;
     Message a;
     CHECK(announce(hostOf("myhost", kIp1, "2.0", "", 80), a));
     expectPacket("re-announcement of 2.0", sock.out.back().data, a.bytes());
 
     mdns.group("lab");
-    CHECK_EQ(sock.out.size(), size_t(7));
+    if (!CHECK_EQ(sock.out.size(), size_t(7))) return;
     Message b;
     CHECK(announce(hostOf("myhost", kIp1, "2.0", "lab", 80), b));
     expectPacket("re-announcement of the group", sock.out.back().data, b.bytes());
 
     mdns.tick(3000);
-    CHECK_EQ(sock.out.size(), size_t(7));  // the round is over: nothing more
+    if (!CHECK_EQ(sock.out.size(), size_t(7))) return;  // the round is over: nothing more
 }
 
 TEST(mdns_light_two_interfaces) {
@@ -743,7 +746,7 @@ TEST(mdns_light_two_interfaces) {
 
     // Each interface runs its own round: one probe each at the first tick.
     mdns.tick(0);
-    CHECK_EQ(sock.out.size(), size_t(2));
+    if (!CHECK_EQ(sock.out.size(), size_t(2))) return;
     CHECK_EQ(sock.out[0].iface, NetIf::Station);
     CHECK_EQ(sock.out[1].iface, NetIf::Ethernet);
     Message p1;
@@ -757,7 +760,7 @@ TEST(mdns_light_two_interfaces) {
     mdns.tick(500);
     mdns.tick(750);
     mdns.tick(1750);
-    CHECK_EQ(sock.out.size(), size_t(10));  // two rounds, done
+    if (!CHECK_EQ(sock.out.size(), size_t(10))) return;  // two rounds, done
     Message a2;
     CHECK(announce(hostOf("myhost", kIp2, "1.2.3", "", 80), a2));
     expectPacket("ethernet announcement", sock.out[9].data, a2.bytes());
@@ -768,6 +771,7 @@ TEST(mdns_light_two_interfaces) {
     CHECK(q.addQuestion("myhost.local", Type::A));
     hear(sock, NetIf::Ethernet, kOther, 5353, q);
     mdns.tick(2000);
+    if (!CHECK_EQ(sock.out.size(), size_t(11))) return;  // the two rounds, then the query answer
     CHECK_EQ(sock.out.back().iface, NetIf::Ethernet);
     std::vector<Record> r;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
@@ -777,6 +781,7 @@ TEST(mdns_light_two_interfaces) {
 
     // Ethernet goes down: only it says goodbye.
     mdns.address(NetIf::Ethernet, 0);
+    if (!CHECK_EQ(sock.out.size(), size_t(12))) return;  // the query answer, then the goodbye
     CHECK_EQ(sock.out.back().iface, NetIf::Ethernet);
     std::vector<Record> g;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), g));
@@ -787,7 +792,7 @@ TEST(mdns_light_two_interfaces) {
     }
 
     mdns.tick(3000);
-    CHECK_EQ(sock.out.size(), size_t(12));  // the station keeps its address: nothing more
+    if (!CHECK_EQ(sock.out.size(), size_t(12))) return;  // the station keeps its address: nothing more
 }
 
 // The card of 2026-12-13 (mdns-linklocal-over-wifi): tesserkit-ce48.local
@@ -817,7 +822,7 @@ TEST(mdns_station_answers_its_own_address) {
     mdns.tick(3000);
     // The answer goes out of the station with the station's address alone:
     // one A record, kIp1 -- no 169.254 record, the cable's or any other.
-    CHECK_EQ(sock.out.size(), size_t(11));
+    if (!CHECK_EQ(sock.out.size(), size_t(11))) return;
     CHECK_EQ(sock.out.back().iface, NetIf::Station);
     std::vector<Record> r;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
@@ -827,7 +832,7 @@ TEST(mdns_station_answers_its_own_address) {
     // answer must not follow it.
     mdns.address(NetIf::Ethernet, kStrayAutoIp);
     // The cable says goodbye for its old address, out of the cable: TTL 0.
-    CHECK_EQ(sock.out.size(), size_t(12));
+    if (!CHECK_EQ(sock.out.size(), size_t(12))) return;
     CHECK_EQ(sock.out.back().iface, NetIf::Ethernet);
     std::vector<Record> g;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), g));
@@ -840,7 +845,7 @@ TEST(mdns_station_answers_its_own_address) {
     mdns.tick(5000);
     // The station answers the second query with its own address still: the
     // cable's new AutoIP address stayed on the cable.
-    CHECK_EQ(sock.out.size(), size_t(14));
+    if (!CHECK_EQ(sock.out.size(), size_t(14))) return;
     CHECK_EQ(sock.out[12].iface, NetIf::Station);
     std::vector<Record> r2;
     CHECK(parseAnswers(sock.out[12].data.data(), sock.out[12].data.size(), r2));
@@ -891,7 +896,7 @@ TEST(mdns_linklocal_never_answers_over_wifi) {
     // The card's reason: the answer out of the station carries the station's
     // address alone. One A record, kIp1 -- and no 169.254 byte pair anywhere
     // in the packet, so no record of the cable's address hides in one.
-    CHECK_EQ(sock.out.size(), size_t(11));  // the round's ten packets, then the answer
+    if (!CHECK_EQ(sock.out.size(), size_t(11))) return;  // the round's ten packets, then the answer
     CHECK_EQ(static_cast<int>(sock.out.back().iface), static_cast<int>(NetIf::Station));
     std::vector<Record> r;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
@@ -909,7 +914,7 @@ TEST(mdns_linklocal_never_answers_over_wifi) {
     // out of the cable for the old address, and the station's next answer
     // must not follow it.
     mdns.address(NetIf::Ethernet, kStrayAutoIp);
-    CHECK_EQ(sock.out.size(), size_t(12));
+    if (!CHECK_EQ(sock.out.size(), size_t(12))) return;
     CHECK_EQ(static_cast<int>(sock.out.back().iface), static_cast<int>(NetIf::Ethernet));
     std::vector<Record> g;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), g));
@@ -920,7 +925,7 @@ TEST(mdns_linklocal_never_answers_over_wifi) {
     }
     hear(sock, NetIf::Station, kBench, 5353, q);
     mdns.tick(5000);
-    CHECK_EQ(sock.out.size(), size_t(14));  // the station's answer, then the cable's probe
+    if (!CHECK_EQ(sock.out.size(), size_t(14))) return;  // the station's answer, then the cable's probe
     std::vector<Record> r2;
     CHECK(parseAnswers(sock.out[12].data.data(), sock.out[12].data.size(), r2));
     CHECK_EQ(static_cast<int>(sock.out[12].iface), static_cast<int>(NetIf::Station));
@@ -941,7 +946,7 @@ TEST(mdns_light_goodbye_ttl_zero_not_conflict) {
     mdns.set(true, "duel", "1.2.3", 80);
     mdns.address(NetIf::Station, kIp1);
     announceRound(mdns, 0);
-    CHECK_EQ(sock.out.size(), size_t(5));  // the round finished: announced as "duel"
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;  // the round finished: announced as "duel"
 
     // A TTL-0 A answer for our name from another address: a goodbye, not a conflict.
     Message g;
@@ -952,7 +957,7 @@ TEST(mdns_light_goodbye_ttl_zero_not_conflict) {
 
     mdns.tick(1000);
     // We keep our name: no goodbye sent, no new probe.
-    CHECK_EQ(sock.out.size(), size_t(5));
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;
 }
 
 // A shared network: two sockets that deliver each other's packets. Each has
@@ -1077,7 +1082,7 @@ TEST(mdns_light_duel_loser_reprobes_same_name) {
     mdns.address(NetIf::Station, kIp1);  // 192.168.1.100: the lower address
 
     mdns.tick(0);  // our probe 1 for "duel"
-    CHECK_EQ(sock.out.size(), size_t(1));
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;
 
     // The higher address (192.168.1.101) probes the same name: we lose it.
     const Host theirs = hostOf("duel", kOther, "1.2.3", "", 80);
@@ -1085,21 +1090,21 @@ TEST(mdns_light_duel_loser_reprobes_same_name) {
     CHECK(probe(theirs, p));
     hear(sock, NetIf::Station, kOther, 5353, p);
     mdns.tick(250);
-    CHECK_EQ(sock.out.size(), size_t(1));  // no probe now, and no goodbye
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;  // no probe now, and no goodbye
 
     // Nothing until a second after the probe we lost on, and the next probe
     // is for "duel" again -- the same name, not a rename.
     mdns.tick(1249);
-    CHECK_EQ(sock.out.size(), size_t(1));
+    if (!CHECK_EQ(sock.out.size(), size_t(1))) return;
     mdns.tick(1250);
-    CHECK_EQ(sock.out.size(), size_t(2));
+    if (!CHECK_EQ(sock.out.size(), size_t(2))) return;
     CHECK_EQ(probeName(sock.out[1].data), std::string("duel.local"));
 
     // No defending response yet: the round goes on under "duel" (probes 2 and
     // 3), still no goodbye and no rename.
     mdns.tick(1500);
     mdns.tick(1750);
-    CHECK_EQ(sock.out.size(), size_t(4));
+    if (!CHECK_EQ(sock.out.size(), size_t(4))) return;
     CHECK_EQ(probeName(sock.out[2].data), std::string("duel.local"));
     CHECK_EQ(probeName(sock.out[3].data), std::string("duel.local"));
 
@@ -1115,7 +1120,7 @@ TEST(mdns_light_duel_loser_reprobes_same_name) {
     mdns.tick(2000);
     // No goodbye: "duel" was never announced (three probes, no announcement
     // yet), and a rename during probing sends none.  The first duel-2 probe.
-    CHECK_EQ(sock.out.size(), size_t(5));
+    if (!CHECK_EQ(sock.out.size(), size_t(5))) return;
     CHECK_EQ(probeName(sock.out[4].data), std::string("duel-2.local"));
 }
 
