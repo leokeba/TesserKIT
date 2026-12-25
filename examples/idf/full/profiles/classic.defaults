@@ -22,3 +22,6 @@ CONFIG_FULL_SACN=y
 # A node's part played on network time (2026-12-05, DESIGN 5.27): the timeline
 # plays a file of timed writes on the clock, off in the full set for room.
 CONFIG_FULL_TIMELINE=y
+# SHA in software (2026-12-25): 7.3 KB less flash, with no measurable cost to
+# a Wi-Fi join or a release check (DESIGN.md 11, Profiles).
+CONFIG_MBEDTLS_HARDWARE_SHA=n

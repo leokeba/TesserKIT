@@ -1986,7 +1986,12 @@ So `examples/idf/full` comes in three profiles, chosen with `-DPROFILE=<name>`, 
   The gateway keeps the default message limits (NowTP's and UDP's 16 KB): the floor holds with them.
 - **Flash in quad mode on the ESP32-S3 (2026-12-23):** `psram.defaults.esp32s3` sets `CONFIG_ESPTOOLPY_FLASHMODE_QIO=y`, the one cache/flash option that costs no internal RAM.
   Measured on s3-1 at 160 MHz with `test/perf_tailscale.py` (3 rounds × 5 s, pooled over the runs of each build): the tunnel's raw TCP median rose from 220 KB/s to 262 KB/s (file tunnel 176 to 192 KB/s), with DIRAM, image size, heap and minHeap unchanged (DIRAM 155,772 B, image 1,946,784 B).
-  The bootloader enabled QIO ("qio_mode: Enabling default flash chip QIO") and the board booted, joined and connected through the tunnel after a reset; the other options measured that night (32 KB instruction cache, tsesp's crypto in IRAM, lwIP IRAM) each traded internal RAM for a smaller or no gain, and stay off pending Leo's decision.
+  The bootloader enabled QIO ("qio_mode: Enabling default flash chip QIO") and the board booted, joined and connected through the tunnel after a reset; tsesp's crypto in IRAM and lwIP IRAM, measured that night, each traded internal RAM for a smaller or no gain and stay off.
+- **32 KB instruction cache on the ESP32-S3 (2026-12-24, taken 2026-12-25):** `psram.defaults.esp32s3` sets `CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y`, for 16 KB of internal RAM.
+  Measured on s3-1 against the 16 KB cache, in alternation (two builds of each, two `test/perf_tailscale.py` runs per build, all direct): the tunnel's raw TCP median rose from 240.5 KB/s to 316.5 KB/s, the file tunnel's from 175 to 250 KB/s.
+  The heap at rest fell from 83 KB to 66 KB, while minHeap under load overlapped (31.4–36.4 KB against 32.6–34.6 KB).
+- **Software SHA in `classic` (2026-12-25):** `CONFIG_MBEDTLS_HARDWARE_SHA=n` saves 7,312 B of flash (ESP-IDF 6.1).
+  Measured on a classic devkit, ten joins from boot and ten after a settings change per build: no consistent difference in the time to join, which DHCP dominates (about 9 s); 20 release checks per build had medians of 4.6 s against 4.3 s, within the drift between runs of the same image.
 - **Link-time optimisation** of TesserKIT, TesserAPI, NowTP, TesserUI and the example's `main` (`tesserkit_lto()` in `cmake/lto.cmake`): on in the examples since 2026-12-05, `-D LTO=n` to build without it; an application opts in by calling `tesserkit_lto()` after its `project()`.
   −47 to −49 KB on every profile and target, ESP32-C3 included (local ESP-IDF 6.1).
   The nightly HIL passed in every suite on LTO builds of `classic` and `classic-gledopto` (2026-12-04), with the gateway's lowest heap 3 KB higher than without.

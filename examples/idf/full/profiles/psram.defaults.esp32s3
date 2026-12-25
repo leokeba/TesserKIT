@@ -6,3 +6,6 @@ CONFIG_SPIRAM_MODE_OCT=y
 # The bootloader enabled it on s3-1 ("qio_mode: Enabling default flash
 # chip QIO", SPI Mode QIO at 80 MHz), and the board booted and joined.
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+# 32 KB instruction cache (measured on s3-1, 2026-12-24): the tunnel's raw
+# TCP rose from a 240 KB/s median to 316 KB/s, for 16 KB of internal RAM.
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
