@@ -1008,7 +1008,7 @@ class UdpFake(http.server.ThreadingHTTPServer):
                 body = {'on': self.on, 'brightness': self.brightness} if env.get('path') == '/led' else {}
             self.udp_sock.sendto(self._UDP_HEADER.pack(
                 self._UDP_MAGIC, self._UDP_VERSION << 4 | 1, 0, 0, nonce, msg_id, 0, 0, 0, 0), addr)
-            reply = json.dumps({'id': env.get('id'), 'status': 200, 'body': body},
+            reply = json.dumps({'id': env.get('id'), 'status': 'ok', 'body': body},
                                separators=(',', ':')).encode()
             self.udp_sock.sendto(self._UDP_HEADER.pack(
                 self._UDP_MAGIC, self._UDP_VERSION << 4 | 0, 1, 0, self.udp_nonce, 1000,

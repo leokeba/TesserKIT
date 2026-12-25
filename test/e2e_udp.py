@@ -235,18 +235,30 @@ def main():
     before = _status_counts(a)
     check(f'udp_status_counters_{a.label}', before is not None, before)
     if before is not None:
+        # The peers chatter (advertisements), so received can move on its
+        # own: wait for a poll where dropped moves without received moving
+        # in the same interval. Any other movement (chatter, or chatter
+        # landing in the same interval as the probe) is taken as the new
+        # baseline and probed again.
         send_headerless(a)
-        after = wait_for(lambda: (lambda s: s if isinstance(s, dict)
-                                  and type(s.get('dropped')) is int and type(s.get('received')) is int
-                                  and s['dropped'] > before['dropped'] and s['received'] == before['received']
-                                  else None)(a.value('/sys/udp/status')), 5)
+        after, end = None, time.time() + 20.0 * _wait_scale()
+        while time.time() < end:
+            s = a.value('/sys/udp/status')
+            if isinstance(s, dict) and type(s.get('dropped')) is int and type(s.get('received')) is int:
+                if s['dropped'] > before['dropped'] and s['received'] == before['received']:
+                    after = s
+                    break
+                if s['dropped'] != before['dropped'] or s['received'] != before['received']:
+                    before = s
+                    send_headerless(a)
+            time.sleep(0.05)
         check(f'udp_status_headerless_dropped_{a.label}', after is not None, after)
         client = UdpClient()
         try:
             reply = client.request((a.host, _UDP_PORT), 'get', '/led')
         finally:
             client.close()
-        check(f'udp_status_framed_reply_{a.label}', isinstance(reply, dict) and reply.get('status') == 200, reply)
+        check(f'udp_status_framed_reply_{a.label}', isinstance(reply, dict) and reply.get('status') == 'ok', reply)
         after_req = wait_for(lambda: (lambda s: s if isinstance(s, dict)
                                       and type(s.get('requests')) is int
                                       and s['requests'] == before['requests'] + 1

@@ -149,6 +149,28 @@ class Scripts(unittest.TestCase):
             self.assertIn(f'PASS {name}', out)
 
     @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
+    def test_udp_status_dropped_missing_field(self):
+        # Scenario: the first device's /sys/udp/status missing `dropped`
+        # (firmware without 680cef4/32835b5): the script must fail
+        # udp_status_counters_a and go on to the end, proving the new
+        # checks read the fields rather than passing vacuously.
+        fakes = []
+        for ip, name in (('127.0.0.1', 'a'), ('127.0.0.2', 'b'), ('127.0.0.3', 'c')):
+            fakes.append(UdpFake(ip, name))
+        for f in fakes:
+            f.peers = [o for o in fakes if o is not f]
+        fakes[0].drop_status_field = 'dropped'
+        try:
+            rc, out = self.run_script('e2e_udp.py', *(f.url for f in fakes), timeout=300)
+        finally:
+            for f in fakes:
+                f.stop()
+        self.assertNotEqual(rc, 0, out)
+        self.assertNotIn('Traceback', out)
+        self.assertTrue(any(line.startswith('FAIL udp_status_counters_a') for line in out.splitlines()), out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+
+    @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
     def test_udp_status_call_table_missing_field(self):
         # Copy of test_udp_status_call_table, with one device's
         # /sys/udp/status missing a call-table field (callsPeak, as if its
