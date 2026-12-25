@@ -247,6 +247,51 @@ class Scripts(unittest.TestCase):
         self.assertIn('DONE pass=', out)  # it went on to the end
         self.assertEqual(rc, 0, out)  # SKIPs do not fail the run
 
+    def test_device_persistence_old_tz_miss_skips_restore(self):
+        # The leading /sys/time/tz read in test_persistence misses every
+        # try: the route list serves GARBAGE three times (get_tries makes
+        # three reads) and the '(200, "EST5EDT")' answer fourth, repeating
+        # the last, and routes resolve for every method, so the POST
+        # storing 'EST5EDT' and the persisted_setting read get the good
+        # answer once the leading reads are done.
+        # test_persistence read the old value once and took the miss for
+        # None, then restored it with an unchecked set_value, POSTing a
+        # null body and losing the device's tz setting for good.  The
+        # bounded retry (get_tries) must ride the miss out, and a read
+        # still None must skip the restore with a line rather than write
+        # null.  The copy: test_device_persistence_miss_skips above, the
+        # same uptime 100-then-5 restart shape.  on_write captures every
+        # /sys/time/tz write, so the test can count them.
+        writes = []
+
+        def capture(path, method, body):
+            if path == '/sys/time/tz':
+                writes.append(body)
+
+        s = Server({'/sys/status/state': ONLINE,
+                    '/sys/status/uptime': [(200, 'application/json', b'100'),
+                                           (200, 'application/json', b'5')],
+                    '/sys/time/tz': [GARBAGE, GARBAGE, GARBAGE,
+                                     (200, 'application/json', b'"EST5EDT"')],
+                    '/sys/status/resetReason': [GARBAGE]},
+                   on_write=capture)
+        try:
+            rc, out = self.run_script('e2e_device.py', s.url, '--only', 'test_persistence')
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The restore must be skipped with a line and only one /sys/time/tz
+        # write captured -- the 'EST5EDT' set -- never a null-body restore
+        # of the missed old value.  The run itself is otherwise clean: the
+        # set and the persisted_setting read answer 'EST5EDT'.
+        self.assertIn('SKIP restore_tz', out)
+        self.assertEqual(writes, [b'"EST5EDT"'], writes)
+        self.assertIn('PASS set_setting', out)
+        self.assertIn('PASS persisted_setting', out)
+        self.assertNotIn('FAIL ', out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+        self.assertEqual(rc, 0, out)
+
     def test_device_persistence_miss_recovers(self):
         # The leading read of each persistence check misses and the reads
         # after it answer: the route list serves GARBAGE first and repeats

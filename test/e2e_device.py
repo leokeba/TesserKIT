@@ -255,7 +255,13 @@ def test_time(d):
 
 def test_persistence(d):
     level = random.randint(1, 250)
-    old_tz = d.value('/sys/time/tz')
+    # The old tz is restored at the end: a single read that misses (a bench
+    # miss, the 2026-12-06-2200 shape) took the value for None, and the
+    # restore then POSTed a null body, losing the device's tz for good.
+    # The bounded retry rides the miss out; None after the tries is
+    # unknown, not absent, and the restore is SKIPPED below rather than
+    # writing null.
+    old_tz = get_tries(d, '/sys/time/tz')
     check('set_value', d.set_value(APP + '/brightness', level) == 200)
     check('set_setting', d.set_value('/sys/time/tz', 'EST5EDT') == 200)
     sleep(3)  # the debounce
@@ -280,7 +286,10 @@ def test_persistence(d):
         print('SKIP reset_reason: the resetReason read missed after the restart')
     else:
         check('reset_reason', reason == 'software', reason)
-    d.set_value('/sys/time/tz', old_tz)
+    if old_tz is None:
+        print('SKIP restore_tz: the /sys/time/tz read missed before the restart')
+    else:
+        d.set_value('/sys/time/tz', old_tz)
 
 
 def test_backup(d):
