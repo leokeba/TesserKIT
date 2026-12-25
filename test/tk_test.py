@@ -824,6 +824,25 @@ class XtensaAjPath(unittest.TestCase):
             self.assertIn('-isystem', argv)
             self.assertEqual(argv[argv.index('-isystem') + 1], os.path.join(local, 'src'))
 
+    def test_arduinojson_from_tk_cmake_args_tarball_named_directory(self):
+        # Scenario: the bench's TK_CMAKE_ARGS names FetchContent's local copy
+        # of ArduinoJson as a directory whose name ends in .tar.gz (the
+        # extracted archive in ~/nightly/cache/src), with headers at <p>/src,
+        # and the host build keeps no _deps beside it. syntax_check() must
+        # find that copy through cmake_extra() and compile with it instead
+        # of skipping, exactly as for a plainly named directory.
+        with tempfile.TemporaryDirectory() as d:
+            local = os.path.join(d, 'github.com_bblanchon_ArduinoJson_archive_refs_tags_v7.4.3.tar.gz')
+            os.makedirs(os.path.join(local, 'src'))
+            opt = f'-DFETCHCONTENT_SOURCE_DIR_ARDUINOJSON={local}'
+            r, out, argv = run_syntax(d, opt)
+            self.assertEqual(r, 0)
+            self.assertIn('Xtensa syntax check (1 files)', out)
+            self.assertNotIn('skipped', out)
+            self.assertIn(os.path.join(d, 'repo', 'src', 'tesserkit', 'a.cpp'), argv)
+            self.assertIn('-isystem', argv)
+            self.assertEqual(argv[argv.index('-isystem') + 1], os.path.join(local, 'src'))
+
     def test_local_copy_comes_before_the_build_globs(self):
         # Scenario: both copies are there -- the local one TK_CMAKE_ARGS names
         # and a build's _deps copy, whose glob still works where downloads do
