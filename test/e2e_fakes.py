@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 import pty
+import random
 import select
 import socket
 import struct
@@ -937,6 +938,11 @@ class UdpFake(http.server.ThreadingHTTPServer):
 
     daemon_threads = True
 
+    # UDP link header (TesserAPI DESIGN 10.7): magic, version|type, flags,
+    # index/status, nonce, id, count, -, chunk, length.
+    _UDP_HEADER = struct.Struct('<BBBBIIBBHI')
+    _UDP_MAGIC, _UDP_VERSION = 0x54, 1
+
     def __init__(self, ip='127.0.0.1', name='a'):
         super().__init__((ip, 0), self.Handler)
         self.ip = ip
@@ -946,6 +952,16 @@ class UdpFake(http.server.ThreadingHTTPServer):
         self.on = False
         self.brightness = 77
         self.seq_running = False
+        self.received = 0
+        self.dropped = 0
+        self.requests = 0
+        self.udp_nonce = random.getrandbits(32)
+        self.udp_stopped = threading.Event()
+        self.udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.udp_sock.bind((ip, 8484))
+        self.udp_sock.settimeout(0.2)
+        threading.Thread(target=self._udp_loop, daemon=True).start()
         self.flaky_led = 0
         self.lost_led_sets = 0
         self.empty_host = 0
@@ -960,7 +976,47 @@ class UdpFake(http.server.ThreadingHTTPServer):
     def url(self):
         return f'http://{self.ip}:{self.server_address[1]}'
 
+    def _udp_loop(self):
+        """8484 as a board would: headerless datagrams dropped, framed
+        single-fragment requests served (received and requests move, the
+        reply goes back reliable and is acknowledged)."""
+        while not self.udp_stopped.is_set():
+            try:
+                pkt, addr = self.udp_sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            if len(pkt) < self._UDP_HEADER.size:
+                with self.lock:
+                    self.dropped += 1
+                continue
+            magic, vt, flags, _index, nonce, msg_id, count, _, _, _ = self._UDP_HEADER.unpack_from(pkt)
+            if magic != self._UDP_MAGIC or vt >> 4 != self._UDP_VERSION or vt & 15 != 0 or count != 1:
+                with self.lock:
+                    self.dropped += 1
+                continue
+            try:
+                env = json.loads(pkt[self._UDP_HEADER.size:])
+            except ValueError:
+                with self.lock:
+                    self.dropped += 1
+                continue
+            with self.lock:
+                self.received += 1
+                self.requests += 1
+                body = {'on': self.on, 'brightness': self.brightness} if env.get('path') == '/led' else {}
+            self.udp_sock.sendto(self._UDP_HEADER.pack(
+                self._UDP_MAGIC, self._UDP_VERSION << 4 | 1, 0, 0, nonce, msg_id, 0, 0, 0, 0), addr)
+            reply = json.dumps({'id': env.get('id'), 'status': 200, 'body': body},
+                               separators=(',', ':')).encode()
+            self.udp_sock.sendto(self._UDP_HEADER.pack(
+                self._UDP_MAGIC, self._UDP_VERSION << 4 | 0, 1, 0, self.udp_nonce, 1000,
+                1, 0, len(reply), len(reply)) + reply, addr)
+
     def stop(self):
+        self.udp_stopped.set()
+        self.udp_sock.close()
         self.shutdown()
         self.server_close()
 
@@ -1030,7 +1086,9 @@ class UdpFake(http.server.ThreadingHTTPServer):
             elif path == '/sys/network/hostname':
                 payload = b'""'  # the setting, empty by default, as on a board
             elif path == '/sys/udp/status':
-                st = {'running': True, 'failed': 0, 'calls': 0, 'callsFull': 0, 'callsPeak': 0}
+                with dev.lock:
+                    st = {'running': True, 'failed': 0, 'calls': 0, 'callsFull': 0, 'callsPeak': 0,
+                          'received': dev.received, 'dropped': dev.dropped, 'requests': dev.requests}
                 st.pop(dev.drop_status_field, None)
                 payload = json.dumps(st).encode()
             elif path == '/peers?depth=1':

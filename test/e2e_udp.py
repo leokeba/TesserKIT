@@ -12,6 +12,9 @@ the others through /peers. The LEDs are left off.
 """
 import json
 import os
+import random
+import socket
+import struct
 import sys
 import time
 
@@ -46,6 +49,93 @@ def wait_for(fn, timeout=5.0, step=0.05):
             return v
         time.sleep(step)
     return fn()
+
+
+_UDP_HEADER = struct.Struct('<BBBBIIBBHI')  # magic, version|type, flags, index/status, nonce, id, count, -, chunk, length
+_UDP_MAGIC, _UDP_VERSION = 0x54, 1
+_UDP_DATA, _UDP_ACK = 0, 1
+_UDP_RELIABLE, _UDP_ACK_REQUEST = 0x01, 0x02
+_UDP_PORT = 8484
+
+
+class UdpClient:
+    """One framed request over the UDP link protocol (TesserAPI DESIGN 10.7).
+
+    Only what the status checks need: a single-fragment reliable request and
+    its reply, matched by envelope id. A datagram without the 20-byte link
+    header is dropped and never answered, which is what send_headerless()
+    probes for; this client always writes the header.
+    """
+
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(('0.0.0.0', 0))
+        self.nonce = random.getrandbits(32)
+        self.next_id = 1
+        self.next_req = 1
+
+    def close(self):
+        self.sock.close()
+
+    def _send(self, addr, flags, typ, index, msg_id, count=0, chunk=0, length=0, payload=b''):
+        head = _UDP_HEADER.pack(_UDP_MAGIC, _UDP_VERSION << 4 | typ, flags, index,
+                                self.nonce, msg_id, count, 0, chunk, length)
+        self.sock.sendto(head + payload, addr)
+
+    def _ack(self, addr, msg_id):
+        self._send(addr, 0, _UDP_ACK, 0, msg_id)
+
+    def request(self, addr, op, path=None, timeout=5.0):
+        """A framed request; returns its reply envelope, None on timeout."""
+        req_id = self.next_req
+        self.next_req += 1
+        env = {'id': req_id, 'op': op, **({'path': path} if path is not None else {})}
+        data = json.dumps(env, separators=(',', ':')).encode()
+        msg_id = self.next_id
+        self.next_id += 1
+        deadline, sent_at = time.time() + timeout * _wait_scale(), 0.0
+        while time.time() < deadline:
+            if time.time() - sent_at >= 0.5:
+                self._send(addr, _UDP_RELIABLE | _UDP_ACK_REQUEST, _UDP_DATA, 0, msg_id,
+                           count=1, chunk=len(data), length=len(data), payload=data)
+                sent_at = time.time()
+            self.sock.settimeout(min(0.25, max(0.05, deadline - time.time())))
+            try:
+                pkt, src = self.sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            if len(pkt) < _UDP_HEADER.size:
+                continue
+            magic, vt, flags, index, nonce, mid, count, _, _, _ = _UDP_HEADER.unpack_from(pkt)
+            if magic != _UDP_MAGIC or vt >> 4 != _UDP_VERSION or nonce == self.nonce:
+                continue
+            if vt & 15 == _UDP_DATA and count == 1:
+                try:
+                    reply = json.loads(pkt[_UDP_HEADER.size:])
+                except ValueError:
+                    continue
+                if reply.get('id') == req_id:
+                    if flags & _UDP_RELIABLE:
+                        self._ack(src, mid)
+                    return reply
+        return None
+
+
+def send_headerless(dev):
+    """One bare-JSON datagram to dev's UDP port, without the link header."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.sendto(b'{"id":1,"op":"get","path":"/led"}', (dev.host, _UDP_PORT))
+
+
+def _status_counts(dev, timeout=5.0):
+    """dev's /sys/udp/status when received/dropped/requests are all ints, else None."""
+    def ready():
+        s = dev.value('/sys/udp/status')
+        if isinstance(s, dict) and all(type(s.get(k)) is int for k in ('received', 'dropped', 'requests')):
+            return s
+        return None
+    return wait_for(ready, timeout)
 
 
 def _dict(v):
@@ -137,6 +227,31 @@ def main():
     if not all(d.answered for d in devs):
         print(f'DONE pass={e2e.PASS} fail={e2e.FAIL}')
         sys.exit(1)
+
+    # /sys/udp/status counters, on the first device: a headerless datagram
+    # is dropped (received unmoved), a framed request is served (requests
+    # +1). Run before any UDP traffic, so no other datagram moves them.
+    a = devs[0]
+    before = _status_counts(a)
+    check(f'udp_status_counters_{a.label}', before is not None, before)
+    if before is not None:
+        send_headerless(a)
+        after = wait_for(lambda: (lambda s: s if isinstance(s, dict)
+                                  and type(s.get('dropped')) is int and type(s.get('received')) is int
+                                  and s['dropped'] > before['dropped'] and s['received'] == before['received']
+                                  else None)(a.value('/sys/udp/status')), 5)
+        check(f'udp_status_headerless_dropped_{a.label}', after is not None, after)
+        client = UdpClient()
+        try:
+            reply = client.request((a.host, _UDP_PORT), 'get', '/led')
+        finally:
+            client.close()
+        check(f'udp_status_framed_reply_{a.label}', isinstance(reply, dict) and reply.get('status') == 200, reply)
+        after_req = wait_for(lambda: (lambda s: s if isinstance(s, dict)
+                                      and type(s.get('requests')) is int
+                                      and s['requests'] == before['requests'] + 1
+                                      else None)(a.value('/sys/udp/status')), 5)
+        check(f'udp_status_framed_requests_{a.label}', after_req is not None, after_req)
 
     # Every device shows the others under /peers (by UDP, or NowTP first).
     # A board whose name could not be read cannot be looked for under /peers

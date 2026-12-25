@@ -127,6 +127,28 @@ class Scripts(unittest.TestCase):
         self.assertNotIn('FAIL ', out)
 
     @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
+    def test_udp_status_dropped_and_requests(self):
+        # Scenario: a headerless raw datagram to the first device must move
+        # /sys/udp/status/dropped without moving received, and a framed
+        # request (through the script's UdpClient) must move requests by
+        # one. The fakes serve UDP on 8484 like a board would.
+        fakes = []
+        for ip, name in (('127.0.0.1', 'a'), ('127.0.0.2', 'b'), ('127.0.0.3', 'c')):
+            fakes.append(UdpFake(ip, name))
+        for f in fakes:
+            f.peers = [o for o in fakes if o is not f]
+        try:
+            rc, out = self.run_script('e2e_udp.py', *(f.url for f in fakes), timeout=300)
+        finally:
+            for f in fakes:
+                f.stop()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('FAIL ', out)
+        for name in ('udp_status_counters_a', 'udp_status_headerless_dropped_a',
+                     'udp_status_framed_reply_a', 'udp_status_framed_requests_a'):
+            self.assertIn(f'PASS {name}', out)
+
+    @unittest.skipUnless(loopback_aliases(), 'needs 127.0.0.2 and .3 (Linux; macOS needs loopback aliases)')
     def test_udp_status_call_table_missing_field(self):
         # Copy of test_udp_status_call_table, with one device's
         # /sys/udp/status missing a call-table field (callsPeak, as if its
