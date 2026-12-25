@@ -607,7 +607,7 @@ void Device::resetNow() {
     if (!erased_) erased_ = new tesser::MemoryStorage();
     api_.persistence(*erased_, 2000);
     tesser::logWarning("tesserkit: factory reset, restarting");
-    restartIn(500);
+    restartIn(kReplyMs);
 }
 
 void Device::fail(bool failed) {

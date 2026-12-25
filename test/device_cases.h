@@ -473,7 +473,10 @@ TEST(device_factory_reset_runs_in_the_device_task) {
     r.step();
     CHECK_EQ(w.resets, 1);
     CHECK(w.resetIn == std::this_thread::get_id());
+    // The restart waits kReplyMs, so a reply to the reset's caller can go out first.
     r.run(600);
+    CHECK_EQ(r.fake.core.restarts, 0);
+    r.run(1500);
     CHECK_EQ(r.fake.core.restarts, 1);
     CHECK_EQ(w.resets, 1);
 }

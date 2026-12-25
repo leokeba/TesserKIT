@@ -210,7 +210,7 @@ TEST(board_very_long_press_resets_on_release) {
     CHECK_EQ(r.restarts(), 0);  // not the long press's restart on the way
     CHECK(!r.storage.records.empty());
     r.fake.pins.level[kButton] = true;
-    r.run(1000);  // erased at the next loop, restarted 500 ms later
+    r.run(2500);  // erased at the next loop, restarted kReplyMs later
     CHECK(r.storage.records.empty());
     CHECK_EQ(r.restarts(), 1);
 }

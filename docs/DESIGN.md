@@ -276,7 +276,7 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
   Past 3 s it restarts anyway, with a warning.
   Until 2026-10-27 it restarted at once, losing such a change.
 - Before the chip goes, the station leaves its access point (`Core::deauth()`: a bounded `esp_wifi_disconnect()` of 1 s waiting for the driver's disconnect event): the AP would hold a session for the station's MAC, and the rejoin 15-25 s later can fail the 4-way handshake against the stale one (HIL 2026-12-02, and 2 of 23 restarts on 2026-12-15 recovered on retry the way a stale session does).
-- `factoryReset` answers first too: `Device::factoryReset()` only asks for it (thread-safe), and the device's task, at its next loop, erases the storage, calls each service's `factoryReset()`, stops saving (the running state would be written back), and restarts 500 ms later.
+- `factoryReset` answers first too: `Device::factoryReset()` only asks for it (thread-safe), and the device's task, at its next loop, erases the storage, calls each service's `factoryReset()`, stops saving (the running state would be written back), and restarts `kReplyMs` (2 s) later, so the reply can go out before the chip goes.
   So the services' erasures (NowTP's key, Files' backups) never run in a transport's task beside NowTP's own or the API's saves.
   An erase the storage refuses is logged; the reply can no longer say so.
 - The firmware's log lines are the Log service's (§5.14).
