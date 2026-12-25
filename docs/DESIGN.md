@@ -223,6 +223,7 @@ The task swaps the queue with a vector of its own each period and clears it, rat
 
 `dev.state()` and `dev.onState(fn)` give the device's overall state, for a status LED or a display: `booting`, `provisioning` (access point up, no network configured), `connecting`, `online`, `updating`, `error`.
 It is also a read-only value, `/sys/status/state`.
+A failed HTTP server start leaves `begin()` false but starts the device's task, so the state shows `error` (not a frozen `connecting`) until a later `begin()` starts the server; the application's own `dev.fail()` also gives `error`, apart from the server's failure.
 
 ### 4.4 Identity
 
@@ -1897,6 +1898,7 @@ CI enforces the room left in the app partition (§13: every release's image leav
   TesserKIT's task adds 8 KB of stack with pollers (6 KB without).
   The target stays: TesserAPI's slimmer metadata (one allocation of about 24 B per node, flag hints as bits, rare fields apart, hints in tables that can stay in flash) would give back 9 KB, 12–15 KB with the tables. *(later)* Measured again then, as the free heap before and after `begin()` attaches the services.
 - **Shared defaults** (`cmake/app.defaults`, 2026-12-24, Leo): the ESP-IDF settings any firmware on TesserKIT wants, in one file: what the services need (WebSocket, sockets, rollback, core dumps with the whole ELF hash, the main task's stack, warnings only on the console the API shares, the UART's interrupt in IRAM) and what they never use (IPv6, the soft-AP's WPA3 and Enhanced Open, SAE-PK, the strings of assertions and check messages).
+  `CONFIG_LWIP_MAX_SOCKETS=16` (ESP-IDF's default is 10) leaves room for the HTTP server and WebSocket beside the services' sockets: a server start that runs out of sockets leaves `begin()` false and `/sys/status/state` at `error` (§4.3), not a frozen `connecting`.
   The examples read it, so the nightly board tests run on it, and an application puts it before its own defaults, which win:
 
   ```cmake

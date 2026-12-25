@@ -391,14 +391,21 @@ bool Device::startRest() {
     // Each once: a begin() called again after one failed (no memory for
     // the server) tries what is left, without starting the services again.
     if (httpPort_ && !serverStarted_) {
-        if (!startServer()) return false;
-        serverStarted_ = true;
+        if (!startServer()) {
+            // The task still starts, so the state shows "error" (see
+            // updateState) instead of freezing at "connecting"; a later
+            // begin() retries the server beside the running task.
+            serverFailed_ = true;
+        } else {
+            serverStarted_ = true;
+            serverFailed_ = false;
+        }
     }
     if (ownTask_ && !taskStarted_) {
         if (!startTask()) return false;
         taskStarted_ = true;
     }
-    return true;
+    return !serverFailed_;
 }
 
 tesser::Storage* Device::defaultStorage() {
@@ -684,7 +691,7 @@ void Device::updateState(uint32_t nowMs) {
     reachable_ = reachable;
     State s = !started_ ? State::Booting
               : updating_ ? State::Updating
-              : failed_   ? State::Error
+              : failed_ || serverFailed_ ? State::Error
                           : netState_;
     if (s != state_) {
         state_ = s;
@@ -694,7 +701,11 @@ void Device::updateState(uint32_t nowMs) {
 
 #if !defined(ESP_PLATFORM)
 // The host has no platform of its own: tests fill Device::platform().
-bool Device::startServer() { return true; }
+bool Device::startServer() {
+    bool fail = failNextServerStart_;
+    failNextServerStart_ = false;
+    return !fail;
+}
 void Device::applyStrict() {}
 bool Device::startTask() {
     tesser::logWarning("tesserkit: no task on the host; call Device::loop()");

@@ -502,6 +502,30 @@ TEST(device_state_callbacks) {
     CHECK_EQ(r.value("/sys/status/state"), "\"online\"");
 }
 
+// HTTP server start fails on the first begin(): begin() is false, the
+// device's task still runs, and /sys/status/state shows "error" after a
+// step (not the frozen "connecting"); a second begin() that succeeds
+// clears the failure and the state becomes "online".
+TEST(device_http_start_failure_shows_error) {
+    SysRig r;
+    std::vector<tesserkit::State> seen;
+    r.dev.onState([&seen](tesserkit::State s) { seen.push_back(s); });
+    r.dev.failNextServerStart();
+    CHECK(!r.dev.begin());  // the server fails, but the device starts
+    r.step();               // the task runs: the state shows the failure
+    CHECK_EQ(r.dev.state(), tesserkit::State::Error);
+    CHECK_EQ(r.value("/sys/status/state"), "\"error\"");
+    CHECK(r.dev.begin());  // retry beside the running task: the server starts
+    r.step();
+    CHECK_EQ(r.dev.state(), tesserkit::State::Online);  // no Network: serving is online
+    CHECK_EQ(r.value("/sys/status/state"), "\"online\"");
+    CHECK_EQ(seen.size(), 2u);
+    if (seen.size() == 2) {
+        CHECK_EQ(seen[0], tesserkit::State::Error);
+        CHECK_EQ(seen[1], tesserkit::State::Online);
+    }
+}
+
 // A service whose default changed in a later TesserKIT: speed was 3 before
 // settings version 1, 5 since. Its migrate() drops the old default.
 struct Demo : tesserkit::Service {

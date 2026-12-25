@@ -331,6 +331,11 @@ public:
     void onSleep(std::function<void()> fn) { onSleep_.push_back(std::move(fn)); }
     // The application's own error state (State::Error while set).
     void fail(bool failed);
+#if !defined(ESP_PLATFORM)
+    // Host tests only: the next startServer() fails, as a socket-starved
+    // httpd_start() would on target. Consumed by that one attempt.
+    void failNextServerStart() { failNextServerStart_ = true; }
+#endif
 
     // Restarts `ms` from now, from the device's task. Thread-safe. Then it
     // waits, at most kRestartWaitMs, for what the restart would lose: the
@@ -413,6 +418,10 @@ private:
     // The HTTP server and the task, each until it started (begin()).
     bool startRest();
     bool serverStarted_ = false, taskStarted_ = false;
+    bool serverFailed_ = false;  // the last startServer() failed: State::Error until a retry starts it
+#if !defined(ESP_PLATFORM)
+    bool failNextServerStart_ = false;
+#endif
     // NVS (Platform::nvs, which the ESP side fills), or null.
     tesser::Storage* nvsStorage();
     // The default storage: the filesystem's, or NVS (docs/DESIGN.md section
