@@ -467,7 +467,8 @@ class BuildPathEnv(unittest.TestCase):
         # with unchanged defaults warns about nothing; after an edit, a
         # rebuild warns (naming the build directory and the remedy) on
         # every run, keeping the old hash, until the sdkconfig is removed
-        # and created anew; editing only a profiles/* file warns too.
+        # and created anew; editing only a profiles/* file warns too, and
+        # so does editing the kit's shared cmake/app.defaults.
         with tempfile.TemporaryDirectory() as d:
             example = os.path.join(d, 'kit', 'examples', 'idf', 'full')
             defaults = os.path.join(example, 'sdkconfig.defaults')
@@ -486,6 +487,9 @@ class BuildPathEnv(unittest.TestCase):
             write(defaults, 'CONFIG_LWIP_MAX_SOCKETS=16\n')
             write(target_defaults, 'CONFIG_SPIRAM=y\n')
             write(profile, 'CONFIG_PROFILE=y\n')
+            shared = os.path.join(d, 'kit', 'cmake', 'app.defaults')
+            os.makedirs(os.path.dirname(shared))
+            write(shared, 'CONFIG_LWIP_IPV6=n\n')
 
             def build():
                 out = []
@@ -532,6 +536,13 @@ class BuildPathEnv(unittest.TestCase):
             self.assertIn('WARNING', output, 'a profiles/* edit is part of the hash')
             self.assertEqual(stamp()['defaults'], recreated)
 
+            write(profile, 'CONFIG_PROFILE=y\n')
+            _, output = build()
+            self.assertNotIn('WARNING', output, 'the edit undone')
+            write(shared, 'CONFIG_LWIP_IPV6=y\n')
+            _, output = build()
+            self.assertIn('WARNING', output, 'cmake/app.defaults is part of the hash')
+
     def test_build_no_warning_for_stamp_without_defaults_hash(self):
         # Scenario: a tk-stamp.json written before defaults hashing (no
         # `defaults` key) over an existing sdkconfig has no baseline to
@@ -560,7 +571,7 @@ class BuildPathEnv(unittest.TestCase):
             self.assertNotIn('WARNING', output, 'no baseline, no warning')
             with open(os.path.join(d, 'build', 'tk-stamp.json')) as f:
                 adopted = json.load(f)['defaults']
-            self.assertEqual(adopted, tk.defaults_hash(example, 'esp32s3'),
+            self.assertEqual(adopted, tk.defaults_hash(example, 'esp32s3', os.path.join(d, 'kit')),
                              'the current defaults become the baseline')
             with open(os.path.join(example, 'sdkconfig.defaults'), 'w') as f:
                 f.write('CONFIG_LWIP_MAX_SOCKETS=12\n')

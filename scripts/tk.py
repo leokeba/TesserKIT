@@ -2183,9 +2183,10 @@ def set_sdkconfig(path, configs):
     open(path, 'w').write('\n'.join(lines) + '\n')
 
 
-def defaults_hash(example, target):
+def defaults_hash(example, target, kit):
     """Hash of the project's sdkconfig defaults: `sdkconfig.defaults`,
-    `sdkconfig.defaults.<target>` and every file under `profiles/`, if any.
+    `sdkconfig.defaults.<target>`, every file under `profiles/`, if any, and
+    `cmake/app.defaults` of the TesserKIT checkout `kit`, which they share.
     A missing file counts as a distinct state, so adding or removing one
     changes the hash."""
     files = [os.path.join(example, 'sdkconfig.defaults'),
@@ -2194,9 +2195,12 @@ def defaults_hash(example, target):
     if os.path.isdir(profiles):
         files += [os.path.join(profiles, name) for name in sorted(os.listdir(profiles))
                   if os.path.isfile(os.path.join(profiles, name))]
+    named = [(os.path.relpath(path, example), path) for path in files]
+    # Named without its checkout's place: only its content counts.
+    named.append(('app.defaults', os.path.join(kit, 'cmake', 'app.defaults')))
     h = hashlib.sha256()
-    for path in files:
-        h.update(os.path.relpath(path, example).encode())
+    for name, path in named:
+        h.update(name.encode())
         h.update(b'\0')
         if os.path.isfile(path):
             h.update(open(path, 'rb').read())
@@ -2304,7 +2308,7 @@ def cmd_build(a):
     # `want`, so it never forces a reconfigure by itself); a stamp without
     # one has no baseline to compare against.
     sdkconfig_existed = os.path.exists(sdkconfig)
-    current_defaults = defaults_hash(example, target)
+    current_defaults = defaults_hash(example, target, env.get('TESSERKIT_PATH', kit))
     recorded_defaults = old.get('defaults') if isinstance(old, dict) else None
     if sdkconfig_existed and recorded_defaults and recorded_defaults != current_defaults:
         say(f'WARNING: {bdir}/sdkconfig was created from different sdkconfig.defaults '
@@ -2363,9 +2367,7 @@ def cmd_build(a):
     if a.flash:
         a.board, a.build_dir, a.release, a.wait = a.flash, bdir, None, True
         a.image = a.factory = a.baud = None
-        # cmd_flash reads a.erase; the build parser defines no --erase yet,
-        # so default to keeping settings (as `tk flash` without --erase).
-        a.erase = getattr(a, 'erase', False)
+        a.erase = getattr(a, 'erase', False)  # callers other than the build parser may leave it out
         cmd_flash(a)
 
 # ---- main -------------------------------------------------------------------
