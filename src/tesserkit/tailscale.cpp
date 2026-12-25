@@ -319,9 +319,14 @@ uint32_t Tailscale::step(uint32_t nowMs) {
         want.generation = wanted_.generation;
         want.linkIp = wanted_.linkIp;
         want.logout = wanted_.logout;
-        wanted_.logout = false;
         if (want.on && (!running_ || want.generation != generation_)) want.config = wanted_.config;
         if (!want.on && !running_) {
+            if (want.logout) {
+                // Turned off before the engine ever built: erase as the
+                // logout action does while off.
+                wanted_.logout = false;
+                stateSave(nullptr, 0);
+            }
             taskRunning_ = false;
             report_.status = TailscaleStatus();
             report_.loginUrl.clear();
@@ -339,12 +344,25 @@ uint32_t Tailscale::step(uint32_t nowMs) {
         bringUp(nowMs, want);
         if (!running_) return kMaxWaitMs;
     }
-    if (!running_) return kMaxWaitMs;
+    if (!running_) {
+        if (!want.on && want.logout) {
+            // The engine was brought down in this pass: erase as the
+            // logout action does while off.
+            stateSave(nullptr, 0);
+            tesser::MutexGuard g(mutex_);
+            wanted_.logout = false;
+        }
+        return kMaxWaitMs;
+    }
     if (want.linkIp != linkIp_) {
         linkIp_ = want.linkIp;
         node_->setLink(nowMs, linkIp_, linkIp_ ? kLinkPrefix : 0);
     }
-    if (want.logout) node_->logout(nowMs);
+    if (want.logout) {
+        node_->logout(nowMs);
+        tesser::MutexGuard g(mutex_);
+        wanted_.logout = false;
+    }
     drainTunnel(nowMs);
     drainUdp(nowMs);
     uint32_t next = node_->tick(nowMs);

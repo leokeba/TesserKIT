@@ -397,6 +397,26 @@ TEST(tailscale_logout_leaves_and_turns_off) {
     CHECK(r.storage.records["sys"].find("\"enabled\":false") != std::string::npos);
 }
 
+TEST(tailscale_logout_while_init_fails) {
+    // Scenario: the engine never builds (initFails), but Tailscale is wanted
+    // on. A logout answered ok must wait for the engine, not be dropped by
+    // step() clearing wanted_.logout at the top; once init succeeds the
+    // logout must reach node_->logout().
+    TsRig r;
+    r.node.initFails = true;
+    r.up();
+    r.sync();
+    CHECK_EQ(r.node.inits, 1);
+    CHECK_EQ(r.set("/sys/tailscale/logout").status, Status::Ok);
+    r.pass();
+    CHECK_EQ(r.node.logouts, 0);  // not built yet: the logout waits
+    r.node.initFails = false;
+    r.fake.core.now += 10000;  // past the retry delay
+    r.sync();
+    CHECK_EQ(r.node.inits, 2);
+    CHECK_EQ(r.node.logouts, 1);
+}
+
 TEST(tailscale_logout_while_off_erases_the_keys) {
     TsRig r;
     r.fake.secrets.records["tailscale"] = "keys";
