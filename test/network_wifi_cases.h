@@ -917,6 +917,26 @@ TEST(network_station_mode_without_ethernet) {
     CHECK(r.fake.wifi.apUp);  // its own network, offline
 }
 
+// Boot with wifi/mode already "never": the station never joins, so the
+// access point must come up as the fallback after kApFallbackMs, as it
+// does when the mode is switched to "never" while running (the case
+// above). On s3-1 it did not appear after a reset, unlike after a
+// disconnect.
+TEST(network_ap_fallback_at_boot_with_mode_never) {
+    NetRig r;
+    r.air("Home", "password1");
+    r.net.defaultNetwork("Home", "password1");
+    r.net.stationMode(tesserkit::StationMode::Never);
+    CHECK(r.dev.begin());
+    CHECK_EQ(r.value("/sys/network/wifi/mode"), "\"never\"");
+    CHECK(!r.net.connected());  // never joined, from the boot
+    CHECK(!r.fake.wifi.apUp);   // the fallback waits its time
+    r.run(tesserkit::Network::kApFallbackMs + 100);
+    CHECK(!r.net.connected());
+    CHECK(r.fake.wifi.apUp);  // its own network, offline
+    CHECK(r.fake.wifi.captive);
+}
+
 TEST(network_power_save) {
     NetRig r;
     r.air("Home", "password1");
