@@ -426,6 +426,40 @@ TEST(tailscale_logout_while_off_erases_the_keys) {
     CHECK(!r.fake.secrets.records.count("tailscale") || r.fake.secrets.records["tailscale"] == "null");
 }
 
+TEST(tailscale_logout_then_disable_in_one_pass) {
+    // Scenario: a logout is answered ok while the engine runs, then
+    // Tailscale is turned off before the next pass. The single pass sees
+    // want.on false with a logout pending and the engine brought down in
+    // that pass: it must erase the keys (stateSave(nullptr, 0)) instead of
+    // dropping the logout. Also: the same, with an engine never built.
+    TsRig r;
+    r.fake.secrets.records["tailscale"] = "keys";
+    r.up();
+    r.sync();
+    CHECK_EQ(r.set("/sys/tailscale/logout").status, Status::Ok);
+    CHECK_EQ(r.set("/sys/tailscale/enabled", "false").status, Status::Ok);
+    r.run(40);  // let the wanted change take effect
+    r.pass();  // brings the engine down in this pass
+    CHECK_EQ(r.node.stops, 1);
+    CHECK_EQ(r.node.logouts, 0);  // erased instead of delivered
+    CHECK(!r.fake.secrets.records.count("tailscale") ||
+          r.fake.secrets.records["tailscale"] == "null");
+    // The engine was never built: the same, on the early return.
+    TsRig never;
+    never.fake.secrets.records["tailscale"] = "keys";
+    never.node.initFails = true;
+    never.up();
+    never.sync();
+    CHECK_EQ(never.node.inits, 1);
+    CHECK_EQ(never.set("/sys/tailscale/logout").status, Status::Ok);
+    CHECK_EQ(never.set("/sys/tailscale/enabled", "false").status, Status::Ok);
+    never.run(40);  // let the wanted change take effect
+    CHECK_EQ(never.pass(), kStop);
+    CHECK_EQ(never.node.logouts, 0);
+    CHECK(!never.fake.secrets.records.count("tailscale") ||
+          never.fake.secrets.records["tailscale"] == "null");
+}
+
 TEST(tailscale_resolves_peer_names) {
     TsRig r;
     r.up();

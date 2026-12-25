@@ -1561,6 +1561,7 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   A factory reset erases it: the device joins again as a new node.
   After a factory reset the engine saves nothing more, so a save racing the reset cannot write the keys back.
   `logout` asks the control server to forget the node, then the engine erases its state and the service turns `enabled` off; while off, `logout` erases the state at once.
+  A logout answered while the engine has not built yet waits for it, and if Tailscale is turned off before the engine acts on it, the pass that brings the engine down (or finds it never built) erases the keys instead.
 - **The engine's task** (`tk_tailscale`, 6 KB of stack: measured on an S3 with the 12 KB stack on 2026-12-23, at most 4,196 B used under a WireGuard handshake in a `ping -c 100` burst, 4,164 B on a disable/enable cycle, 3,956 B on a DERP rejoin and on joining from logged out, and no deepening on `resolve()` or on logout; it was 12 KB, copied from tsesp's control task) is spawned while `enabled`, and ends when it is turned off.
   Each pass takes what the device's task asked (on, a new configuration, the link, a logout), hands in the tunnel's queued packets and up to 16 datagrams, then runs the engine's `tick()`, and sleeps in `TcpClient::wait()` on its connections, its UDP socket and an eventfd, until the engine's next deadline or 1 s.
   A pass that keeps finding work yields every 8 passes.

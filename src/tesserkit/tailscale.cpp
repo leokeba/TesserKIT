@@ -313,6 +313,8 @@ void Tailscale::show(const Report& r) {
 
 uint32_t Tailscale::step(uint32_t nowMs) {
     Wanted want;
+    bool stop = false;
+    bool erase = false;
     {
         tesser::MutexGuard g(mutex_);
         want.on = wanted_.on;
@@ -321,19 +323,22 @@ uint32_t Tailscale::step(uint32_t nowMs) {
         want.logout = wanted_.logout;
         if (want.on && (!running_ || want.generation != generation_)) want.config = wanted_.config;
         if (!want.on && !running_) {
-            if (want.logout) {
-                // Turned off before the engine ever built: erase as the
-                // logout action does while off.
-                wanted_.logout = false;
-                stateSave(nullptr, 0);
-            }
+            // Turned off before the engine ever built: erase as the
+            // logout action does while off, once mutex_ is dropped
+            // (stateSave takes its own lock, in a lower rank).
+            erase = want.logout;
+            if (erase) wanted_.logout = false;
             taskRunning_ = false;
             report_.status = TailscaleStatus();
             report_.loginUrl.clear();
             report_.memory = 0;
             report_.version++;
-            return kStop;
+            stop = true;
         }
+    }
+    if (stop) {
+        if (erase) stateSave(nullptr, 0);
+        return kStop;
     }
     tesser::MutexGuard e(engineMutex_);
     if (running_ && (!want.on || want.generation != generation_)) bringDown();
