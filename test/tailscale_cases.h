@@ -161,6 +161,28 @@ TEST(tailscale_carries_packets_both_ways) {
     CHECK_EQ(r.fake.udp.sent[0].data, "wg");
 }
 
+TEST(tailscale_drops_packets_longer_than_the_mtu) {
+    // Scenario: a packet longer than Tailscale::kMtu handed to the tunnel's
+    // output callback must not be queued (the engine's packet buffers are
+    // kMtu bytes), while a packet of exactly kMtu bytes is delivered.
+    TsRig r;
+    r.up();
+    r.node.onTick = [&](uint32_t) {
+        if (!r.node.st.ip) r.node.address(kTailnet);
+    };
+    r.pass();
+    CHECK(r.fake.tunnel.isUp);
+    const std::string oversized(tesserkit::Tailscale::kMtu + 1, 'x');
+    r.fake.tunnel.out(reinterpret_cast<const uint8_t*>(oversized.data()), oversized.size());
+    r.pass();
+    CHECK(r.node.packets.empty());
+    const std::string exact(tesserkit::Tailscale::kMtu, 'y');
+    r.fake.tunnel.out(reinterpret_cast<const uint8_t*>(exact.data()), exact.size());
+    r.pass();
+    CHECK_EQ(r.node.packets.size(), size_t(1));
+    CHECK_EQ(r.node.packets[0], exact);
+}
+
 TEST(tailscale_tunnel_queue_is_bounded) {
     TsRig r;
     r.up();
