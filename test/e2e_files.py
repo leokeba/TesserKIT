@@ -164,23 +164,29 @@ MIN_BLOB_SIZE = 1024
 BLOB_HEADROOM = 16 * 1024
 
 
-def first_blob_size(dev, total):
-    """The first blob's size: the fixed FIRST_BLOB_SIZE, or less when
-    leftovers clean_leftovers doesn't remove (other cards' names, e.g.
-    300 KB of backups) leave less than that beyond the settings'
-    reserve. The shrunken size keeps BLOB_HEADROOM for the writes that
-    follow, so the checks after the blob still have room. None when
-    less than MIN_BLOB_SIZE of room remains beyond that headroom, or a
-    read misses, so the caller SKIPs the blob checks."""
+def first_blob_plan(dev, total):
+    """(The first blob's size, the room it was sized from): the fixed
+    FIRST_BLOB_SIZE, or less when leftovers clean_leftovers doesn't
+    remove (other cards' names, e.g. 300 KB of backups) leave less than
+    that beyond the settings' reserve. The shrunken size keeps
+    BLOB_HEADROOM for the writes that follow, so the checks after the
+    blob still have room. (None, None) when less than MIN_BLOB_SIZE of
+    room remains beyond that headroom, or a read misses, so the caller
+    SKIPs the blob checks; the room is total - used - SETTINGS_RESERVE."""
     if not isinstance(total, int) or isinstance(total, bool):
-        return None
+        return None, None
     used = get_tries(dev, '/sys/files/used', gap=0.2 * _wait_scale())
     if not isinstance(used, int) or isinstance(used, bool):
-        return None
+        return None, None
     room = total - used - SETTINGS_RESERVE
     if room - BLOB_HEADROOM < MIN_BLOB_SIZE:
-        return None
-    return min(FIRST_BLOB_SIZE, room - BLOB_HEADROOM)
+        return None, None
+    return min(FIRST_BLOB_SIZE, room - BLOB_HEADROOM), room
+
+
+def first_blob_size(dev, total):
+    """The first blob's size alone, from first_blob_plan."""
+    return first_blob_plan(dev, total)[0]
 
 
 # The filler for the too-large check below: how much to write first so a
@@ -237,7 +243,7 @@ def test_files(dev):
     # A file of several transfer pieces, timed both ways. Sized to the
     # room beyond the settings' reserve after cleanup: leftovers under
     # other names still 413 the fixed blob (see first_blob_size).
-    size = first_blob_size(dev, total)
+    size, room = first_blob_plan(dev, total)
     if size is None:
         print('SKIP blob: less than 1 KB of room beyond the 64 KB '
               'settings reserve, or the used/total read missed')
@@ -248,7 +254,8 @@ def test_files(dev):
         status, body = put(dev, base + '/blob.bin', blob)
         up = time.time() - t
         check('upload', status == 200, (status, body))
-        print(f'     upload {len(blob) / up / 1024:.0f} KB/s')
+        print(f'     upload {len(blob)} B (room {room} B) '
+              f'{len(blob) / up / 1024:.0f} KB/s')
         e = entry(dev, base, 'blob.bin') or {}
         check('listed', e.get('size') == len(blob), ls(dev, base))
         check('modified', (e.get('modified') or 0) > 1577836800, e)

@@ -628,6 +628,38 @@ class Scripts(unittest.TestCase):
         self.assertEqual(e2e_files.clean_leftovers(dev), [])
         self.assertEqual([path for path, _ in dev.calls], ['/sys/files/list'])
 
+    def test_files_blob_size_log_shrunk(self):
+        # The first blob in test_files (test/e2e_files.py:204) is sized by
+        # first_blob_plan (test/e2e_files.py:167) from the live used/total
+        # reads. A fake reporting total 393216 and used 245760 leaves
+        # room 81920 beyond the 64 * 1024 settings reserve, less than the
+        # fixed 100 * 1024 blob, so the blob shrinks to
+        # 81920 - BLOB_HEADROOM (16384) = 65536 bytes. The copy:
+        # test_files_total_miss_recovers above, the same Server fake run
+        # of the whole script. Next to the `upload ... KB/s` print
+        # (test/e2e_files.py:257) the run must also print the blob's size
+        # and the room it was sized from, so a shrunk blob is evidenced
+        # in the suite log without inferring it from used/total.
+        s = Server({'/sys/files/total': (200, 'application/json', b'393216'),
+                    '/sys/files/used': (200, 'application/json', b'245760')},
+                   default=GARBAGE)
+        try:
+            rc, out = self.run_script('e2e_files.py', s.url)
+        finally:
+            s.stop()
+        self.assertNotIn('Traceback', out)
+        # The upload line evidences the shrink on its own: the shrunken
+        # size (65536) and the room it was sized from (81920), not the
+        # fixed 100 * 1024 blob a reader would otherwise infer from
+        # used/total.
+        upload = [line for line in out.splitlines()
+                  if line.startswith('     upload ')]
+        self.assertTrue(upload, out)
+        self.assertIn('65536', upload[0], out)
+        self.assertIn('81920', upload[0], out)
+        self.assertIn('KB/s', upload[0], out)
+        self.assertIn('DONE pass=', out)  # it went on to the end
+
     def test_files_first_blob_size_shrinks_to_room(self):
         # The first blob in test_files (test/e2e_files.py:171) is a fixed
         # 100 * 1024 bytes. clean_leftovers only removes soak*/gwtest*
