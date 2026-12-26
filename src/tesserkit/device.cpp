@@ -686,7 +686,9 @@ void Device::updateState(uint32_t nowMs) {
     bool online = started_ && netState_ == State::Online;
     if (online && !online_) onlineSinceMs_ = nowMs;
     online_ = online;
-    bool reachable = online || (started_ && apClients_ > 0);
+    // Not without the server: a new image whose server never starts must not
+    // be confirmed (Firmware), so the next restart goes back.
+    bool reachable = !serverFailed_ && (online || (started_ && apClients_ > 0));
     if (reachable && !reachable_) reachableSinceMs_ = nowMs;
     reachable_ = reachable;
     State s = !started_ ? State::Booting

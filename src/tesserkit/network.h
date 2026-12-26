@@ -183,7 +183,7 @@ private:
     void lost(uint32_t nowMs);
     void checkSettings(uint32_t nowMs);
     void updateAp(uint32_t nowMs);
-    bool startAp(uint8_t channel);
+    bool startAp(uint8_t channel, uint32_t nowMs);
     // The channel the access point starts on: the channel lock's, else the
     // channel a saved network was last heard on, else its `channel` setting
     // (docs/DESIGN.md section 5.2, "The access point's channel").
@@ -305,7 +305,8 @@ private:
     std::vector<tesser::Pending> scanWaiters_;
     uint32_t connectedAtMs_ = 0;
     uint32_t lostAtMs_ = 0;
-    uint32_t apRetryAtMs_ = 0;  // next attempt after a refused startAp
+    bool apRefused_ = false;  // the last startAp was refused, at apRefusedAtMs_
+    uint32_t apRefusedAtMs_ = 0;
     std::string failure_;      // why the last attempt failed: "\"Home\": not found (reason 201)"
     std::string failureShown_; // the last one toasted
     std::string staState_;     // wifi/status/state

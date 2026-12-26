@@ -224,6 +224,7 @@ The task swaps the queue with a vector of its own each period and clears it, rat
 `dev.state()` and `dev.onState(fn)` give the device's overall state, for a status LED or a display: `booting`, `provisioning` (access point up, no network configured), `connecting`, `online`, `updating`, `error`.
 It is also a read-only value, `/sys/status/state`.
 A failed HTTP server start leaves `begin()` false but starts the device's task, so the state shows `error` (not a frozen `connecting`) until a later `begin()` starts the server; the application's own `dev.fail()` also gives `error`, apart from the server's failure.
+Without its server the device doesn't count as within clients' reach, so a new image isn't confirmed (§5.4).
 
 ### 4.4 Identity
 

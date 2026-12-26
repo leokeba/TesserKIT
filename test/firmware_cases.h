@@ -158,6 +158,22 @@ TEST(firmware_confirmed_after_a_minute_online) {
     CHECK_EQ(r.value("/sys/firmware/pending"), "false");
 }
 
+// Without its HTTP server a device isn't within reach, online or not: the
+// new image isn't confirmed, and the next restart goes back.
+TEST(firmware_not_confirmed_without_the_http_server) {
+    FwRig r;
+    r.fake.ota.pendingImage = true;
+    r.dev.failNextServerStart();
+    CHECK(!r.dev.begin());
+    r.run(120000);
+    CHECK_EQ(r.fake.ota.confirms, 0);
+    CHECK(r.dev.begin());  // the server starts: the minute counts from here
+    r.run(59000);
+    CHECK_EQ(r.fake.ota.confirms, 0);
+    r.run(1500);
+    CHECK_EQ(r.fake.ota.confirms, 1);
+}
+
 TEST(firmware_confirm_retried_after_a_failure) {
     FwRig r;
     r.fake.ota.pendingImage = true;

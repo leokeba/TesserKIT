@@ -950,13 +950,25 @@ TEST(network_ap_start_failure_is_logged) {
     r.run(tesserkit::Network::kApFallbackMs + 100);
     CHECK(!r.net.connected());
     CHECK(!r.fake.wifi.apUp);  // a refused start is not claimed as up
-    bool warned = false;
+    r.run(3 * tesserkit::Network::kApRetryMs);
+    int warnings = 0;
     for (const std::string& line : r.recentLines())
-        if (line.find("didn't start") != std::string::npos) warned = true;
-    CHECK(warned);
+        if (line.find("didn't start") != std::string::npos) warnings++;
+    CHECK_EQ(warnings, 1);  // once, not at every retry
     r.fake.wifi.failStartAp = false;
     r.run(tesserkit::Network::kApRetryMs + 100);
     CHECK(r.fake.wifi.apUp);  // the retry brings it up
+}
+
+// The retry's wait compares times that wrap: with nothing refused, a device
+// up for more than 24.8 days (2^31 ms) still opens its access point.
+TEST(network_ap_fallback_after_weeks_up) {
+    NetRig r;
+    r.fake.core.now = 0x90000000;
+    r.net.stationMode(tesserkit::StationMode::Never);
+    CHECK(r.dev.begin());
+    r.run(tesserkit::Network::kApFallbackMs + 100);
+    CHECK(r.fake.wifi.apUp);
 }
 
 TEST(network_power_save) {

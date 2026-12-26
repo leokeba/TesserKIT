@@ -1424,8 +1424,8 @@ void Network::updateAp(uint32_t nowMs) {
         want = apUp_ || nowMs - lostAtMs_ >= kApFallbackMs;
     }
     uint8_t channel = apChannelWanted();
-    if (want && !apUp_ && static_cast<int32_t>(nowMs - apRetryAtMs_) >= 0) {
-        if (!startAp(channel)) apRetryAtMs_ = nowMs + kApRetryMs;
+    if (want && !apUp_ && (!apRefused_ || nowMs - apRefusedAtMs_ >= kApRetryMs)) {
+        startAp(channel, nowMs);
     } else if (want && channel != apStartedOn_ && !online() && apClients_ == 0 && sta_ == Sta::Waiting) {
         // A saved network heard on another channel since it came up: it
         // moves there, between the station's rounds and only while nobody
@@ -1434,7 +1434,7 @@ void Network::updateAp(uint32_t nowMs) {
                            static_cast<unsigned>(channel));
         wifi_->stopAp();
         apUp_ = false;
-        if (!startAp(channel)) apRetryAtMs_ = nowMs + kApRetryMs;
+        startAp(channel, nowMs);
     } else if (!want && apUp_) {
         wifi_->stopAp();
         apUp_ = false;
@@ -1456,7 +1456,7 @@ uint8_t Network::apChannelWanted() const {
     return heardChannel_ ? heardChannel_ : apChannel_;
 }
 
-bool Network::startAp(uint8_t channel) {
+bool Network::startAp(uint8_t channel, uint32_t nowMs) {
     ApConfig c;
     c.ssid = apSsid();
     c.password = apPasswordInUse();
@@ -1468,10 +1468,16 @@ bool Network::startAp(uint8_t channel) {
     Platform& p = dev_.platform();
     if (p.nowtp && p.nowtp->status().channel != channel) p.nowtp->announceChannelChange(channel);
     if (!wifi_->startAp(c)) {
-        tesser::logWarning("tesserkit: access point \"%s\" didn't start on channel %u", c.ssid.c_str(),
-                           static_cast<unsigned>(channel));
+        // Said once, not at every retry.
+        if (!apRefused_) {
+            tesser::logWarning("tesserkit: access point \"%s\" didn't start on channel %u", c.ssid.c_str(),
+                               static_cast<unsigned>(channel));
+        }
+        apRefused_ = true;
+        apRefusedAtMs_ = nowMs;
         return false;
     }
+    apRefused_ = false;
     apUp_ = true;
     apStartedOn_ = channel;
     apAddr_ = wifi_->apIp();
