@@ -94,7 +94,7 @@ TEST(mdns_cabled_uses_light_responder) {
     // The card's reason: the answer out of the station carries the station's
     // address alone. One A record, kIp1 -- and no 169.254 byte pair anywhere
     // in the packet, so no record of the cable's address hides in one.
-    CHECK_EQ(sock.out.size(), size_t(11));  // the round's ten packets, then the answer
+    if (!CHECK_EQ(sock.out.size(), size_t(11))) return;  // the round's ten packets, then the answer
     CHECK_EQ(static_cast<int>(sock.out.back().iface), static_cast<int>(NetIf::Station));
     std::vector<Record> r;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), r));
@@ -112,7 +112,7 @@ TEST(mdns_cabled_uses_light_responder) {
     // out of the cable for the old address, and the station's next answer
     // must not follow it.
     mdns.address(NetIf::Ethernet, kStrayAutoIp);
-    CHECK_EQ(sock.out.size(), size_t(12));
+    if (!CHECK_EQ(sock.out.size(), size_t(12))) return;
     CHECK_EQ(static_cast<int>(sock.out.back().iface), static_cast<int>(NetIf::Ethernet));
     std::vector<Record> g;
     CHECK(parseAnswers(sock.out.back().data.data(), sock.out.back().data.size(), g));
@@ -123,7 +123,7 @@ TEST(mdns_cabled_uses_light_responder) {
     }
     hear(sock, NetIf::Station, kBench, 5353, q);
     mdns.tick(5000);
-    CHECK_EQ(sock.out.size(), size_t(14));  // the station's answer, then the cable's probe
+    if (!CHECK_EQ(sock.out.size(), size_t(14))) return;  // the station's answer, then the cable's probe
     std::vector<Record> r2;
     CHECK(parseAnswers(sock.out[12].data.data(), sock.out[12].data.size(), r2));
     CHECK_EQ(static_cast<int>(sock.out[12].iface), static_cast<int>(NetIf::Station));
