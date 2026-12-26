@@ -63,14 +63,13 @@ class PerLegDropped(unittest.TestCase):
                     deltas.append(entry[entry.index('(+'):])
         self.assertEqual(deltas, expected)
         # The rates themselves are unchanged by the dropped suffix.
-        self.assertIn('raw LAN 110 KB/s (+2 dropped)',
-                      lines[1].partition(': ')[2])
+        round1 = next(line for line in lines if line.startswith('round 1'))
+        self.assertIn('raw LAN 110 KB/s (+2 dropped)', round1.partition(': ')[2])
         self.assertIn('file tunnel 100 KB/s (+2 dropped)',
-                      lines[1].partition(': ')[2])
-        self.assertIn('PUT LAN 40 KB/s (+0 dropped)',
-                      lines[1].partition(': ')[2])
+                      round1.partition(': ')[2])
+        self.assertIn('PUT LAN 40 KB/s (+0 dropped)', round1.partition(': ')[2])
         self.assertIn('PUT tunnel 40 KB/s (+3 dropped)',
-                      lines[1].partition(': ')[2])
+                      round1.partition(': ')[2])
         self.assertIn('median PUT LAN: 40 KB/s', lines)
         self.assertIn('median PUT tunnel: 40 KB/s', lines)
 
@@ -108,7 +107,8 @@ class PerLegDropped(unittest.TestCase):
                 rc = perf_tailscale.main(['http://lan', 'http://tunnel',
                                           '--rounds', '3', '--seconds', '1'])
         self.assertEqual(rc, 0)
-        round1 = out.getvalue().splitlines()[1].partition(': ')[2]
+        round1 = next(line for line in out.getvalue().splitlines()
+                      if line.startswith('round 1')).partition(': ')[2]
         self.assertIn("raw LAN FAILED RuntimeError('boom') (+1 dropped)", round1)
         self.assertIn('raw tunnel 110 KB/s (? dropped)', round1)
         self.assertIn('file LAN 100 KB/s (+3 dropped)', round1)
@@ -118,6 +118,56 @@ class PerLegDropped(unittest.TestCase):
         self.assertEqual(len(calls), 6)  # 2 raw legs a round, first raised
         self.assertIn('after: queueDropped=14 (delta 4)',
                       out.getvalue())
+
+
+class SeedPut(unittest.TestCase):
+    def test_seed_put_rate_printed(self):
+        # The seed upload takes exactly 2.0 s of monotonic time
+        # (1000.0 -> 1002.0), so 256 KiB / 2 s = 131 KB/s, printed before
+        # the rounds; the mocked leg rates never call monotonic.
+        with mock.patch.object(perf_tailscale, 'request',
+                                return_value=(200, b'')), \
+              mock.patch.object(perf_tailscale, 'status_snapshot',
+                                return_value=(1000, 900, None)), \
+              mock.patch.object(perf_tailscale, 'queue_dropped',
+                                return_value=10), \
+              mock.patch.object(perf_tailscale, 'raw_rate', return_value=110), \
+              mock.patch.object(perf_tailscale, 'file_rate', return_value=100), \
+              mock.patch.object(perf_tailscale, 'put_rate', return_value=40), \
+              mock.patch.object(perf_tailscale, 'ping', return_value=None), \
+              mock.patch.object(perf_tailscale.time, 'monotonic',
+                                side_effect=[1000.0, 1002.0]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = perf_tailscale.main(['http://lan', 'http://tunnel',
+                                           '--rounds', '3', '--seconds', '1'])
+        self.assertEqual(rc, 0)
+        lines = out.getvalue().splitlines()
+        self.assertIn('seed PUT 131 KB/s', lines)
+        self.assertLess(lines.index('seed PUT 131 KB/s'),
+                        next(i for i, line in enumerate(lines)
+                             if line.startswith('round ')))
+        self.assertIn('median PUT LAN: 40 KB/s', lines)
+        self.assertIn('median PUT tunnel: 40 KB/s', lines)
+
+    def test_seed_put_failure_returns_1_without_rate(self):
+        # HTTP != 200 on the seed upload: the failure return is kept, no
+        # seed rate is printed, and no round runs.
+        with mock.patch.object(perf_tailscale, 'request',
+                                side_effect=[(500, b''), (200, b'')]), \
+              mock.patch.object(perf_tailscale, 'status_snapshot',
+                                return_value=(1000, 900, None)), \
+              mock.patch.object(perf_tailscale, 'queue_dropped',
+                                return_value=10):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = perf_tailscale.main(['http://lan', 'http://tunnel',
+                                           '--rounds', '3', '--seconds', '1'])
+        self.assertEqual(rc, 1)
+        lines = out.getvalue().splitlines()
+        self.assertIn('upload failed: HTTP 500', lines)
+        self.assertFalse(any('seed PUT' in line for line in lines))
+        self.assertFalse(any(line.startswith('round ') for line in lines))
 
 
 class DegradedVisit(unittest.TestCase):

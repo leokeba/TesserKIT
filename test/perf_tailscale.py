@@ -11,7 +11,8 @@ Each round measures, 5 seconds each by default: raw TCP over the LAN,
 raw TCP over the tunnel, a file GET over the LAN, a file GET over the
 tunnel, a file PUT over the LAN and a file PUT over the tunnel,
 starting on the other leg on alternate rounds. Then ping
-over each. Prints every round with each leg's /sys/tailscale/status
+over each. The seed upload is timed and printed as `seed PUT <rate> KB/s`
+before the rounds. Prints every round with each leg's /sys/tailscale/status
 queueDropped delta, the medians (followed by a `degraded` note when a
 LAN leg falls below 60% of its tunnel counterpart or ping LAN avg
 exceeds 100 ms), the before/after queueDropped, and
@@ -198,12 +199,15 @@ def main(argv=None):
     print(f'before: queueDropped={before_dropped} heap/minHeap/psram={before_status}')
 
     try:
+        start = time.monotonic()
         status, _ = request(lan, '/sys/files/file?filename=' + FILENAME,
                             data=bytes(range(256)) * (FILE_BYTES // 256),
                             method='PUT', timeout=60)
+        elapsed = time.monotonic() - start
         if status != 200:
             print(f'upload failed: HTTP {status}')
             return 1
+        print(f'seed PUT {FILE_BYTES / elapsed / 1000:.0f} KB/s')
         legs = {'raw LAN': [], 'raw tunnel': [], 'file LAN': [], 'file tunnel': [],
                 'PUT LAN': [], 'PUT tunnel': []}
         last_dropped = before_dropped
