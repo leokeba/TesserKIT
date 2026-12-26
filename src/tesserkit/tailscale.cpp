@@ -163,6 +163,10 @@ void Tailscale::describe(tesser::Object& o) {
         .label("Tunnel packets dropped")
         .doc("Packets the IP stack handed the tunnel while its queue was full (or a buffer was out of memory); draining the queue doesn't clear it")
         .ui("advanced");
+    s.value("filtered", [this] { return filtered_.load(); })
+        .label("Packets refused")
+        .doc("Packets from other devices of the tailnet that its access rules (ACLs) don't allow")
+        .ui("advanced");
 }
 
 void Tailscale::start() {
@@ -446,6 +450,7 @@ void Tailscale::report() {
     changed_ = false;
     TailscaleStatus st;
     node_->status(st);
+    filtered_.store(st.filtered);  // read when asked: a scan of the node isn't news for every subscriber
     std::string url = st.state == TailscaleState::NeedsLogin ? node_->loginUrl() : std::string();
     size_t memory = node_->memoryBytes();
     tesser::MutexGuard g(mutex_);

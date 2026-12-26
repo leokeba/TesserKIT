@@ -177,6 +177,10 @@ public:
         ts_node_get_status(node_, &s);
         out.state = fromNode(s.state);
         out.error = s.last_error == TS_NODE_ERR_NONE ? "" : s.last_error_msg;
+        // The node stays connected and looks healthy, so say what it does.
+        if (s.last_error == TS_NODE_ERR_FILTER_FULL) {
+            out.error = "the tailnet's access rules don't fit (limits.maxFilterEntries): new connections to this device are refused";
+        }
         out.ip = s.has_addr ? fromNode(s.addr) : 0;
         out.name = s.name;
         out.relay = s.relay_region ? s.relay_code : "";
@@ -223,6 +227,9 @@ private:
             case TS_NODE_EV_RELAY: e.kind = TailscaleEvent::Kind::Relay; break;
             case TS_NODE_EV_KEY_EXPIRY: e.kind = TailscaleEvent::Kind::KeyExpiry; break;
             case TS_NODE_EV_LOGGED_OUT: e.kind = TailscaleEvent::Kind::LoggedOut; break;
+            // Subnets behind other peers: never raised, since limits.max_routes
+            // stays 0 (docs/DESIGN.md section 5.28, *(later)*).
+            case TS_NODE_EV_ROUTES: return;
         }
         e.state = fromNode(ev->state);
         e.ip = ev->has_addr ? fromNode(ev->addr) : 0;

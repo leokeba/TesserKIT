@@ -199,6 +199,7 @@ private:
     Packet queue_[kQueuedPackets];
     size_t queueHead_ = 0, queueLen_ = 0;
     std::atomic<uint32_t> queueDropped_{0};  // incremented from the IP stack's task
+    std::atomic<uint32_t> filtered_{0};      // TailscaleStatus::filtered, as last read
 };
 
 }  // namespace tesserkit

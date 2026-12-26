@@ -1552,7 +1552,7 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   ephemeral *(p)        boolean (default false), advanced
   logout                action: leaves the tailnet, forgets the keys, turns enabled off
   status/               state (in words), address (100.x.y.z), name (MagicDNS), error, loginUrl (Admin only),
-                        authKey (stored: boolean), relay, keyExpiry, peers, online, direct, relayed, dropped, memory, queueDropped (advanced)
+                        authKey (stored: boolean), relay, keyExpiry, peers, online, direct, relayed, dropped, memory, queueDropped, filtered (advanced)
 ```
 
 - **Keys:** real devices use a tagged, reusable, non-ephemeral auth key (Leo, 2026-12-21): tagged nodes have no key expiry by default, and the tags carry the ACLs.
@@ -1571,6 +1571,11 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   The device's task never takes it: the engine task reports its status into a shared copy (at most every 500 ms, or after an event), which the device's task shows.
 - **Configuration:** the hostname (the device's, so a rename follows), the auth key, `ephemeral` and the limits are fixed when the engine is built; a change of any stops it, builds it again and starts it, the identity coming back from the secrets.
 - **Link:** while the device is online, the engine gets its address (with a /24: the interface's own prefix isn't passed yet) to tell peers on the same network; offline, none.
+- **Access rules:** the engine enforces the tailnet's ACLs on what peers send (tsesp 36478be, 2026-12-26; before it, any peer of the tailnet reached the device whatever they said).
+  Tailscale's default policy allows everything; a tightened one must allow the device's port 80 (and ICMP), or its page stops answering over the tunnel, though not over Wi-Fi.
+  Refused packets are counted in `status/filtered`; replies to what the device sent need no rule.
+  Rules beyond `limits().maxFilterEntries` (64) aren't cut short: every new connection is refused, and `status/error` says so while the state stays `connected`.
+- **Key expiry:** a node key that expires is replaced by itself, the device staying the same node, with the auth key if control still takes it, else after a login (`status/loginUrl`).
 - **Tunnel:** the engine's address brings the `Tunnel` up (§3.3) as 100.64.0.0/10, the whole tailnet, though the node's own address is a /32, so every peer is routed to it; never the default route, no DHCP or mDNS on it.
   The platform's netif is added with a NULL state: ESP-IDF's global netif callback reads the state as an `esp_netif_t*`, and a pointer to the tunnel's own object panics in `netif_set_addr` (found on the first S3 join, 2026-12-21).
   The IP stack's packets for it are queued for the engine task: `CONFIG_TESSERKIT_TAILSCALE_QUEUE_PACKETS` at most (default 8; the `psram` profile uses 16 with `CONFIG_LWIP_TCP_SND_BUF_DEFAULT` 14400, measured 2026-12-23: the two help only together - the queue alone changed nothing, the buffer alone dropped 46–51 packets a run, and 28800 cost about 15 KB of minHeap; `CONFIG_LWIP_TCP_WND_DEFAULT` stays 5760, raising it measured no better), the rest dropped, counted in `status/queueDropped`.

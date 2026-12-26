@@ -127,6 +127,26 @@ TEST(tailscale_reports_relayed_peers) {
     CHECK_EQ(r.value("/sys/tailscale/status/relay"), "\"derp1.tailscale.com\"");
 }
 
+TEST(tailscale_counts_packets_the_access_rules_refuse) {
+    TsRig r;
+    r.up();
+    r.node.onTick = [&](uint32_t) {
+        if (r.node.st.state != TailscaleState::Running) r.node.state(TailscaleState::Running);
+    };
+    r.sync();
+    CHECK_EQ(r.value("/sys/tailscale/status/filtered"), "0");
+    r.node.st.filtered = 7;
+    r.run(600);  // past the report's interval, with no event to say so
+    r.sync();
+    CHECK_EQ(r.value("/sys/tailscale/status/filtered"), "7");
+    // Rules that don't fit: still connected, and the error says why nothing gets in.
+    r.node.st.error = "the tailnet's access rules don't fit";
+    r.run(600);
+    r.sync();
+    CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"connected\"");
+    CHECK_EQ(r.value("/sys/tailscale/status/error"), "\"the tailnet's access rules don't fit\"");
+}
+
 TEST(tailscale_carries_packets_both_ways) {
     TsRig r;
     r.up();

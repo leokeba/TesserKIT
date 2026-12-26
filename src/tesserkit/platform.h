@@ -558,8 +558,12 @@ public:
 struct TailscaleLimits {
     uint16_t maxPeers = 32;          // peer records kept from the netmap (~150 B each)
     uint16_t maxSessions = 8;        // peers with a WireGuard session (~1 KB each)
-    uint16_t maxFilterEntries = 64;  // packet filter entries that apply to this node
-    uint16_t maxFlows = 16;          // connections this node opened, whose replies pass the filter
+    // Access rules (ACLs) that apply to this node, 16 B each: one per rule,
+    // plus one per source range and per destination port range. A rule for a
+    // group of 50 devices takes about 50. Beyond it, every new connection to
+    // the node is refused.
+    uint16_t maxFilterEntries = 64;
+    uint16_t maxFlows = 16;          // UDP flows this node opened, whose replies pass the filter
     uint8_t maxRelays = 1;           // DERP relays at once: a TLS session each (kTlsBytes)
     uint8_t stagedPackets = 4;       // outbound packets held per handshake in progress
 };
@@ -611,7 +615,8 @@ struct TailscaleStatus {
     std::string relay;    // the relay's region code ("fra"), empty without one
     int64_t keyExpiry = 0;
     uint16_t peers = 0, online = 0, dropped = 0, direct = 0, relayed = 0;
-    uint32_t txPackets = 0, rxPackets = 0, filtered = 0;
+    uint32_t txPackets = 0, rxPackets = 0;
+    uint32_t filtered = 0;  // packets from peers the access rules refused
 };
 
 enum class TailscaleTx : uint8_t { Sent, Staged, NoRoute, NoPath, Dropped };
