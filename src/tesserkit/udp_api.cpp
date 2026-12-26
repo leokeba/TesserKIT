@@ -13,7 +13,6 @@ using tesser::Status;
 
 namespace {
 
-constexpr uint32_t kPollMs = 1000;     // the link's counters
 constexpr uint32_t kSettleMs = 20000;  // at the latest, without an address: start anyway
 
 bool jsonOk(const std::string& v) {
@@ -332,10 +331,10 @@ void UdpApi::tick(uint32_t nowMs) {
             restartNode_->changed();
         }
     }
-    if (nowMs - polledAtMs_ >= kPollMs) {
-        polledAtMs_ = nowMs;
-        refresh();
-    }
+    // The link's counters, every tick: stats() is a mutex and a struct
+    // copy, and refresh() changes the status only when a counter moved,
+    // so a drop is visible within one period instead of up to a second.
+    refresh();
 }
 
 Check UdpApi::send(const std::string& path, const std::string& valueJson, const std::string& to,

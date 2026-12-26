@@ -152,7 +152,7 @@ TEST(udp_status_shows_dropped_datagrams) {
     UdpRig r;
     r.online();
     r.pump(1200);  // settle: the traffic of the start, carried and answered
-    r.step(1100);  // and the poll: the status shows the settled counters
+    r.step(20);    // one tick: the status shows the settled counters
     CHECK_EQ(r.value("/sys/udp/status/running"), "true");
     CHECK_EQ(r.value("/sys/udp/status/dropped"), "0");
     const std::string received0 = r.value("/sys/udp/status/received");
@@ -161,7 +161,7 @@ TEST(udp_status_shows_dropped_datagrams) {
     // kSideMagic (0x55), so packet() takes neither path but the drop.
     const uint8_t junk[3] = {0x01, 0x02, 0x03};
     r.link()->packet(r.other, junk, sizeof(junk));
-    r.step(1100);  // past kPollMs: the poll refreshes the status
+    r.step(20);  // one tick: the status already shows the drop
     CHECK_EQ(r.value("/sys/udp/status/dropped"), "1");
     CHECK_EQ(r.value("/sys/udp/status/received"), received0);  // the drop is before the count
     // A valid framed request from the peer: served (the status says Ok), and
@@ -172,6 +172,23 @@ TEST(udp_status_shows_dropped_datagrams) {
     CHECK_EQ(got.status, Status::Ok);
     r.step(1100);
     CHECK_EQ(std::stoul(r.value("/sys/udp/status/received")), std::stoul(received0) + 2);
+}
+
+// The status was refreshed only every second, so a headerless probe and
+// peer chatter landing in the same interval moved dropped and received
+// together and a board check could not tell them apart in one read.
+// refresh() now runs on every tick: one period after the drop, the status
+// already shows it.
+TEST(udp_status_refreshes_every_tick) {
+    UdpRig r;
+    r.online();
+    r.pump(1200);  // settle: the traffic of the start, carried and answered
+    r.step(20);
+    CHECK_EQ(r.value("/sys/udp/status/dropped"), "0");
+    const uint8_t junk[3] = {0x01, 0x02, 0x03};
+    r.link()->packet(r.other, junk, sizeof(junk));
+    r.step(20);  // one period, well under the old one-second poll
+    CHECK_EQ(r.value("/sys/udp/status/dropped"), "1");
 }
 
 // What was served is nowhere in the status either: DatagramEndpoint counts
