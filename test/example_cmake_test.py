@@ -103,5 +103,50 @@ class ExampleCmakeIncludes(unittest.TestCase):
             ])
 
 
+CRASH_DEFINE_RE = re.compile(
+    r'if\(DEFINED CRASH_AT_BOOT\)\s*\n'
+    r'\s*target_compile_definitions\(\$\{COMPONENT_LIB\} PRIVATE '
+    r'CRASH_AT_BOOT=\$\{CRASH_AT_BOOT\}\)\s*\n\s*endif\(\)')
+CRASH_HOOK_RE = re.compile(
+    r'extern "C" void app_main\(\) \{\s*\n'
+    r'\s*#if CRASH_AT_BOOT\s*\n'
+    r'\s*//[^\n]*\n'
+    r'\s*vTaskDelay\(pdMS_TO_TICKS\(2000\)\);\s*\n'
+    r'\s*\*static_cast<volatile int\*>\(nullptr\) = 1;\s*\n'
+    r'\s*#endif')
+
+
+def crash_hook_problems(root, example):
+    """Problems with example's -DCRASH_AT_BOOT=1 hook: a DEFINED guard
+    in main/CMakeLists.txt forwarding the value, and the 2 s delay and
+    volatile null deref as the first statements of app_main in
+    main.cpp, so the image panics before confirming itself."""
+    problems = []
+    cmake = os.path.join(root, 'examples', 'idf', example, 'main', 'CMakeLists.txt')
+    with open(cmake, encoding='utf-8') as f:
+        if not CRASH_DEFINE_RE.search(f.read()):
+            problems.append(f'{cmake}: no DEFINED CRASH_AT_BOOT definition')
+    cpp = os.path.join(root, 'examples', 'idf', example, 'main', 'main.cpp')
+    with open(cpp, encoding='utf-8') as f:
+        if not CRASH_HOOK_RE.search(f.read()):
+            problems.append(f'{cpp}: no CRASH_AT_BOOT hook at the top of app_main')
+    return problems
+
+
+class CrashAtBootHook(unittest.TestCase):
+    def test_bluetooth_crash_at_boot_hook(self):
+        # Scenario: examples/idf/full (d4e3a26) and examples/idf/minimal
+        # build a -DCRASH_AT_BOOT=1 image that panics after a 2 s delay,
+        # before confirming itself, so the bootloader rolls back; the
+        # bluetooth example has no such hook, so its crash image cannot
+        # be built or its core dump verified. Copy the hook into
+        # examples/idf/bluetooth: a DEFINED CRASH_AT_BOOT definition in
+        # main/CMakeLists.txt and, at the top of app_main in main.cpp, a
+        # 2 s vTaskDelay then a volatile null deref, with no behaviour
+        # change when the definition is unset. No ESP-IDF, no board:
+        # the check reads the files only.
+        self.assertEqual(crash_hook_problems(ROOT, 'bluetooth'), [])
+
+
 if __name__ == '__main__':
     unittest.main()

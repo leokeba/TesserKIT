@@ -78,6 +78,11 @@ tesser::UartTransport serialApi(dev.api(), UART_NUM_0);  // USB, as in the minim
 }  // namespace
 
 extern "C" void app_main() {
+#if CRASH_AT_BOOT
+    // A broken update: the bootloader must go back to the previous image.
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    *static_cast<volatile int*>(nullptr) = 1;
+#endif
 #if defined(WIFI_SSID) && defined(WIFI_PASSWORD)
     net.defaultNetwork(WIFI_SSID, WIFI_PASSWORD);
 #endif
