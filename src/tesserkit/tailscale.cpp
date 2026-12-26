@@ -392,6 +392,9 @@ void Tailscale::bringUp(uint32_t nowMs, const Wanted& want) {
         if (!datagram_) datagram_ = static_cast<uint8_t*>(malloc(kDatagramBytes));
         if (!scratch_) scratch_ = static_cast<uint8_t*>(malloc(kMtu));
         ok = datagram_ && scratch_;
+        // init() succeeded but a buffer didn't fit: release the engine
+        // now instead of holding its block until the next retry.
+        if (!ok) node_->release();
     }
     if (!ok) {
         initFailedAt_ = nowMs ? nowMs : 1;
