@@ -45,3 +45,10 @@ CONFIG_TESSERKIT_TAILSCALE_QUEUE_PACKETS=16
 # default: 6). Four parallel uploads through the tunnel dropped 25-82 in 10 s
 # at 6, a few at 16, none at 32, with the same heap (2026-12-26).
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+# 240 MHz (2026-12-26, Leo; DESIGN.md 11, Profiles): with Bluetooth on,
+# as this profile defaults, two perf_tailscale.py visits each on s3-1,
+# alternately, pooled medians rose from 160 MHz: raw tunnel 240.5 to
+# 354.5 KB/s, file tunnel 141.5 to 228 KB/s and raw LAN 470 to 561 KB/s,
+# at the same minHeap (27.4-33.1 KB against 28.1-33.1 KB), the chip at
+# 39.5 C against 36.5-37.5 C and no resets. Current was not measured.
