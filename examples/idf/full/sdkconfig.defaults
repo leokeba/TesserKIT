@@ -93,12 +93,6 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
 # holds. About 700 B of heap during a handshake; the image shrinks by 1 KB.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y
 
-# Ethernet without a DHCP server (a cable straight to a computer): a
-# link-local address (169.254/16) while DHCP keeps asking (DESIGN.md 5.2).
-# It makes lwIP check a lease with full address conflict detection, a few
-# seconds rather than 1-2: why it isn't in cmake/app.defaults.
-CONFIG_LWIP_AUTOIP=y
-
 # NowTP's Streams: neither TesserKIT nor TesserAPI opens one (NowTP d0af51b).
 CONFIG_NOWTP_NO_STREAMS=y
 # Task stacks sized from the 2026-12-06/07 RAM census: each stack goes to

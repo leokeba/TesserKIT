@@ -334,7 +334,7 @@ Settings are checked with TesserAPI validators (`.validate()`), before anything 
   The single-channel scans ask the driver for hidden networks (`show_hidden`); it returns them with an empty SSID, so a hidden network is heard only when pinned by BSSID, matched by address and channel like any other heard network, and kept out of the `scan` reply and `accessPoints`, which list named networks.
   An unpinned hidden network is still unheard, so `kUnheardEvery` stays for it: measured on the bench, `show_hidden` did not lengthen a channel's dwell (140 ms on channels 1–11, 380 ms on 12–13, before and after), and a pinned hidden network on channel 11 was heard by the gather instead of by the all-channel attempt.
   Without such a service, or while connected, a scan is one all-channel scan as before.
-  An attempt has 10 s to associate, then 20 s more for its address: DHCP with lwIP's address conflict detection (ESP-IDF's default) takes 5 to 10 s after association.
+  An attempt has 10 s to associate, then 20 s more for its address: DHCP with lwIP's address conflict detection (what `CONFIG_LWIP_AUTOIP=y` brings, §11) takes 5 to 10 s after association, about 3 s with the ARP check of a build without it.
   Measured on a Freebox that answers the third request (2026-10-13, a Gledopto GL-C-611WL in ballet-photophonique): associated 2.9 s after the attempt's start, the address 7.3 to 9.8 s later, which the former single 10 s limit cut off every time.
   An attempt that runs out of either is abandoned ("no answer", "no address (DHCP)").
   A round that fails is retried with backoff (1, 2, 5, 10, 30 s); a scan finds networks that came back.
@@ -394,7 +394,7 @@ Where neither applies the subtree is absent and Network runs as without it; a mo
 - **Link-local:** with no DHCP server on the cable (a cable straight to a computer), lwIP's AutoIP takes an address in 169.254/16 after two unanswered DHCP requests, while DHCP keeps asking; a lease that comes later replaces it (a router that boots after the device).
   The computer takes one in the same range, and finds the device at `<hostname>.local`.
   Network finds the address by polling (AutoIP posts no event; below, "Lost events").
-  It needs `CONFIG_LWIP_AUTOIP=y` in the application's sdkconfig (`examples/idf/full` sets it; `cmake/app.defaults` doesn't, §11); Arduino-ESP32's prebuilt lwIP has no AutoIP, so there a cable without DHCP needs a static address.
+  It needs `CONFIG_LWIP_AUTOIP=y` in the application's sdkconfig (`examples/idf/full` selects it in builds with Ethernet; `cmake/app.defaults` doesn't set it, §11); Arduino-ESP32's prebuilt lwIP has no AutoIP, so there a cable without DHCP needs a static address.
   A static address stops AutoIP itself: lwIP's DHCP client starts it but never stops it, and left bound it refuses to start again, so going back to DHCP on such a cable left no address until a restart (found 2026-10-30, a station-off board then unreachable).
 - **`status/state`** in words: "off", "no cable", "waiting for DHCP", "applying the static address", "connected", "connected, static address", "connected, link-local address (no DHCP server)", "didn't start".
 - **The access point** treats Ethernet's address as the station's: `fallback` brings it up 15 s after the device went offline, and down 30 s after Ethernet's address came.
@@ -1574,6 +1574,7 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
 - **Tunnel:** the engine's address brings the `Tunnel` up (§3.3) as 100.64.0.0/10, the whole tailnet, though the node's own address is a /32, so every peer is routed to it; never the default route, no DHCP or mDNS on it.
   The platform's netif is added with a NULL state: ESP-IDF's global netif callback reads the state as an `esp_netif_t*`, and a pointer to the tunnel's own object panics in `netif_set_addr` (found on the first S3 join, 2026-12-21).
   The IP stack's packets for it are queued for the engine task: `CONFIG_TESSERKIT_TAILSCALE_QUEUE_PACKETS` at most (default 8; the `psram` profile uses 16 with `CONFIG_LWIP_TCP_SND_BUF_DEFAULT` 14400, measured 2026-12-23: the two help only together - the queue alone changed nothing, the buffer alone dropped 46–51 packets a run, and 28800 cost about 15 KB of minHeap; `CONFIG_LWIP_TCP_WND_DEFAULT` stays 5760, raising it measured no better), the rest dropped, counted in `status/queueDropped`.
+  Incoming datagrams wait in lwIP's mailbox of the engine's socket: `CONFIG_LWIP_UDP_RECVMBOX_SIZE` 32 in the `psram` profile, since four parallel uploads dropped 25–82 in 10 s at ESP-IDF's 6, 6 in two visits at 16 and none at 32, with the same heap (s3-1, 2026-12-26); `queueDropped` doesn't count these.
   Each queued packet's 1280-byte buffer comes from PSRAM when the chip has some (`packetBufferAlloc`), so a longer queue does not take internal RAM.
   The HTTP server, WebSocket and UDP sockets bound to every interface answer on it as they do on Wi-Fi.
 - **Connections:** the control server's is plain TCP (Noise runs inside), reserving 6 KB from TesserAPI's byte budget; each relay is TLS, checked against the certificate bundle, reserving `kTlsBytes`; one relay by default (`limits().maxRelays`, at most 4).
@@ -1911,7 +1912,8 @@ CI enforces the room left in the app partition (§13: every release's image leav
   ```
 
   What depends on the board or the services stays in the application's file: flash size, partition table, PSRAM, Bluetooth, buffer counts, stack sizes, TLS and its certificates.
-  So does `CONFIG_LWIP_AUTOIP=y`, for a board with Ethernet (§5.2): with it, lwIP checks every DHCP lease with full address conflict detection, Wi-Fi's too, which takes several seconds rather than 1–2 (ESP-IDF's Kconfig).
+  So does `CONFIG_LWIP_AUTOIP=y`, for a board with Ethernet (§5.2): with it, lwIP checks every DHCP lease with full address conflict detection, Wi-Fi's too: 9.4 s from association to address rather than 3.1 s with the ARP check (medians of 9 and 10 joins, devkit-2, 2026-12-26).
+  So `examples/idf/full` has it only in builds with Ethernet (Leo).
   Moving the examples to it changed nothing in `full`'s profiles (the same sdkconfig) and took `minimal` from 1,108,512 to 1,022,272 bytes on ESP32, `bluetooth` from 1,293,232 to 1,171,968 on the S3 (local ESP-IDF 6.1).
   A release's notes list the settings that changed in it since the previous release (§13).
 - **Flash nothing uses** (2026-10-22, ESP32; NowTP 0.6 had just taken `full` under CI's 16 KB gate): the full example turns off the soft-AP's WPA3 (SAE) and Enhanced Open (OWE) support (`CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=n`, `CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_SOFTAP=n`), 7.6 KB: Network's access point is open or WPA2, and the station keeps WPA3; the station's SAE-PK (`CONFIG_ESP_WIFI_ENABLE_SAE_PK=n`, 2026-12-24), 5.3 KB: it joins such networks with ordinary WPA3, without checking the access point's public key; and NimBLE logs its errors only (`CONFIG_BT_NIMBLE_LOG_LEVEL_ERROR`), 8.9 KB: its info lines were compiled in whatever the console's level.

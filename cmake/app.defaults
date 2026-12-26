@@ -11,7 +11,7 @@
 # the application's own file: flash size, partition table, PSRAM, Bluetooth,
 # buffer counts, stack sizes, TLS and its certificates, and, for a board with
 # Ethernet, CONFIG_LWIP_AUTOIP=y (it makes every DHCP lease, Wi-Fi's too, take
-# a few seconds more). A release's notes list what changed here.
+# about 6 s more). A release's notes list what changed here.
 
 # --- What the services need
 

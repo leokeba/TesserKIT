@@ -41,3 +41,7 @@ CONFIG_FULL_TIMELINE=y
 # keep 5760 and 8.
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=14400
 CONFIG_TESSERKIT_TAILSCALE_QUEUE_PACKETS=16
+# Datagrams waiting for a socket's reader, every UDP socket's (ESP-IDF's
+# default: 6). Four parallel uploads through the tunnel dropped 25-82 in 10 s
+# at 6, a few at 16, none at 32, with the same heap (2026-12-26).
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=32

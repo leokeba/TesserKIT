@@ -175,6 +175,15 @@ config FULL_ETHERNET_W5500
     bool "A W5500 module on SPI"
 endchoice
 
+# A cable without a DHCP server (straight to a computer) gets a link-local
+# address (169.254/16) while DHCP keeps asking (DESIGN.md 5.2). Only with
+# Ethernet: it makes lwIP check every lease, Wi-Fi's too, with full address
+# conflict detection, about 6 s more than the ARP check.
+config FULL_ETHERNET_LINK_LOCAL
+    bool
+    default y if !FULL_ETHERNET_NONE
+    select LWIP_AUTOIP
+
 # The board's name in the release asset (tesserkit-classic-gledopto-esp32.bin).
 config FULL_ETHERNET_BOARD
     string
