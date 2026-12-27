@@ -124,6 +124,7 @@ private:
         std::string id;
         std::string credentials;  // name and password signed in with, or being
         enum class Phase : uint8_t { Needed, Pending, Done, Stopped } phase = Phase::Needed;
+        uint32_t attempt = 0;  // the login awaited: a reply to an older one is ignored
         uint32_t retryAtMs = 0;
         uint32_t signedInMs = 0;
         bool hasToken = false;

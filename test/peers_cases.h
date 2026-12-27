@@ -718,12 +718,15 @@ struct AccountsRig : PeersRig {
     bool secret = false;
     bool noAccounts = false;  // the node has no accounts: logins answer NotFound
     bool busy = false;        // the node's login fails otherwise: Internal, with a message
+    bool holds = false;       // its replies wait in `held` (the password's hash takes a while)
+    std::vector<tesser::Pending> held;
 
     AccountsRig() {
         peerApi.object("secret").value("on", secret).writeAccess(tesser::Access::Admin);
         auto& a = peerApi.object("sys").object("auth");
         a.action("login", [this](const tesserkit::Credentials& c, tesser::Call& call) {
             logins++;
+            if (holds) return held.push_back(call.defer());
             if (noAccounts) return call.fail(Status::NotFound, "the node has no accounts");
             if (busy) return call.fail(Status::Internal, "node is busy");
             if (c.name != "show" || c.password != "pw") {
@@ -848,6 +851,33 @@ TEST(peers_wrong_password_isnt_retried) {
     r.run(1000);
     CHECK_EQ(r.status("signIn"), "\"\"");
     CHECK_EQ(r.status("access"), "\"\"");
+}
+
+// The password corrected while the node still checks the wrong one: the reply
+// to the first sign-in isn't the second's.
+TEST(peers_sign_in_ignores_the_reply_to_old_credentials) {
+    AccountsRig r;
+    r.holds = true;
+    r.peers.account("show", "nope");
+    r.start();
+    r.run(200);
+    CHECK_EQ(r.held.size(), size_t(1));
+    CHECK_EQ(r.set("/sys/peers/account", "{\"name\": \"show\", \"password\": \"pw\"}").status, Status::Ok);
+    r.run(200);
+    CHECK_EQ(r.held.size(), size_t(2));
+    if (r.held.size() != 2) return;
+    r.held[0].fail(Status::Unauthorized, "wrong name or password");
+    r.run(200);
+    CHECK_EQ(r.status("signIn"), "\"signing in as show\"");
+    r.held[1].replyWith([](tesser::JsonWriter& w) {
+        w.beginObject();
+        w.key("token");
+        w.string("tok-1");
+        w.endObject();
+    });
+    r.run(1000);
+    CHECK_EQ(r.status("signIn"), "\"signed in as show\"");
+    CHECK_EQ(r.writeSecret(), Status::Ok);
 }
 
 // The node has no accounts: its login answers Status::NotFound. Peers stops

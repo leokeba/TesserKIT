@@ -585,11 +585,12 @@ void Peers::login(const std::string& nodeName, const std::string& id, const std:
     std::string body;
     serializeJson(doc, body);
     std::string path = "/peers/" + nodeName + "/sys/auth/login";
-    client_->request(tesser::Op::Set, path, body, [this, id, user](Status st, JsonVariantConst reply) {
+    uint32_t attempt = ++signInFor(id).attempt;
+    client_->request(tesser::Op::Set, path, body, [this, id, user, attempt](Status st, JsonVariantConst reply) {
         // In client_->process(), from tick(): under the API lock.
         uint32_t now = static_cast<uint32_t>(dev_.core().uptimeMs());
         SignIn& s = signInFor(id);
-        if (s.phase != SignIn::Phase::Pending) return;  // the credentials changed meanwhile
+        if (s.phase != SignIn::Phase::Pending || s.attempt != attempt) return;  // the credentials changed meanwhile
         PeerAddress device;
         RemoteNode* node = parseId(id, device) ? RemoteNode::byDevice(*peers_, device) : nullptr;
         const char* token = reply["token"] | "";
