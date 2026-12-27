@@ -1491,7 +1491,8 @@ NowTP's `TimeSync` (§5.11) made independent of what carries it (NowTP, §14), w
 Writes applied at a network time rather than when they arrive (2026-11-13, ballet-photophonique's DESIGN §5.8 mode 2: replay sent a lookahead ahead, about 10 ms on Ethernet, 20–30 ms over NowTP, 150 ms over Wi-Fi with power save off).
 
 - **On the wire** (TesserAPI, §14): a set or a streamed set carries `"at"`, a network time in µs (`?at=` over HTTP); TesserAPI checks the client's access and the value when it arrives, and hands it to the Api's scheduler, which the Clock service is.
-  The reply goes at once: `ok` (queued), `timeout` with reason `late` (it came after its time plus `late`: dropped, counted in `writes/late`; a stream's next write repairs the state; a reason, not a status, so older clients read a timeout), `busy` (the queue is full).
+  The reply goes at once: `ok` (queued), `timeout` with reason `late` (it came after its time plus `late`: dropped, counted in `writes/late`; a stream's next write repairs the state; a reason, not a status, so older clients read a timeout), `busy` (the queue is full), `invalid_value` (more than 10 minutes ahead, `kMaxLeadMs`).
+  That limit is for a reference that restarts: its network time begins again from 0, and writes still stamped on the old one were hours ahead, answered `ok`, and filled its queue until those hours had passed.
   A timed write isn't merged with others to the same path (a note-on and its note-off both happen).
   Timed stream writes keep their order without a sequence on the wire: `stream()` keeps `at` strictly increasing per node, moving a write at or before the previous one's time to 1 µs after it, so the node's queue sorts by `at`, stably.
   Without a scheduler (no Clock), a timed write is refused (`not_allowed`), and so it is before the Clock is synchronized, so a master knows.

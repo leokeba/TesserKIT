@@ -285,6 +285,28 @@ TEST(clock_writes_from_before_the_start_are_late) {
     CHECK_EQ(r.clock.writes().queued, 0u);
 }
 
+// Too far ahead (stamped on the network time of before the reference
+// restarted): refused, or 64 of them would hold the queue for hours.
+TEST(clock_refuses_writes_far_ahead) {
+    TimedRig r;
+    CHECK(r.dev.begin());
+    r.run(100);
+    tesser::LocalClient admin(r.dev.api());
+    Status st = Status::Internal;
+    auto write = [&](uint64_t aheadUs) {
+        tesser::Query q;
+        q.at = r.clock.networkTimeUs() + aheadUs;
+        admin.set("/lamp/on", "true", [&st](Status s, JsonVariantConst) { st = s; }, q);
+        admin.process();
+        return st;
+    };
+    uint64_t lead = uint64_t(tesserkit::NetworkClock::kMaxLeadMs) * 1000;
+    CHECK_EQ(write(lead + 1000000), Status::InvalidValue);
+    CHECK_EQ(r.clock.writes().queued, 0u);
+    CHECK_EQ(write(lead - 1000000), Status::Ok);
+    CHECK_EQ(r.clock.writes().queued, 1u);
+}
+
 TEST(clock_refuses_timed_writes_unsynchronized_or_full) {
     TimedRig r;
     r.clock.reference("aa:bb:cc:dd:ee:ff");  // a reference that never answers

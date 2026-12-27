@@ -32,6 +32,10 @@ public:
     static constexpr size_t kMaxQueued = 64;         // timed writes waiting
     static constexpr size_t kMaxQueuedBytes = 8192;  // their paths and values
     static constexpr uint32_t kMaxLateMs = 1000;
+    // How far ahead a timed write may be. A device that restarts as the
+    // reference begins its network time again: writes still sent on the old
+    // one would fill its queue for as long as it had been up.
+    static constexpr uint32_t kMaxLeadMs = 10 * 60 * 1000;
 
     // Counts of timed writes since boot, and the latest applied write's
     // lateness (the lock held it, or the task woke late).

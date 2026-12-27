@@ -216,6 +216,7 @@ struct NetworkClock::Impl {
             return Status::Timeout;  // reason "late"
         }
         if (static_cast<int64_t>(local) < 0) local = 0;
+        if (local > now + uint64_t(kMaxLeadMs) * 1000) return Status::InvalidValue;
         size_t size = w.path.size() + w.body.size();
         tesser::MutexGuard g(mutex);
         if (queue.size() >= kMaxQueued || bytes + size > kMaxQueuedBytes) {
