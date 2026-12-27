@@ -960,6 +960,20 @@ TEST(network_ap_start_failure_is_logged) {
     CHECK(r.fake.wifi.apUp);  // the retry brings it up
 }
 
+// So it is while the station waits between two rounds, where the access
+// point may move to the channel of a saved network.
+TEST(network_ap_refused_is_not_retried_every_tick) {
+    NetRig r;
+    r.net.defaultNetwork("Home", "password1");  // not there
+    CHECK(r.dev.begin());
+    r.fake.wifi.failStartAp = true;
+    r.run(tesserkit::Network::kApFallbackMs + 100);
+    int before = r.fake.wifi.apRefusals;
+    CHECK(before > 0);
+    r.run(20 * tesserkit::Network::kApRetryMs);
+    CHECK(r.fake.wifi.apRefusals - before <= 20);
+}
+
 // An access point stopped for new settings that isn't wanted any more by
 // then: nobody is on it, and its address is gone.
 TEST(network_ap_stopped_for_settings_leaves_nothing) {

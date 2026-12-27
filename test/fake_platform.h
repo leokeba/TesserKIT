@@ -279,8 +279,12 @@ struct Wifi : tesserkit::Wifi {
         return linked;
     }
     bool failStartAp = false;  // the platform refuses to start the access point
+    int apRefusals = 0;        // starts refused
     bool startAp(const tesserkit::ApConfig& c) override {
-        if (failStartAp) return false;
+        if (failStartAp) {
+            apRefusals++;
+            return false;
+        }
         ap = c;
         apUp = true;
         apStarts++;

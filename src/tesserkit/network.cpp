@@ -1427,7 +1427,7 @@ void Network::updateAp(uint32_t nowMs) {
     uint8_t channel = apChannelWanted();
     if (want && !apUp_ && (!apRefused_ || nowMs - apRefusedAtMs_ >= kApRetryMs)) {
         startAp(channel, nowMs);
-    } else if (want && channel != apStartedOn_ && !online() && apClients_ == 0 && sta_ == Sta::Waiting) {
+    } else if (want && apUp_ && channel != apStartedOn_ && !online() && apClients_ == 0 && sta_ == Sta::Waiting) {
         // A saved network heard on another channel since it came up: it
         // moves there, between the station's rounds and only while nobody
         // is on it, so no phone is cut off and no attempt is disturbed.
