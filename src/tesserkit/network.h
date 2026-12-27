@@ -123,6 +123,8 @@ public:
     // every channel, which the access point's clients and ESP-NOW lose
     // frames to, and a place frees up rarely.
     static constexpr uint32_t kFullRetryMs = 120000;
+    // A network's access points tried in one round, when Network chooses them.
+    static constexpr uint8_t kApsPerRound = 3;
     // The station waits this long for Ethernet at start and after its link
     // comes up (time for DHCP), before joining a network.
     static constexpr uint32_t kEthWaitMs = 5000;
@@ -177,6 +179,10 @@ private:
     // channel to announce.
     void announceChannel(const WifiNetwork& n);
     void connectNext(uint32_t nowMs);
+    // After a failed attempt: the same network's next access point, when
+    // Network chose the one that failed, else the next network.
+    void connectOther(uint32_t nowMs);
+    bool connectTo(const WifiNetwork& n, uint32_t nowMs);
     void wait(uint32_t nowMs);
     void showFailure();
     void connected(uint32_t nowMs);
@@ -289,6 +295,8 @@ private:
     std::vector<std::string> candidates_;
     size_t candidate_ = 0;
     StaConfig current_;  // the network being joined or joined
+    uint8_t refused_[kApsPerRound - 1][6] = {};  // its access points that failed this round, skipped by strongest()
+    uint8_t refusedCount_ = 0;
     std::vector<ScanResult> lastScan_;  // the last scan's results, hidden ones included (empty SSID)
     std::vector<ScanResult> apsScan_;  // lastScan_ without the empty-SSID (hidden) records, for accessPoints
     bool scanning_ = false;   // a scan slice is in flight (one channel, in a split scan)

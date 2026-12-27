@@ -626,6 +626,46 @@ TEST(network_split_scan_asks_for_the_strongest_access_point) {
     CHECK_EQ(r.value("/sys/network/wifi/status/bssid"), "\"10:11:12:13:14:24\"");
 }
 
+// The strongest access point refuses (a mesh that steers its load, a stale
+// session): the round goes on to the network's next ones, as the driver
+// does when it chooses, rather than ask the same one at every round.
+TEST(network_split_scan_goes_on_to_the_next_access_point) {
+    AwakeRig r;
+    r.air("Home", "password1", -50, 1);
+    r.fake.wifi.air.back().bssid[5] = 0x40;
+    r.fake.wifi.air.back().full = true;
+    r.air("Home", "password1", -60, 6);
+    r.fake.wifi.air.back().bssid[5] = 0x41;
+    r.fake.wifi.air.back().handshakeFails = 1000;
+    r.air("Home", "password1", -70, 11);
+    r.fake.wifi.air.back().bssid[5] = 0x24;
+    r.net.defaultNetwork("Home", "password1");
+    CHECK(r.dev.begin());
+    r.run(15000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.value("/sys/network/wifi/status/bssid"), "\"10:11:12:13:14:24\"");
+    CHECK_EQ(r.fake.wifi.last.channel, static_cast<uint8_t>(11));
+}
+
+// A round tries kApsPerRound of them at most, and an access point the user
+// set stays the only one asked, and a round tries kApsPerRound at most.
+TEST(network_next_access_point_bounds) {
+    AwakeRig r;
+    for (uint8_t i = 0; i < 6; i++) {
+        r.air("Home", "password1", static_cast<int8_t>(-50 - i), 6);
+        r.fake.wifi.air.back().bssid[5] = static_cast<uint8_t>(0x40 + i);
+        r.fake.wifi.air.back().full = true;
+    }
+    r.net.defaultNetwork("Home", "password1");
+    CHECK(r.dev.begin());
+    r.run(10000);
+    CHECK_EQ(r.fake.wifi.connects, static_cast<int>(tesserkit::Network::kApsPerRound));
+    CHECK_EQ(r.set("/sys/network/wifi/networks/Home/bssid", "\"10:11:12:13:14:41\"").status, Status::Ok);
+    r.run(10000);
+    CHECK_EQ(r.fake.wifi.connects, static_cast<int>(tesserkit::Network::kApsPerRound) + 1);
+    CHECK_EQ(r.fake.wifi.last.bssid[5], static_cast<uint8_t>(0x41));
+}
+
 // Without such a service the driver chooses, over every channel, as before.
 TEST(network_join_without_station_awake_leaves_the_channel_to_the_driver) {
     NetRig r;

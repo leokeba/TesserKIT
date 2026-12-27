@@ -662,6 +662,11 @@ const ScanResult* Network::strongest(const WifiNetwork& n, const uint8_t* pin) c
                 : r.ssid != n.ssid) {
             continue;
         }
+        bool refused = false;
+        for (uint8_t i = 0; !pin && i < refusedCount_; i++) {
+            refused = refused || memcmp(r.bssid, refused_[i], sizeof(r.bssid)) == 0;
+        }
+        if (refused) continue;
         if (!best || r.rssi > best->rssi) best = &r;
     }
     return best;
@@ -730,6 +735,7 @@ void Network::join(uint32_t nowMs) {
     }
     sta_ = Sta::Scanning;
     pinRescans_ = 0;
+    refusedCount_ = 0;
     full_ = false;  // a new round
     if (!startScan(true, nowMs)) wait(nowMs);
 }
@@ -939,17 +945,34 @@ void Network::connectNext(uint32_t nowMs) {
     while (candidate_ < candidates_.size()) {
         const WifiNetwork* n = find(candidates_[candidate_++]);
         if (!n) continue;
-        current_ = config(*n, true);  // applied
-        announceChannel(*n);
-        if (wifi_->connect(current_)) {
-            sta_ = Sta::Connecting;
-            sinceMs_ = nowMs;
-            associated_ = false;
-            return;
-        }
+        refusedCount_ = 0;
+        if (connectTo(*n, nowMs)) return;
     }
     showFailure();
     wait(nowMs);
+}
+
+bool Network::connectTo(const WifiNetwork& n, uint32_t nowMs) {
+    current_ = config(n, true);  // applied
+    announceChannel(n);
+    if (!wifi_->connect(current_)) return false;
+    sta_ = Sta::Connecting;
+    sinceMs_ = nowMs;
+    associated_ = false;
+    return true;
+}
+
+void Network::connectOther(uint32_t nowMs) {
+    // Asked for by its address, the driver tries no other: one that refuses
+    // (a mesh steering its load) would be asked at every round.
+    const WifiNetwork* n = current_.bssidSet ? find(current_.ssid) : nullptr;
+    uint8_t pin[6];
+    bool pinned = n && n->bssid[0] && parseMac(n->bssid, pin) && memcmp(pin, current_.bssid, sizeof(pin)) == 0;
+    if (n && !pinned && refusedCount_ < kApsPerRound - 1) {
+        memcpy(refused_[refusedCount_++], current_.bssid, sizeof(current_.bssid));
+        if (strongest(*n, nullptr) && connectTo(*n, nowMs)) return;
+    }
+    connectNext(nowMs);
 }
 
 // Told once for each new reason.
@@ -973,6 +996,7 @@ void Network::wait(uint32_t nowMs) {
 
 void Network::connected(uint32_t nowMs) {
     sta_ = Sta::Connected;
+    refusedCount_ = 0;
     backoff_ = 0;
     handshakeRetried_ = false;
     full_ = false;
@@ -1136,7 +1160,7 @@ void Network::event(const Event& e) {
                     sta_ = Sta::Waiting;
                     retryAtMs_ = now + kHandshakeRetryMs;
                 } else {
-                    connectNext(now);
+                    connectOther(now);
                 }
             } else if (sta_ == Sta::Connected) {
                 tesser::logWarning("tesserkit: lost \"%s\" (%s)", linkSsid_.c_str(), e.text.c_str());
@@ -1528,7 +1552,7 @@ void Network::tick(uint32_t nowMs) {
     if (sta_ == Sta::Connecting && nowMs - sinceMs_ > (associated_ ? kAddressTimeoutMs : kConnectTimeoutMs)) {
         wifi_->disconnect();
         failed(associated_ ? "no address (DHCP)" : "no answer");
-        connectNext(nowMs);
+        connectOther(nowMs);
     } else if (sta_ == Sta::Waiting && static_cast<int32_t>(nowMs - retryAtMs_) >= 0) {
         join(nowMs);
     }
