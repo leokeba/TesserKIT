@@ -184,6 +184,7 @@ private:
     void checkSettings(uint32_t nowMs);
     void updateAp(uint32_t nowMs);
     bool startAp(uint8_t channel, uint32_t nowMs);
+    void closeAp();
     // The channel the access point starts on: the channel lock's, else the
     // channel a saved network was last heard on, else its `channel` setting
     // (docs/DESIGN.md section 5.2, "The access point's channel").

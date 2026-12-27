@@ -1315,10 +1315,7 @@ void Network::checkSettings(uint32_t nowMs) {
     if (nowMs - settingsAtMs_ < kApplyAfterMs) return;
     if (networksNode_->generation() != networksGen_ || lock_ != lockRead_) {
         networksGen_ = networksNode_->generation();
-        if (apUp_ && lock_.channel != lockRead_.channel) {  // restarted on the new channel by updateAp()
-            wifi_->stopAp();
-            apUp_ = false;
-        }
+        if (apUp_ && lock_.channel != lockRead_.channel) closeAp();  // restarted on the new channel by updateAp()
         lock_ = lockRead_;
         backoff_ = 0;
         handshakeRetried_ = false;
@@ -1375,10 +1372,7 @@ void Network::checkSettings(uint32_t nowMs) {
     }
     if (eth_ && ethIpSettings_.changed()) ethReaddress(nowMs);
     if (apSettings_.changed()) {
-        if (apUp_) {  // restarted with the new settings by updateAp()
-            wifi_->stopAp();
-            apUp_ = false;
-        }
+        if (apUp_) closeAp();  // restarted with the new settings by updateAp()
     }
 }
 
@@ -1439,23 +1433,28 @@ void Network::updateAp(uint32_t nowMs) {
         // is on it, so no phone is cut off and no attempt is disturbed.
         tesser::logWarning("tesserkit: access point moving to channel %u, where a saved network is",
                            static_cast<unsigned>(channel));
-        wifi_->stopAp();
-        apUp_ = false;
+        closeAp();
         startAp(channel, nowMs);
     } else if (!want && apUp_) {
-        wifi_->stopAp();
-        apUp_ = false;
-        apAddr_ = 0;
-        apIp_.clear();
-        apClients_ = 0;
-        dev_.apClients(0);
-        apStatus_->changed();
+        closeAp();
     }
     bool captive = apUp_ && !online();
     if (captive != captive_) {
         captive_ = captive;
         wifi_->captivePortal(captive);
     }
+}
+
+// Its address and clients go with it: updateAp() may not start it again (the
+// station joined meanwhile, or the platform refuses).
+void Network::closeAp() {
+    wifi_->stopAp();
+    apUp_ = false;
+    apAddr_ = 0;
+    apIp_.clear();
+    apClients_ = 0;
+    dev_.apClients(0);
+    apStatus_->changed();
 }
 
 uint8_t Network::apChannelWanted() const {

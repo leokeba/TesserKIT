@@ -960,6 +960,28 @@ TEST(network_ap_start_failure_is_logged) {
     CHECK(r.fake.wifi.apUp);  // the retry brings it up
 }
 
+// An access point stopped for new settings that isn't wanted any more by
+// then: nobody is on it, and its address is gone.
+TEST(network_ap_stopped_for_settings_leaves_nothing) {
+    NetRig r;
+    r.air("Home", "password1");
+    CHECK(r.dev.begin());
+    r.settle();
+    CHECK(r.fake.wifi.apUp);
+    r.fake.wifi.apStations(1);
+    r.settle();
+    CHECK_EQ(r.value("/sys/network/ap/status/clients"), "1");
+    CHECK_EQ(r.set("/sys/network/wifi/networks", "[{\"ssid\":\"Home\",\"password\":\"password1\"}]").status, Status::Ok);
+    r.run(2000);
+    CHECK(r.net.connected());
+    CHECK(r.fake.wifi.apUp);  // lingers
+    CHECK_EQ(r.set("/sys/network/ap/ssid", "\"Other\"").status, Status::Ok);
+    r.run(2000);
+    CHECK(!r.fake.wifi.apUp);
+    CHECK_EQ(r.value("/sys/network/ap/status/clients"), "0");
+    CHECK_EQ(r.value("/sys/network/ap/status/ip"), "\"\"");
+}
+
 // The retry's wait compares times that wrap: with nothing refused, a device
 // up for more than 24.8 days (2^31 ms) still opens its access point.
 TEST(network_ap_fallback_after_weeks_up) {
