@@ -100,6 +100,30 @@ TEST(tailscale_address_brings_the_tunnel_up) {
     CHECK_EQ(r.value("/sys/tailscale/status/online"), "2");
 }
 
+// The interface's buffer doesn't fit when the address comes, once: it is
+// tried again, rather than a node "connected" that nobody reaches.
+TEST(tailscale_retries_the_tunnel_interface) {
+    TsRig r;
+    r.fake.tunnel.fails = true;
+    r.up();
+    r.node.onTick = [&](uint32_t) {
+        if (r.node.st.state == TailscaleState::Running) return;
+        r.node.state(TailscaleState::Running);
+        r.node.address(kTailnet);
+    };
+    r.sync();
+    CHECK(!r.fake.tunnel.isUp);
+    CHECK_EQ(r.ts.address(), 0u);
+    r.fake.tunnel.fails = false;
+    r.run(10100);  // kRetryInitMs
+    r.sync();
+    CHECK(r.fake.tunnel.isUp);
+    CHECK_EQ(r.ts.address(), kTailnet);
+    // Off: not tried any more.
+    r.fake.tunnel.down();
+    r.ts.enable(false);
+}
+
 // A relayed session: the engine has no direct WireGuard path to its peers
 // (their UDP 41641 is unreachable, as when the bench blocks it), so every
 // peer path goes through a DERP relay. The engine reports Running with the

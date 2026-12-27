@@ -375,6 +375,7 @@ uint32_t Tailscale::step(uint32_t nowMs) {
     drainTunnel(nowMs);
     drainUdp(nowMs);
     uint32_t next = node_->tick(nowMs);
+    if (tunnelIp_ != address_.load() && nowMs - tunnelTriedAt_ >= kRetryInitMs) raiseTunnel(nowMs);
     if (changed_ || nowMs - reportedAt_ >= kReportEveryMs) {
         reportedAt_ = nowMs;
         report();
@@ -433,6 +434,7 @@ void Tailscale::bringDown() {
     running_ = false;
     for (auto& s : streams_) s.reset();
     tunnel_->down();
+    tunnelIp_ = 0;
     address_.store(0);
     udp_.reset();
     free(datagram_);
@@ -574,18 +576,27 @@ void Tailscale::onEvent(const TailscaleEvent& e) {
         return;
     }
     if (e.kind != TailscaleEvent::Kind::Address) return;
+    tunnelIp_ = e.ip;
     if (e.ip) {
-        // The tunnel's subnet is the tailnet's, whatever prefix the node's
-        // own address has: every peer is routed to it.
-        if (tunnel_->up(e.ip, kTailnetPrefix, kMtu,
-                        [this](const uint8_t* packet, size_t len) { queuePacket(packet, len); })) {
-            address_.store(e.ip);
-        } else {
-            tesser::logError("tesserkit: Tailscale: the tunnel's interface didn't come up");
-        }
+        raiseTunnel(static_cast<uint32_t>(dev_.core().uptimeMs()));
     } else {
         tunnel_->down();
         address_.store(0);
+    }
+}
+
+// The engine gives its address once: a tunnel that didn't come up (memory)
+// is tried again by step().
+void Tailscale::raiseTunnel(uint32_t nowMs) {
+    tunnelTriedAt_ = nowMs;
+    // The tunnel's subnet is the tailnet's, whatever prefix the node's own
+    // address has: every peer is routed to it.
+    if (tunnel_->up(tunnelIp_, kTailnetPrefix, kMtu,
+                    [this](const uint8_t* packet, size_t len) { queuePacket(packet, len); })) {
+        address_.store(tunnelIp_);
+    } else {
+        address_.store(0);
+        tesser::logError("tesserkit: Tailscale: the tunnel's interface didn't come up");
     }
 }
 

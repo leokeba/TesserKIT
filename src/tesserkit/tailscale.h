@@ -127,6 +127,7 @@ private:
     TcpStream* stream(int handle);
     void bringUp(uint32_t nowMs, const Wanted& want);
     void bringDown();
+    void raiseTunnel(uint32_t nowMs);
     void drainTunnel(uint32_t nowMs);
     void drainUdp(uint32_t nowMs);
     void report();
@@ -186,6 +187,8 @@ private:
     uint8_t* scratch_ = nullptr;   // kMtu: a packet from the tunnel's queue
     bool changed_ = false;         // the report has news
     uint32_t reportedAt_ = 0;
+    uint32_t tunnelIp_ = 0;        // the address the engine has: address_ once the tunnel is up
+    uint32_t tunnelTriedAt_ = 0;
     uint32_t initFailedAt_ = 0;    // init() found no memory, then (0: it didn't)
 
     // The secrets records, from the engine task (stateSave) and the device's
