@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 #include "alloc_cap.h"
+#include "clock_cases.h"
 #include "fake_platform.h"
 #include "rig.h"
 #include "tesserkit/timeline.h"
@@ -819,6 +820,58 @@ TEST(timeline_plays_after_network_time_went_back) {
     r.run(2000);
     CHECK_EQ(r.value("/part/state"), "\"ended\"");
     CHECK(r.lamp);
+}
+
+// A device whose network time is another's, with a part.
+struct FollowerRig : clock_cases::ClockRig {
+    tesserkit::Files files{dev};
+    tesserkit::Timeline part{dev, "part"};
+    bool light = false;
+    FollowerRig() {
+        files.root(fake.fs.dir.c_str());
+        dev.api().object("light").value("on", [this] { return light; }, [this](bool on) { light = on; });
+    }
+    uint64_t num(std::string_view path) { return std::stoull(value(path)); }
+    // The part played to its middle, then the reference restarted (its time
+    // begins again) or gave way to one that has been up longer.
+    void playThrough(uint64_t before, uint64_t after) {
+        std::string text;
+        for (int s = 1; s <= 60; s++) text += std::to_string(1000 * s) + (s % 2 ? " /light/on true\n" : " /light/on false\n");
+        timeline_cases::part(fake.fs, "part.tl", text);
+        auto peer = std::make_unique<clock_cases::PeerClock>(*this->peer, before, fake.core.now, nowtp::TimeRole::Reference);
+        online();
+        runBoth(*peer, 15000);
+        CHECK(clock.timeSynced());
+        set("/part/file", "\"/part.tl\"");
+        set("/part/play", "{\"at\":0}");
+        runBoth(*peer, 20000);
+        CHECK_EQ(value("/part/state"), "\"playing\"");
+        uint64_t position = num("/part/position"), then = fake.core.now;
+        peer.reset();
+        peer = std::make_unique<clock_cases::PeerClock>(*this->peer, after - fake.core.now * 1000, fake.core.now,
+                                                        nowtp::TimeRole::Reference);
+        runBoth(*peer, 20000);
+        int64_t error = static_cast<int64_t>(clock.networkTimeUs()) - static_cast<int64_t>(peer->local());
+        CHECK(error > -100000 && error < 100000);  // on the new time
+        CHECK_EQ(value("/part/state"), "\"playing\"");
+        int64_t moved = static_cast<int64_t>(num("/part/position") - position);
+        int64_t ran = static_cast<int64_t>(fake.core.now - then);
+        CHECK(moved > ran - 50 && moved < ran + 50);
+        runBoth(*peer, 25000);
+        CHECK_EQ(value("/part/state"), "\"ended\"");
+        CHECK_EQ(num("/part/missed"), 0u);
+        CHECK(clock.writes().applied >= 59u);
+    }
+};
+
+TEST(timeline_goes_on_when_network_time_begins_again) {
+    FollowerRig r;
+    r.playThrough(36000000000ull, 1000000);
+}
+
+TEST(timeline_goes_on_when_network_time_leaps_ahead) {
+    FollowerRig r;
+    r.playThrough(3000000, 36000000000ull);
 }
 
 // A cue moves the writes too: the lines behind the cue are skipped, the part

@@ -122,6 +122,8 @@ public:
     // its room for other writers.
     static constexpr uint32_t kWindowLeadMs = 300;
     static constexpr size_t kWindowWrites = 24;
+    // Network time moving this much at once is another time, not a correction.
+    static constexpr int64_t kTimeStepUs = 2000000;
 
     explicit Timeline(Device& dev, const char* name = "part") : Service(dev, name) {
         file_ = std::string("/timelines/") + name + ".tl";
@@ -156,6 +158,9 @@ private:
     // while playing.
     void advance();
     std::string stateName() const;
+    // Network time jumped by `stepUs` (its reference restarted, or changed):
+    // the part goes on at the same moment, by the new time.
+    void timeStepped(int64_t stepUs);
 
     std::string file_;   // the part's path on Files
     bool loop_ = false;  // stored, not acted on: looping is later (§5.27)
@@ -166,6 +171,7 @@ private:
     // (now, ms). startedAt_ is when the part began, kept across cues.
     uint64_t baseAtUs_ = 0;
     uint32_t baseMs_ = 0;
+    int64_t offsetUs_ = 0;    // network time minus the device's own, last period
     uint64_t startedAt_ = 0;  // network µs the part began; 0: never played
     uint64_t endUs_ = 0;      // the last line's network time, once known
     uint32_t lengthMs_ = 0;   // the part's length, once read through; 0 before

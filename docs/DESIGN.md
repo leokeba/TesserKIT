@@ -1525,6 +1525,8 @@ A node's own part, played on network time (2026-11-13, ballet-photophonique's DE
   `stop` ends the part where it is: idle, its position kept.
   `cue` moves a playing part: the position jumps to `ms`, the part goes on from there, the lines behind the cue are skipped; refused when not playing.
   A fault — no such file, a line's own error, a clock not synchronized — sets `error` and the state error, until the next play; a play before the clock is synchronized is refused.
+- **Network time jumps** (its reference restarted, or another one took over): a part that waits or plays goes on at the same moment, its times moved to the new network time, rather than wait for hours until it catches up, or leap to its end.
+  A step of more than 2 s counts as a jump; smaller corrections are the clock's own and the part follows them.
 - **The file:** one write per line, `<ms> <path> <json>` (`120 /outputs/3 {"on":true,"duty":78}`), sorted by time (the same time allowed), uploaded through Files (`/sys/files`) by the master, which renders each node's part (the rendering is the application's).
   The reader (`TimelineReader`, host-tested) takes a line at a time from stdio into a fixed 256-byte buffer, never the whole file, and hands out its time, path and JSON value in that buffer, without copies (each value is parsed once to check it, in a document's worth of heap).
   A fault stops the read until the part is closed or reopened, and `error()` names it with its line number: `line N: empty`, `line N: not a time`, `line N: missing path`, `line N: missing json`, `line N: too long` (a line, text and newline, longer than the buffer), `line N: time goes back` (a time less than the one before) or `line N: not JSON`; an unreadable file is `no such file`.

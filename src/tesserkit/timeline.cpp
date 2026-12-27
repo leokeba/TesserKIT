@@ -246,6 +246,11 @@ void Timeline::tick(uint32_t nowMs) {
     NetworkClock* clock = dev_.networkClock();
     nowUs_ = clock ? clock->networkTimeUs() : (uint64_t)nowMs * 1000;
 
+    int64_t offset = clock ? (int64_t)nowUs_ - clock->localTimeUs(nowUs_) : 0;
+    int64_t step = offset - offsetUs_;
+    offsetUs_ = offset;
+    if (step > kTimeStepUs || step < -kTimeStepUs) timeStepped(step);
+
     // Requests from the actions, in order: a stop cancels what is pending
     // and ends a part; a play takes over; a cue moves a playing part.
     if (stopPending_) {
@@ -374,6 +379,25 @@ void Timeline::failed(const std::string& error) {
     reader_.close();  // LittleFS refuses to replace a file that is open
     haveHeld_ = false;
     tesser::logWarning("tesserkit: %s: %s", name(), error_.c_str());
+}
+
+void Timeline::timeStepped(int64_t stepUs) {
+    if (mode_ != Mode::Waiting && mode_ != Mode::Playing) return;
+    // The writes the clock holds are at the device's own times: they stay
+    // right, and so does the window's count.
+    for (size_t i = 0; i < pendingCount_; i++) pending_[i] += (uint64_t)stepUs;
+    if (mode_ == Mode::Playing) {
+        // From the position it is at: the part's start may be before the new
+        // time's own.
+        uint64_t before = nowUs_ - (uint64_t)stepUs;
+        uint64_t elapsedMs = before > baseAtUs_ ? (before - baseAtUs_) / 1000 : 0;
+        baseMs_ += (uint32_t)elapsedMs;
+        baseAtUs_ += elapsedMs * 1000;
+    }
+    baseAtUs_ += (uint64_t)stepUs;
+    endUs_ += (uint64_t)stepUs;
+    int64_t started = (int64_t)startedAt_ + stepUs;
+    startedAt_ = started > 0 ? (uint64_t)started : 0;
 }
 
 uint64_t Timeline::lineAtUs(uint32_t ms) const {
