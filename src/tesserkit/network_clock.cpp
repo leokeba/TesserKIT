@@ -209,11 +209,13 @@ struct NetworkClock::Impl {
         if (!synced()) return Status::NotAllowed;
         uint64_t local = toLocal(w.at);
         uint64_t now = micros();
-        if (now > local + lateUs.load()) {
+        // Signed: a time from before this device's start is below zero.
+        if (static_cast<int64_t>(now - local) > static_cast<int64_t>(lateUs.load())) {
             tesser::MutexGuard g(mutex);
             stats.late++;
             return Status::Timeout;  // reason "late"
         }
+        if (static_cast<int64_t>(local) < 0) local = 0;
         size_t size = w.path.size() + w.body.size();
         tesser::MutexGuard g(mutex);
         if (queue.size() >= kMaxQueued || bytes + size > kMaxQueuedBytes) {

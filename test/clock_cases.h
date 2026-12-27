@@ -266,6 +266,25 @@ TEST(clock_late_writes_are_dropped) {
     CHECK(r.lamp);
 }
 
+// The reference restarted, and writes on its new network time reach a device
+// that still follows the old one: their time is before this device's start,
+// so late, not far ahead (they would fill the queue for good).
+TEST(clock_writes_from_before_the_start_are_late) {
+    ClockRig r;
+    PeerClock peer(*r.peer, 3600000000ull, r.fake.core.now, nowtp::TimeRole::Reference);
+    r.online();
+    r.runBoth(peer, 15000);
+    CHECK(r.clock.timeSynced());
+    Status st = Status::Internal;
+    tesser::Query q;
+    q.at = 5000000;
+    r.admin.set("/lamp/on", "true", [&st](Status s, JsonVariantConst) { st = s; }, q);
+    r.admin.process();
+    CHECK_EQ(st, Status::Timeout);
+    CHECK_EQ(r.clock.writes().late, 1u);
+    CHECK_EQ(r.clock.writes().queued, 0u);
+}
+
 TEST(clock_refuses_timed_writes_unsynchronized_or_full) {
     TimedRig r;
     r.clock.reference("aa:bb:cc:dd:ee:ff");  // a reference that never answers
