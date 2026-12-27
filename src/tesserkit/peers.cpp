@@ -561,7 +561,11 @@ bool Peers::signIn(RemoteNode& node, const PeerSettings* settings, uint32_t nowM
         s.text.clear();
     }
     if (credentials.empty()) return state && setSignIn(*state, "", "");
-    if (s.phase == SignIn::Phase::Needed && node.online() && static_cast<int32_t>(nowMs - s.retryAtMs) >= 0) {
+    bool due = s.phase == SignIn::Phase::Needed && static_cast<int32_t>(nowMs - s.retryAtMs) >= 0;
+    // Due since long, for a node that is away: kept near, or 2^31 ms (24.8
+    // days) on it would read as still ahead.
+    if (due) s.retryAtMs = nowMs;
+    if (due && node.online()) {
         s.phase = SignIn::Phase::Pending;
         s.text = "signing in as " + user;
         login(node.name(), s.id, user, password);

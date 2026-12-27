@@ -297,6 +297,10 @@ void Firmware::GithubFeed::describe(tesser::Object& o) {
 }
 
 void Firmware::GithubFeed::tick(uint32_t nowMs) {
+    // A check due since long (autoCheck off, or offline): kept near, or 2^31
+    // ms (24.8 days) on it would read as still ahead.
+    bool due = static_cast<int32_t>(nowMs - nextCheckMs_) >= 0;
+    if (due) nextCheckMs_ = nowMs;
     if (!stateNode_ || !autoCheck_ || !idle() || state_ == ReleaseState::Checking) return;
     if (fw_.dev_.onlineMs() < kFirstCheckMs) return;
     // Nor beside a file transfer, local or relayed: the headroom below is
@@ -304,7 +308,7 @@ void Firmware::GithubFeed::tick(uint32_t nowMs) {
     // its room (a gateway relaying a firmware image fell to 25 KB free).
     // The check goes once the transfer ends.
     if (fw_.dev_.api().transferring()) return;
-    if (checkDue_ || static_cast<int32_t>(nowMs - nextCheckMs_) >= 0) check(true);
+    if (checkDue_ || due) check(true);
 }
 
 Firmware::GithubFeed::Latest Firmware::GithubFeed::fetch(HttpClient& http, const std::string& url,

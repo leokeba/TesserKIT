@@ -536,6 +536,26 @@ TEST(firmware_github_checks_by_itself) {
     CHECK_EQ(r.check().status, Status::Busy);
 }
 
+// Turned on after weeks off: it checks then, not up to 24.8 days (2^31 ms)
+// later.
+TEST(firmware_automatic_checks_turned_on_after_weeks) {
+    GithubRig r;
+    r.fake.http.files[kLatest] = releaseJson("v1.0.0", {"fw-esp32.bin"});
+    CHECK(r.dev.begin());
+    r.run(61000);
+    CHECK_EQ(r.fake.core.tasks.size(), 1u);
+    r.fake.core.runTasks();
+    CHECK_EQ(r.set("/sys/firmware/github/autoCheck", "false").status, Status::Ok);
+    for (int i = 0; i < 2; i++) {
+        r.fake.core.now += 0x50000000;
+        r.run(1000);
+    }
+    CHECK(r.fake.core.tasks.empty());
+    CHECK_EQ(r.set("/sys/firmware/github/autoCheck", "true").status, Status::Ok);
+    r.run(1000);
+    CHECK_EQ(r.fake.core.tasks.size(), 1u);
+}
+
 size_t g_freeHeap = 0;
 
 TEST(firmware_automatic_checks_wait_for_headroom) {

@@ -914,6 +914,26 @@ TEST(peers_sign_in_retries_a_failed_login) {
     CHECK_EQ(r.status("signIn"), "\"couldn't sign in: node is busy\"");
 }
 
+// Credentials given while the node is away for weeks: it is signed in to as
+// soon as it is back, not up to 24.8 days (2^31 ms) later.
+TEST(peers_sign_in_to_a_node_away_for_weeks) {
+    AccountsRig r;
+    r.start();
+    r.udpUp = r.nowUp = false;
+    r.run(60000);
+    CHECK_EQ(r.set("/sys/peers/account", "{\"name\": \"show\", \"password\": \"pw\"}").status, Status::Ok);
+    r.run(2000);
+    CHECK_EQ(r.logins, 0);
+    for (int i = 0; i < 2; i++) {
+        r.fake.core.now += 0x50000000;
+        r.run(2000);
+    }
+    r.udpUp = r.nowUp = true;
+    r.run(30000);
+    CHECK_EQ(r.logins, 1);
+    CHECK_EQ(r.status("signIn"), "\"signed in as show\"");
+}
+
 // With no account for any node, signing in is a no-op for each peer: it
 // must not keep a SignIn record per peer (88 B each, and the vector's
 // spare places on top), which at a fleet's worth of peers costs ~1.4 KB.
