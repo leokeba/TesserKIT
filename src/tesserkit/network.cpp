@@ -695,7 +695,14 @@ bool Network::stationKeptAway() const {
 // The station gives Ethernet time for a lease, at start and after a link.
 bool Network::ethWaits(uint32_t nowMs) const {
     return staMode_ == StationMode::Fallback && eth_ && ethEnabled_ && !ethStaticOn_ &&
-           static_cast<int32_t>(ethWaitUntilMs_ - nowMs) > 0;
+           ethWaitLeft(nowMs);
+}
+
+// Not the time's sign: a wait that ended long ago would be 2^31 ms ahead
+// again after 24.8 days, and the station would wait that long to rejoin.
+bool Network::ethWaitLeft(uint32_t nowMs) const {
+    uint32_t left = ethWaitUntilMs_ - nowMs;
+    return left > 0 && left <= kEthWaitMs;
 }
 
 // Joins, or leaves, as the mode and Ethernet now say.
@@ -1042,7 +1049,7 @@ void Network::ethGotIp(uint32_t nowMs) {
 void Network::ethDown(uint32_t nowMs, uint32_t waitMs) {
     bool was = ethOnline_;
     // The station waits for this cable: it needn't any more.
-    bool waited = sta_ == Sta::Waiting && static_cast<int32_t>(ethWaitUntilMs_ - nowMs) > 0;
+    bool waited = sta_ == Sta::Waiting && ethWaitLeft(nowMs);
     ethWaitUntilMs_ = nowMs + waitMs;
     ethOnline_ = false;
     ethLease_ = false;

@@ -159,6 +159,23 @@ TEST(network_ethernet_without_cable_waits_then_wifi) {
     CHECK_EQ(r.dev.state(), State::Online);
 }
 
+// The wait for the cable ends once: 24.8 days (2^31 ms) after it, a station
+// that lost its network still looks for it.
+TEST(network_station_rejoins_after_weeks_without_a_cable) {
+    EthRig r;
+    r.air("Home", "password1");
+    r.net.defaultNetwork("Home", "password1");
+    CHECK(r.dev.begin());
+    r.run(tesserkit::Network::kEthWaitMs + 1000);
+    CHECK(r.net.connected());
+    r.fake.core.now += 0x90000000;
+    r.settle();
+    CHECK(r.net.connected());
+    r.fake.wifi.drop();
+    r.run(5000);
+    CHECK(r.net.connected());
+}
+
 TEST(network_ethernet_link_without_dhcp_lets_wifi_in) {
     EthRig r;
     r.air("Home", "password1");

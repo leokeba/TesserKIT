@@ -324,6 +324,7 @@ private:
     uint32_t ethGateway_ = 0;   // its address's gateway: the lease's router, or the static one
     std::string ethState_;      // ethernet/status/state
     uint32_t ethWaitUntilMs_ = 0;  // the station waits for Ethernet until then
+    bool ethWaitLeft(uint32_t nowMs) const;
     std::string ethIp_, ethMac_;
     uint16_t ethMbps_ = 0;
 
