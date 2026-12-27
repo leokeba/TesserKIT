@@ -5,7 +5,6 @@
 #include <string.h>
 
 #include <algorithm>
-#include <iterator>
 #include <string_view>
 #include <utility>
 
@@ -772,6 +771,31 @@ bool Network::startChannelScan(uint8_t channel, uint32_t nowMs) {
     return true;
 }
 
+// One channel's records, into the split scan's: kMaxGathered in all, the
+// strongest, but a saved network's before any other.
+void Network::gather(std::vector<ScanResult>& results) {
+    auto rank = [this](const ScanResult& r) {
+        bool ours = find(r.ssid) != nullptr;
+        uint8_t b[6];
+        for (const WifiNetwork& n : networks_) {
+            // As in heard(): a pinned hidden network, by its BSSID.
+            ours = ours || (r.ssid.empty() && n.bssid[0] && parseMac(n.bssid, b) && memcmp(r.bssid, b, sizeof(b)) == 0);
+        }
+        return r.rssi + (ours ? 1000 : 0);
+    };
+    for (ScanResult& r : results) {
+        if (gathered_.size() >= kMaxGathered) {
+            size_t least = 0;
+            for (size_t i = 1; i < gathered_.size(); i++) {
+                if (rank(gathered_[i]) < rank(gathered_[least])) least = i;
+            }
+            if (rank(r) <= rank(gathered_[least])) continue;
+            gathered_.erase(gathered_.begin() + static_cast<std::ptrdiff_t>(least));
+        }
+        gathered_.push_back(std::move(r));
+    }
+}
+
 void Network::scanDone(const std::vector<ScanResult>& results, uint32_t nowMs) {
     scanning_ = false;
     splitScan_ = false;  // a split scan finishes here, with the gather whole
@@ -1111,8 +1135,7 @@ void Network::event(const Event& e) {
                 // driver is back on the home channel now; the pause
                 // there (tick()) lets NowTP hear us before the next.
                 scanning_ = false;
-                gathered_.insert(gathered_.end(), std::make_move_iterator(results.begin()),
-                                 std::make_move_iterator(results.end()));
+                gather(results);
                 if (splitChannel_ < kLastScanChannel) {
                     splitPauseUntilMs_ = now + kSplitScanPauseMs;
                     break;

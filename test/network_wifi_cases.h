@@ -626,6 +626,37 @@ TEST(network_split_scan_asks_for_the_strongest_access_point) {
     CHECK_EQ(r.value("/sys/network/wifi/status/bssid"), "\"10:11:12:13:14:24\"");
 }
 
+// A dense venue: the gather holds as many records as one all-channel scan
+// (20, a heap's worth), the strongest, with the saved network and the pinned
+// access point kept though every other is stronger.
+TEST(network_split_scan_gather_is_bounded) {
+    AwakeRig r;
+    r.air("Home", "password1", -90, 1);
+    r.fake.wifi.air.back().bssid[5] = 0xF0;
+    r.air("Hidden", "password1", -91, 1);
+    r.fake.wifi.air.back().bssid[5] = 0xF1;
+    r.fake.wifi.air.back().hidden = true;
+    for (uint8_t i = 0; i < 130; i++) {
+        r.air("Venue", "x", static_cast<int8_t>(-80 + i / 10), static_cast<uint8_t>(1 + i / 10));
+        r.fake.wifi.air.back().bssid[5] = i;
+    }
+    r.net.defaultNetwork("Home", "password1");
+    CHECK(r.dev.begin());
+    CHECK_EQ(r.set("/sys/network/wifi/networks",
+                   "[{\"ssid\":\"Home\",\"password\":\"password1\"},"
+                   "{\"ssid\":\"Hidden\",\"password\":\"password1\",\"bssid\":\"10:11:12:13:14:f1\"}]")
+                 .status,
+             Status::Ok);
+    r.run(8000);
+    CHECK(r.net.connected());
+    CHECK_EQ(r.value("/sys/network/wifi/status/ssid"), "\"Home\"");
+    std::string aps = r.value("/sys/network/wifi/accessPoints");  // without the hidden one
+    CHECK_EQ(at(aps, "18/ssid") != "<missing>", true);
+    CHECK_EQ(at(aps, "19"), "<missing>");
+    CHECK_EQ(at(aps, "0/ssid"), "\"Home\"");
+    CHECK_EQ(at(aps, "18/channel"), "13");  // the strongest of the others
+}
+
 // The strongest access point refuses (a mesh that steers its load, a stale
 // session): the round goes on to the network's next ones, as the driver
 // does when it chooses, rather than ask the same one at every round.

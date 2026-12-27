@@ -148,6 +148,9 @@ public:
     static constexpr uint32_t kSplitScanPauseMs = 200;
     static constexpr uint8_t kFirstScanChannel = 1;
     static constexpr uint8_t kLastScanChannel = 13;
+    // The records a split scan keeps: what one all-channel scan returns
+    // (the platform's own limit, for each channel here).
+    static constexpr size_t kMaxGathered = 20;
     // A network the gathered scan never heard (a hidden one) is tried by
     // an all-channel attempt only every this many split rounds: the
     // attempt itself scans every channel, and a hidden network is the
@@ -172,6 +175,7 @@ private:
     // awake, and while the station is not connected: then an all-channel
     // scan would leave NowTP deaf for its whole duration.
     bool splitScanWanted() const { return dev_.stationAwake() && sta_ != Sta::Connected; }
+    void gather(std::vector<ScanResult>& results);
     void scanDone(const std::vector<ScanResult>& results, uint32_t nowMs);
     // Tells NowTP's nodes nearby that the station is about to join `n` on
     // another channel, before the connection is attempted. Best-effort: the
