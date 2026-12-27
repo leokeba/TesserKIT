@@ -769,6 +769,28 @@ TEST(timeline_stop_leaves_what_the_clock_holds) {
     CHECK_EQ(r.num("/part/missed"), 0u);
 }
 
+// Network time goes back (its reference restarted): what the part queued on
+// the old time doesn't hold the window of the next play.
+TEST(timeline_plays_after_network_time_went_back) {
+    TimelineRig r;
+    std::string text;
+    for (int i = 0; i < 40; i++) text += std::to_string(5 * i + 5) + (i % 2 ? " /lamp/on true\n" : " /lamp/on false\n");
+    r.writePart("part.tl", text);
+    r.begin();
+    r.run(60000);
+    r.set("/part/file", "\"/part.tl\"");
+    r.set("/part/play", "{\"at\":0}");
+    r.run(200);  // the window is full
+    r.set("/part/stop", "{}");
+    r.step();
+    r.fake.core.now -= 50000;
+    r.run(100);
+    r.set("/part/play", "{\"at\":0}");
+    r.run(2000);
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+    CHECK(r.lamp);
+}
+
 // A cue moves the writes too: the lines behind the cue are skipped, the part
 // goes on from the cued position on network time.
 TEST(timeline_a_cue_moves_the_writes_too) {

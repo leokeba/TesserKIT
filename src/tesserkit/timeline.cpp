@@ -383,9 +383,12 @@ void Timeline::advance() {
     // applied or dropped, and free the window's room. The entries are not in
     // time order after a cue, so all of them are looked at, not just the
     // first: the count only ever overestimates what waits, which is safe.
+    // One beyond the lead was queued before network time went back (its
+    // reference restarted): kept, it would hold the window for as long.
+    const uint64_t leadUs = nowUs_ + (uint64_t)kWindowLeadMs * 1000;
     size_t n = 0;
     for (size_t i = 0; i < pendingCount_; i++) {
-        if (nowUs_ < pending_[i]) pending_[n++] = pending_[i];
+        if (nowUs_ < pending_[i] && pending_[i] <= leadUs) pending_[n++] = pending_[i];
     }
     pendingCount_ = n;
 
@@ -407,7 +410,7 @@ void Timeline::advance() {
             haveHeld_ = true;
         }
         uint64_t atUs = lineAtUs(held_.ms);
-        if (atUs > nowUs_ + (uint64_t)kWindowLeadMs * 1000) return;  // beyond the window
+        if (atUs > leadUs) return;  // beyond the window
         if (pendingCount_ >= kWindowWrites) return;                  // the window is full
         if (!queueHeld()) return;  // the clock's queue is full: next period; or a fault
     }
