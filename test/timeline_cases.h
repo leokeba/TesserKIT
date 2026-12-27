@@ -3,6 +3,7 @@
 // Timeline service: a node's part played on network time.
 #pragma once
 
+#include <fcntl.h>
 #include <stdio.h>
 
 #include "alloc_cap.h"
@@ -525,6 +526,35 @@ TEST(timeline_an_empty_part_ends_at_its_start) {
     CHECK_EQ(r.value("/part/state"), "\"ended\"");
     CHECK_EQ(r.num("/part/length"), 0u);
     CHECK_EQ(r.num("/part/position"), 0u);
+}
+
+// The files this process holds open.
+inline int openFiles() {
+    int n = 0;
+    for (int fd = 0; fd < 1024; fd++) n += fcntl(fd, F_GETFD) != -1;
+    return n;
+}
+
+// An ended part, or one stopped by a fault, leaves its file: LittleFS refuses
+// to replace one that is open, so a new version couldn't be uploaded.
+TEST(timeline_closes_its_file_when_it_ends) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on true\n100 /lamp/on false\n");
+    r.writePart("bad.tl", "0 /lamp/on true\nxx /lamp/on false\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    int before = openFiles();
+    r.set("/part/play", "{}");
+    r.step();
+    CHECK_EQ(openFiles(), before + 1);
+    r.run(1000);
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+    CHECK_EQ(openFiles(), before);
+    r.set("/part/file", "\"/bad.tl\"");
+    r.set("/part/play", "{}");
+    r.run(1000);
+    CHECK_EQ(r.value("/part/error"), "\"line 2: not a time\"");
+    CHECK_EQ(openFiles(), before);
 }
 
 // No file: the part is an error, and says why.

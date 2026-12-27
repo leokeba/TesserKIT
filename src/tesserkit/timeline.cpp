@@ -287,6 +287,7 @@ void Timeline::tick(uint32_t nowMs) {
         if (atEnd_ && pos > lengthMs_) pos = lengthMs_;
         positionMs_ = pos > UINT32_MAX ? UINT32_MAX : (uint32_t)pos;
         if (atEnd_ && nowUs_ >= endUs_) {
+            reader_.close();
             mode_ = Mode::Ended;
             positionMs_ = lengthMs_;
         }
@@ -368,9 +369,11 @@ void Timeline::endPart() {
 }
 
 void Timeline::failed(const std::string& error) {
-    error_ = error;
+    error_ = error;  // before close(): it may be the reader's own
     mode_ = Mode::Error;
-    tesser::logWarning("tesserkit: %s: %s", name(), error.c_str());
+    reader_.close();  // LittleFS refuses to replace a file that is open
+    haveHeld_ = false;
+    tesser::logWarning("tesserkit: %s: %s", name(), error_.c_str());
 }
 
 uint64_t Timeline::lineAtUs(uint32_t ms) const {
