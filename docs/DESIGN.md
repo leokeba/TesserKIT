@@ -1558,6 +1558,8 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   ephemeral *(p)        boolean (default false), advanced
   findNodes *(p)        boolean (default true), advanced: look for this device's groups among the tailnet's ESP32s
   logout                action: leaves the tailnet, forgets the keys, turns enabled off
+  listDevices           action: fills `devices`; not_allowed unless connected
+  devices/              read-only list by name (with the address, for a second device of that name), Admin, as last listed: name, address, online, system, path ("direct, 12 ms", "relay"), page (a link, for an ESP32 online)
   status/               state (in words), address (100.x.y.z), name (MagicDNS), error, loginUrl (Admin only),
                         authKey (stored: boolean), relay, keyExpiry, peers, online, direct, relayed, dropped, memory, queueDropped, filtered (advanced)
 ```
@@ -1596,12 +1598,16 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   A node on the same network is found there too, and reached there: `udp/tunnel` comes after every other route unless the order names it (§5.19).
   Measured with an S3 (`psram` profile) and a CYD (the example) in one tailnet and on one LAN: each found the other within 14 s, and with the order forcing the tunnel, reads took about 100 ms (median) and 45 s of load from three clients made 1033 requests with none lost.
   From the tunnel to Wi-Fi, when one of them left the tailnet: 3.2 s, one read failed.
-  Not tested: nodes on different networks, through a relay, the failover from Wi-Fi to the tunnel, and more than two real devices.
+  On two networks (the S3 at home, the CYD on a phone's hotspot, 2026-12-28): found again through the tunnel 26 s after the CYD changed networks (7 s of it to join), over a direct path; reads in 180 ms (median), 342 requests from three clients in 30 s with none lost, and found 13 s after a restart with no local way.
+  Not tested: through a relay, and more than two real devices.
   - **Large groups:** each node talked to takes one of the engine's WireGuard sessions (`limits().maxSessions`: 8, or 24 with PSRAM, where the engine's memory is), and beyond them sessions take turns, a handshake at both ends each time (~360 ms on a classic ESP32).
     So a node also reached on the local network is asked through the tailnet every 5 minutes only, and when those only the tailnet reaches are more than the sessions less two (kept for a phone or a computer), the exchanges are spread to one every 5 s in all (TesserAPI §10.7, Seeking).
     A node lost there is then noticed later: 15 s after its turn (in a group of twelve without PSRAM: 70 s), or 3 s after a request to it.
     A device mounts at most 16 others through UDP, so a group is at most 17 devices.
     The engine knows 32 of the tailnet's devices, 64 with PSRAM (`limits().maxPeers`).
+- **Listing the tailnet's devices** (Leo, 2026-12-28): `listDevices` copies the engine's peers, the ones online first, into `devices`, which is emptied 10 minutes later.
+  On demand, as a Wi-Fi scan is: about 70 B a device in memory and 110 B in every reply that holds them, for a list few pages show.
+  The names of the owner's devices are for admins only.
 - **Key expiry:** a node key that expires is replaced by itself, the device staying the same node, with the auth key if control still takes it, else after a login (`status/loginUrl`).
 - **Tunnel:** the engine's address brings the `Tunnel` up (§3.3) as 100.64.0.0/10, the whole tailnet, though the node's own address is a /32, so every peer is routed to it; never the default route, no DHCP or mDNS on it.
   The platform's netif is added with a NULL state: ESP-IDF's global netif callback reads the state as an `esp_netif_t*`, and a pointer to the tunnel's own object panics in `netif_set_addr` (found on the first S3 join, 2026-12-21).

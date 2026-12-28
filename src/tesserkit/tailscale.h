@@ -106,6 +106,7 @@ private:
         TailscaleConfig config;
         uint32_t linkIp = 0;
         bool logout = false;
+        bool list = false;  // the tailnet's devices, for the list action
     };
     // What the engine task reports, under mutex_.
     struct Report {
@@ -116,6 +117,8 @@ private:
         bool noMemory = false;   // init() failed
         bool loggedOut = false;  // a logout finished
         std::vector<uint32_t> nodes;  // the online peers that may be TesserKIT devices
+        bool listed = false;          // `devices` is an answer to the list action
+        std::vector<TailscalePeer> devices;
     };
     struct Packet {
         uint8_t* data = nullptr;  // kMtu bytes
@@ -145,6 +148,7 @@ private:
     void drainUdp(uint32_t nowMs);
     void report();
     void listNodes();
+    void listDevices();
     // The IP stack's task: a packet for the tunnel's subnet.
     void queuePacket(const uint8_t* packet, size_t len);
 
@@ -184,6 +188,10 @@ private:
     // What UdpApi's transport was last told (seek()).
     std::vector<uint32_t> nodes_, sought_;
     uint32_t soughtFrom_ = 0;
+    // The tailnet's devices, as last listed, until kKeepListMs later.
+    std::vector<TailscalePeer> devices_;
+    uint32_t devicesAt_ = 0;
+    tesser::Node* devicesNode_ = nullptr;
     size_t atOnce_ = 0;  // nodes the engine has sessions for
 
     // Shared.

@@ -203,6 +203,10 @@ public:
         out.ip = fromNode(p.addr);
         out.online = p.online != 0;
         out.os = p.os;
+        out.name = p.name;
+        out.direct = p.path == TS_NODE_PATH_DIRECT;
+        out.relayed = p.path == TS_NODE_PATH_RELAY;
+        out.latencyMs = p.latency_ms;
         return true;
     }
 

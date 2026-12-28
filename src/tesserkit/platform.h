@@ -625,6 +625,10 @@ struct TailscalePeer {
     uint32_t ip = 0;      // its tailnet address
     bool online = false;  // connected to the control server
     std::string os;       // "linux", "iOS"; a device on tsesp's engine says "esp32"; empty: not told
+    std::string name{};   // its short name
+    // How it is reached, once they talk: neither when they don't.
+    bool direct = false, relayed = false;
+    uint16_t latencyMs = 0;  // the direct path's last round trip; 0: not measured
 };
 
 enum class TailscaleTx : uint8_t { Sent, Staged, NoRoute, NoPath, Dropped };

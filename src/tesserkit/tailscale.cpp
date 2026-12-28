@@ -36,12 +36,21 @@ constexpr int kDatagramsPerPass = 16;
 // The status is read from the engine at most this often, unless an event
 // said it changed.
 constexpr uint32_t kReportEveryMs = 500;
+constexpr uint32_t kKeepListMs = 600000;  // the tailnet's devices, once listed
+constexpr size_t kMaxListed = 255;
 // The local network's prefix, for the engine to tell peers on the same
 // network: the interface's own isn't known here yet.
 constexpr uint8_t kLinkPrefix = 24;
 constexpr uint32_t kConnectTimeoutMs = 15000;
 
 std::string ipText(uint32_t ip) { return ip ? formatIpv4(ip) : std::string(); }
+
+// How a device is reached, once they talk.
+std::string pathText(const TailscalePeer& p) {
+    if (p.relayed) return "relay";
+    if (!p.direct) return "";
+    return p.latencyMs ? "direct, " + std::to_string(p.latencyMs) + " ms" : "direct";
+}
 
 const char* stateText(TailscaleState s) {
     switch (s) {
@@ -178,6 +187,39 @@ void Tailscale::describe(tesser::Object& o) {
      })
         .label("Log out")
         .doc("Leaves the tailnet and forgets the device's keys; it registers again as a new node when enabled");
+
+    // On demand and for a while only, as a Wi-Fi scan's: up to 5 KB for 64
+    // devices, and as much again in every reply that holds them.
+    o.action("listDevices", [this]() -> Check {
+         {
+             tesser::MutexGuard g(mutex_);
+             if (!enabled_ || report_.status.state != TailscaleState::Running)
+                 return Check::fail(Status::NotAllowed, "not connected to a tailnet");
+             wanted_.list = true;
+         }
+         if (tcp_) tcp_->wake();
+         return Check::ok();
+     })
+        .label("List the tailnet's devices")
+        .ui("enabledWhen", "status/state=connected");
+    devicesNode_ = &o.list("devices", devices_,
+                           [](tesser::Object& e, TailscalePeer& p) {
+                               e.value("name", static_cast<const std::string&>(p.name));
+                               e.value("address", [&p] { return ipText(p.ip); });
+                               e.value("online", static_cast<const bool&>(p.online)).ui("icon", "link");
+                               e.value("system", static_cast<const std::string&>(p.os));
+                               e.value("path", [&p] { return pathText(p); });
+                               e.value("page", [&p] {
+                                   return p.online && p.os == kNodeOs ? "http://" + ipText(p.ip) : std::string();
+                               });
+                           })
+                        .key("name")
+                        .maxSize(kMaxListed)
+                        .readOnly()
+                        .readAccess(Access::Admin)
+                        .label("Tailnet devices")
+                        .doc("As they were when last listed; forgotten after 10 minutes. The path is there for those "
+                             "this device talks to");
 
     auto& s = o.object("status").label("Status");
     status_ = &s;
@@ -323,8 +365,12 @@ void Tailscale::tick(uint32_t nowMs) {
             spawnNow = true;
         }
         if (report_.version != shown_) {
+            // Only the device's task wants them, once.
+            std::vector<TailscalePeer> devices = std::move(report_.devices);
+            report_.devices.clear();
             r = report_;
-            report_.loggedOut = false;
+            r.devices = std::move(devices);
+            report_.loggedOut = report_.listed = false;
             shown_ = report_.version;
             news = true;
         }
@@ -332,6 +378,14 @@ void Tailscale::tick(uint32_t nowMs) {
     if (spawnNow) spawn();
     if (wake) tcp_->wake();
     if (news) show(r);
+    if (r.listed) {
+        devices_ = std::move(r.devices);
+        devicesAt_ = nowMs;
+        devicesNode_->changed();
+    } else if (!devices_.empty() && nowMs - devicesAt_ >= kKeepListMs) {
+        std::vector<TailscalePeer>().swap(devices_);
+        devicesNode_->changed();
+    }
     seek();
 }
 
@@ -393,6 +447,8 @@ uint32_t Tailscale::step(uint32_t nowMs) {
         want.generation = wanted_.generation;
         want.linkIp = wanted_.linkIp;
         want.logout = wanted_.logout;
+        want.list = wanted_.list;
+        wanted_.list = false;
         if (want.on && (!running_ || want.generation != generation_)) want.config = wanted_.config;
         if (!want.on && !running_) {
             // Turned off before the engine ever built: erase as the
@@ -445,6 +501,7 @@ uint32_t Tailscale::step(uint32_t nowMs) {
     drainUdp(nowMs);
     uint32_t next = node_->tick(nowMs);
     if (peersChanged_) listNodes();
+    if (want.list) listDevices();
     if (tunnelIp_ != address_.load() && nowMs - tunnelTriedAt_ >= kRetryInitMs) raiseTunnel(nowMs);
     if (changed_ || nowMs - reportedAt_ >= kReportEveryMs) {
         reportedAt_ = nowMs;
@@ -543,6 +600,28 @@ void Tailscale::listNodes() {
     tesser::MutexGuard g(mutex_);
     if (nodes == report_.nodes) return;
     report_.nodes = std::move(nodes);
+    report_.version++;
+}
+
+void Tailscale::listDevices() {
+    std::vector<TailscalePeer> devices;
+    TailscalePeer p;
+    for (int i = 0; devices.size() < kMaxListed && node_->peer(i, p); i++) {
+        if (!p.ip) continue;
+        // The list's key: one device each. Two may share a short name, one of
+        // them another tailnet's, shared with this one.
+        bool taken = p.name.empty() || p.name.find('/') != std::string::npos;
+        for (const TailscalePeer& d : devices) taken = taken || d.name == p.name;
+        if (taken) p.name += (p.name.empty() ? "" : " ") + ipText(p.ip);
+        std::replace(p.name.begin(), p.name.end(), '/', '-');
+        devices.push_back(p);
+    }
+    std::sort(devices.begin(), devices.end(), [](const TailscalePeer& a, const TailscalePeer& b) {
+        return a.online != b.online ? a.online : a.name != b.name ? a.name < b.name : a.ip < b.ip;
+    });
+    tesser::MutexGuard g(mutex_);
+    report_.devices = std::move(devices);
+    report_.listed = true;
     report_.version++;
 }
 

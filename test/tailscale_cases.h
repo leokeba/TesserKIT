@@ -163,6 +163,51 @@ TEST(tailscale_finds_nodes) {
     CHECK(t.seek.empty());
 }
 
+// The tailnet's devices, listed when asked and forgotten later.
+TEST(tailscale_lists_the_devices) {
+    TsRig r;
+    r.node.peerList = {{0x64400A08, false, "iOS", "phone"},
+                       {0x64400A07, true, "esp32", "motor", true, false, 12},
+                       {0x64400A06, true, "linux", "lab", false, true},
+                       {0x64400A09, false, "linux", "phone"},  // shared by another tailnet
+                       {0x64400A0A, false, "", ""},
+                       {0, true, "linux", "no-address"}};
+    r.node.onTick = [&](uint32_t) {
+        if (r.node.st.state == TailscaleState::Running) return;
+        r.node.state(TailscaleState::Running);
+        r.node.address(kTailnet);
+        r.node.peersChanged();
+    };
+    CHECK(r.dev.begin());
+    CHECK_EQ(r.set("/sys/tailscale/listDevices", "null").status, Status::NotAllowed);  // off
+    r.ts.enable(true);
+    static const uint8_t mac[6] = {1, 2, 3, 4, 5, 6};
+    r.dev.address(kLan, mac);
+    r.set("/sys/tailscale/enabled", "true");
+    r.settle();
+    r.sync();
+    CHECK_EQ(r.value("/sys/tailscale/devices"), "[]");
+    CHECK_EQ(r.set("/sys/tailscale/listDevices", "null").status, Status::Ok);
+    r.sync();
+    CHECK_EQ(r.value("/sys/tailscale/devices"),
+             "[{\"name\":\"lab\",\"address\":\"100.64.10.6\",\"online\":true,\"system\":\"linux\",\"path\":\"relay\","
+             "\"page\":\"\"},"
+             "{\"name\":\"motor\",\"address\":\"100.64.10.7\",\"online\":true,\"system\":\"esp32\","
+             "\"path\":\"direct, 12 ms\",\"page\":\"http://100.64.10.7\"},"
+             "{\"name\":\"100.64.10.10\",\"address\":\"100.64.10.10\",\"online\":false,\"system\":\"\",\"path\":\"\","
+             "\"page\":\"\"},"
+             "{\"name\":\"phone\",\"address\":\"100.64.10.8\",\"online\":false,\"system\":\"iOS\",\"path\":\"\","
+             "\"page\":\"\"},"
+             "{\"name\":\"phone 100.64.10.9\",\"address\":\"100.64.10.9\",\"online\":false,\"system\":\"linux\","
+             "\"path\":\"\",\"page\":\"\"}]");
+    CHECK_EQ(r.value("/sys/tailscale/devices/motor/address"), "\"100.64.10.7\"");
+    // Kept while nothing asks again, for ten minutes.
+    r.run(500000);
+    CHECK(r.value("/sys/tailscale/devices") != "[]");
+    r.run(110000);
+    CHECK_EQ(r.value("/sys/tailscale/devices"), "[]");
+}
+
 // The interface's buffer doesn't fit when the address comes, once: it is
 // tried again, rather than a node "connected" that nobody reaches.
 TEST(tailscale_retries_the_tunnel_interface) {
