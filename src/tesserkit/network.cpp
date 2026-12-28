@@ -57,19 +57,19 @@ Check checkMask(const std::string& text) {
 // An IPv4 field of a static configuration.
 tesser::ValueNode& ipField(tesser::Object& o, const char* name, const char* label, std::string& field,
                            Check (*check)(const std::string&) = checkIp) {
-    return o.value(name, field).validate(check).label(label).ui("visibleWhen", "enabled=true");
+    return o.value(name, field).validate(check).label(label).annotate(TESSER_META(ui("visibleWhen", "enabled=true")));
 }
 
 // A static address's settings, collapsed: DHCP unless enabled; this node's
 // own, which TesserUI's apply to all leaves out. Its values' nodes are the
 // inputs of `inputs` when given.
 tesser::Object& describeStatic(tesser::Object& parent, StaticIp& ip, Fingerprint* inputs = nullptr) {
-    auto& s = parent.object("static").label("Static IP").ui("collapsed").ui("perNode");
+    auto& s = parent.object("static").annotate(TESSER_META(label("Static IP").ui("collapsed").ui("perNode")));
     tesser::Node* n[] = {
-        &s.value("enabled", ip.enabled).label("Use a static address"),
+        &s.value("enabled", ip.enabled).annotate(TESSER_META(label("Use a static address"))),
         &ipField(s, "ip", "Address", ip.ip, checkAddress),
         &ipField(s, "mask", "Netmask", ip.mask, checkMask),
-        &ipField(s, "gateway", "Gateway", ip.gateway).ui("placeholder", "none: no router"),
+        &ipField(s, "gateway", "Gateway", ip.gateway).annotate(TESSER_META(ui("placeholder", "none: no router"))),
         &ipField(s, "dns", "DNS server", ip.dns),
     };
     if (inputs) {
@@ -172,24 +172,25 @@ std::string formatIpv4(uint32_t ip) {
 void describe(tesser::Object& o, WifiNetwork& n) {
     // A form: a network is saved whole, its password with it, not field by
     // field as it is typed.
-    o.ui("form");
-    o.value("ssid", n.ssid).label("Network");
+    o.annotate(TESSER_META(ui("form")));
+    o.value("ssid", n.ssid).annotate(TESSER_META(label("Network")));
     o.value("password", n.password).secret();
     o.value("bssid", n.bssid)
-        .label("Access point")
-        .doc("Joins only this one (its BSSID, from a scan) when several share the network's name; any of them "
-             "when it isn't heard")
+        .annotate(TESSER_META(
+            label("Access point")
+            .doc("Joins only this one (its BSSID, from a scan) when several share the network's name; any of them "
+                 "when it isn't heard")
+            .ui("placeholder", "any")
+            .ui("options", "/sys/network/wifi/accessPoints")  // picked from the last scan
+            .ui("optionsLabel", "ssid,channel,rssi")
+            .ui("optionsWhere", "ssid=ssid")  // this network's only
+            .ui("advanced")))
         .validate([](const std::string& v) {
             uint8_t b[6];
             return v.empty() || parseMac(v, b)
                        ? Check::ok()
                        : Check::fail(Status::InvalidValue, "a BSSID: 3a:07:16:43:fd:24, or empty for any");
-        })
-        .ui("placeholder", "any")
-        .ui("options", "/sys/network/wifi/accessPoints")  // picked from the last scan
-        .ui("optionsLabel", "ssid,channel,rssi")
-        .ui("optionsWhere", "ssid=ssid")  // this network's only
-        .ui("advanced");
+        });
     describeStatic(o, n.ip);
 }
 
@@ -330,7 +331,11 @@ void Network::describe(tesser::Object& o) {
     // Beside NowTp the factory default keeps the modem awake: ESP-NOW loses
     // the frames that arrive while it sleeps (NowTP 014c4d5).
     if (!powerSaveChosen_ && dev.stationAwake()) powerSave_ = PowerSave::None;
-    o.label("Network").ui("icon", "wifi").ui("group", "Network").ui("summary", "connection").writeAccess(Access::Admin);
+    o.annotate(TESSER_META(
+        label("Network")
+        .ui("icon", "wifi")
+        .ui("group", "Network")
+        .ui("summary", "connection"))).writeAccess(Access::Admin);
     // Empty: from the device's name (docs/DESIGN.md section 4.4).
     o.value("hostname", [&dev] { return dev.hostnameSetting(); },
             [&dev](const std::string& h) { dev.hostnameSetting(h); })
@@ -340,86 +345,87 @@ void Network::describe(tesser::Object& o) {
                        : Check::fail(Status::InvalidValue, "1 to 32 letters, digits and inner hyphens");
         })
         .persist()
-        .ui("placeholder", "from the name")
-        .ui("perNode")
-        .ui("advanced");
+        .annotate(TESSER_META(ui("placeholder", "from the name").ui("perNode").ui("advanced")));
     // What the network knows the device as (<host>.local): the setting, or the
     // one made from the name.
     o.value("host", [&dev] { return dev.hostname(); })
         .readOnly()
-        .label("Hostname in use")
-        .watch()
-        .ui("advanced");
+        .annotate(TESSER_META(label("Hostname in use").ui("advanced")))
+        .watch();
 
     // First: preferred while it has an address.
     eth_ = ethWanted_ ? dev.platform().ethernet : nullptr;
     if (ethWanted_ && !eth_) tesser::logWarning("tesserkit: no Ethernet on this chip");
     if (eth_) {
-        auto& e = o.object("ethernet").label("Ethernet").ui("card");
-        ethEnabledNode_ = &e.value("enabled", ethEnabled_).persist().label("Use Ethernet");
-        auto& es = e.object("status").label("Connection");
+        auto& e = o.object("ethernet").annotate(TESSER_META(label("Ethernet").ui("card")));
+        ethEnabledNode_ = &e.value("enabled", ethEnabled_).persist().annotate(TESSER_META(label("Use Ethernet")));
+        auto& es = e.object("status").annotate(TESSER_META(label("Connection")));
         ethStatus_ = &es;
         es.value("state", static_cast<const std::string&>(ethState_));
         // The state says it in words: the flags are for scripts.
-        es.value("link", static_cast<const bool&>(ethLink_)).label("Cable").ui("advanced");
-        es.value("connected", static_cast<const bool&>(ethOnline_)).ui("advanced");
-        es.value("ip", static_cast<const std::string&>(ethIp_)).label("Address").ui("visibleWhen", "connected=true");
-        es.value("speed", static_cast<const uint16_t&>(ethMbps_)).unit("Mbps").ui("visibleWhen", "link=true");
-        es.value("mac", static_cast<const std::string&>(ethMac_)).label("MAC").ui("advanced");
-        ethJoined_ = &e.event("joined").label("Joined").ui("toast", "ok").ui("hidden");
-        describeStatic(e, ethStatic_, &ethIpSettings_).ui("form").persist();
+        es.value("link", static_cast<const bool&>(ethLink_)).annotate(TESSER_META(label("Cable").ui("advanced")));
+        es.value("connected", static_cast<const bool&>(ethOnline_)).annotate(TESSER_META(ui("advanced")));
+        es.value("ip", static_cast<const std::string&>(ethIp_))
+            .annotate(TESSER_META(label("Address").ui("visibleWhen", "connected=true")));
+        es.value("speed", static_cast<const uint16_t&>(ethMbps_))
+            .annotate(TESSER_META(unit("Mbps").ui("visibleWhen", "link=true")));
+        es.value("mac", static_cast<const std::string&>(ethMac_)).annotate(TESSER_META(label("MAC").ui("advanced")));
+        ethJoined_ = &e.event("joined").annotate(TESSER_META(label("Joined").ui("toast", "ok").ui("hidden")));
+        describeStatic(e, ethStatic_, &ethIpSettings_).annotate(TESSER_META(ui("form"))).persist();
     }
 
-    auto& w = o.object("wifi").label("Wi-Fi").ui("card");
-    auto& st = w.object("status").label("Connection");
+    auto& w = o.object("wifi").annotate(TESSER_META(label("Wi-Fi").ui("card")));
+    auto& st = w.object("status").annotate(TESSER_META(label("Connection")));
     staStatus_ = &st;
     st.value("state", static_cast<const std::string&>(staState_));
     // The link's details mean nothing while the station is away (on
     // Ethernet, or not joined): only the state shows then.
-    st.value("connected", static_cast<const bool&>(linkUp_)).ui("advanced");
-    st.value("ssid", static_cast<const std::string&>(linkSsid_)).label("Network").ui("visibleWhen", "connected=true");
-    st.value("ip", static_cast<const std::string&>(linkIp_)).label("Address").ui("visibleWhen", "connected=true");
+    st.value("connected", static_cast<const bool&>(linkUp_)).annotate(TESSER_META(ui("advanced")));
+    st.value("ssid", static_cast<const std::string&>(linkSsid_))
+        .annotate(TESSER_META(label("Network").ui("visibleWhen", "connected=true")));
+    st.value("ip", static_cast<const std::string&>(linkIp_))
+        .annotate(TESSER_META(label("Address").ui("visibleWhen", "connected=true")));
     st.value("rssi", [this] {
           StaInfo i;
           return wifi_ && linkUp_ && wifi_->staInfo(i) ? i.rssi : int8_t(0);
       })
-        .label("Signal")
-        .unit("dBm")
-        .watch()
-        .ui("widget", "chart")
-        .ui("visibleWhen", "connected=true");
-    st.value("channel", static_cast<const uint8_t&>(linkChannel_)).ui("visibleWhen", "connected=true");
-    st.value("bssid", static_cast<const std::string&>(linkBssid_)).label("BSSID").ui("advanced");
+        .annotate(TESSER_META(label("Signal").unit("dBm").ui("widget", "chart").ui("visibleWhen", "connected=true")))
+        .watch();
+    st.value("channel", static_cast<const uint8_t&>(linkChannel_))
+        .annotate(TESSER_META(ui("visibleWhen", "connected=true")));
+    st.value("bssid", static_cast<const std::string&>(linkBssid_))
+        .annotate(TESSER_META(label("BSSID").ui("advanced")));
     // The driver's current maximum transmit power, whatever set it (the
     // factory default, or NowTP's live value: they are the same register).
     st.value("txPower", [this] { return wifi_ ? wifi_->txPower() : int8_t(0); })
-        .unit("dBm")
-        .label("Transmit power")
-        .ui("advanced");
+        .annotate(TESSER_META(unit("dBm").label("Transmit power").ui("advanced")));
     // For clients on the access point, which must follow the new address.
-    joined_ = &w.event("joined").label("Joined").ui("toast", "ok").ui("hidden");
-    failed_ = &w.event("failed").label("Couldn't join").ui("toast", "warn").ui("hidden");
+    joined_ = &w.event("joined").annotate(TESSER_META(label("Joined").ui("toast", "ok").ui("hidden")));
+    failed_ = &w.event("failed").annotate(TESSER_META(label("Couldn't join").ui("toast", "warn").ui("hidden")));
     // Fallback only with Ethernet: the station then keeps away while
     // Ethernet has a DHCP lease.
     if (eth_) {
         static const char* const kModeWithFallback[] = {"always", "never", "fallback"};
         staModeNode_ = &w.value("mode", staMode_, kModeWithFallback)
                             .persist()
-                            .label("Station")
-                            .ui("labels", "Always,Never,As a fallback to Ethernet");
+                            .annotate(TESSER_META(
+                                label("Station")
+                                .ui("labels", "Always,Never,As a fallback to Ethernet")));
     } else {
         if (staMode_ == StationMode::Fallback) staMode_ = StationMode::Always;
         static const char* const kModeOnOff[] = {"always", "never"};
-        staModeNode_ = &w.value("mode", staMode_, kModeOnOff).persist().label("Station").ui("labels", "On,Off");
+        staModeNode_ = &w.value("mode", staMode_, kModeOnOff).persist()
+                            .annotate(TESSER_META(label("Station").ui("labels", "On,Off")));
     }
 
     static const char* const kPowerSave[] = {"none", "min", "max"};
     powerSaveNode_ = &w.value("powerSave", powerSave_, kPowerSave)
                           .persist()
-                          .label("Power save")
-                          .ui("labels", "Off: lowest latency,Modem sleep,Maximum")
-                          .doc("With NowTp, the modem sleeps only while the station is connected, and frames arriving while it sleeps are lost: discovery announcements go missing and unicast frames fail after retries. The default is none for that reason")
-                          .ui("advanced");
+                          .annotate(TESSER_META(
+                              label("Power save")
+                              .ui("labels", "Off: lowest latency,Modem sleep,Maximum")
+                              .doc("With NowTp, the modem sleeps only while the station is connected, and frames arriving while it sleeps are lost: discovery announcements go missing and unicast frames fail after retries. The default is none for that reason")
+                              .ui("advanced")));
 
     networksNode_ = &w.list("networks", networks_)
                          .key("ssid")
@@ -427,44 +433,42 @@ void Network::describe(tesser::Object& o) {
                          .readAccess(Access::User)
                          .writeAccess(Access::Admin)
                          .persist()
-                         .label("Saved networks")
-                         .ui("suggest", "scan");
+                         .annotate(TESSER_META(label("Saved networks").ui("suggest", "scan")));
     // The last scan's access points, where a network's BSSID is picked
     // from (TesserUI's ui.options).
     apsNode_ = &w.list("accessPoints", apsScan_,
                        [](tesser::Object& e, ScanResult& r) {
-                           e.value("bssid", [&r] { return formatMac(r.bssid); }).label("BSSID");
-                           e.value("ssid", static_cast<const std::string&>(r.ssid)).label("Network");
+                           e.value("bssid", [&r] { return formatMac(r.bssid); })
+                               .annotate(TESSER_META(label("BSSID")));
+                           e.value("ssid", static_cast<const std::string&>(r.ssid))
+                               .annotate(TESSER_META(label("Network")));
                            e.value("channel", static_cast<const uint8_t&>(r.channel));
-                           e.value("rssi", static_cast<const int8_t&>(r.rssi)).unit("dBm").label("Signal");
+                           e.value("rssi", static_cast<const int8_t&>(r.rssi))
+                               .annotate(TESSER_META(unit("dBm").label("Signal")));
                        })
                     .key("bssid")
                     .readOnly()
                     .readAccess(Access::User)
-                    .label("Access points heard")
-                    .doc("By the last scan")
-                    .ui("advanced");
+                    .annotate(TESSER_META(label("Access points heard").doc("By the last scan").ui("advanced")));
     w.action("scan", [this](tesser::Call& call) {
          tesser::Pending p = call.defer();
          if (!p) return;
          scanWaiters_.push_back(std::move(p));
          scanWanted_ = true;
-     }).label("Scan");
+     }).annotate(TESSER_META(label("Scan")));
     // Cards of their own, like Wi-Fi: the access point is set up apart from
     // the station.
-    auto& ap = o.object("ap").label("Access point").ui("form").ui("card");
+    auto& ap = o.object("ap").annotate(TESSER_META(label("Access point").ui("form").ui("card")));
     static const char* const kApMode[] = {"always", "fallback", "never"};
     ap.value("mode", apMode_, kApMode)
         .persist()
-        .ui("labels", "Always,When offline,Never");
+        .annotate(TESSER_META(ui("labels", "Always,When offline,Never")));
     apSettings_.clear();
     apSettings_.add(dev_.secureGeneration());  // secure mode changes the password
     apSettings_.add(&ap.value("ssid", apSsid_)
                             .validate(limits::atMost<32>)
                             .persist()
-                            .label("Name")
-                            .ui("placeholder", "the hostname")
-                            .ui("perNode"));
+                            .annotate(TESSER_META(label("Name").ui("placeholder", "the hostname").ui("perNode"))));
     apSettings_.add(&ap.value("password", apPassword_)
                            .validate([](const std::string& v) {
                                return v.empty() || (v.size() >= 8 && v.size() <= 63)
@@ -473,35 +477,40 @@ void Network::describe(tesser::Object& o) {
                            })
                            .secret()
                            .persist()
-                           .ui("placeholder", "none: open, or securePassword in secure mode"));
+                           .annotate(TESSER_META(ui("placeholder", "none: open, or securePassword in secure mode"))));
     apSecretNode_ = &ap.value("securePassword", apSecret_)
                          .validate(limits::atMost<63>)
                          .readOnly()
                          .persist()
                          .backup(false)  // this device's
                          .readAccess(Access::Admin)
-                         .label("Password in secure mode")
-                         .doc("The access point's password while the device has an admin account and no password "
-                              "is set above: made once for this device, printed on the serial console when the "
-                              "access point comes up")
-                         .ui("perNode")
-                         .ui("advanced");
-    apSettings_.add(&ap.value("channel", apChannel_).range(1, 13).persist().ui("widget", "number"));
-    apSettings_.add(&ap.value("hidden", apHidden_).persist().ui("advanced"));
-    apSettings_.add(&ap.value("maxConnections", apMaxConnections_).range(1, 10).persist().ui("advanced"));
-    auto& as = ap.object("status").label("Status");
+                         .annotate(TESSER_META(
+                             label("Password in secure mode")
+                             .doc("The access point's password while the device has an admin account and no password "
+                                  "is set above: made once for this device, printed on the serial console when the "
+                                  "access point comes up")
+                             .ui("perNode")
+                             .ui("advanced")));
+    apSettings_.add(&ap.value("channel", apChannel_).annotate(TESSER_META(range(1, 13).ui("widget", "number"))).persist());
+    apSettings_.add(&ap.value("hidden", apHidden_).persist().annotate(TESSER_META(ui("advanced"))));
+    apSettings_.add(&ap.value("maxConnections", apMaxConnections_).annotate(TESSER_META(range(1, 10).ui("advanced"))).persist());
+    auto& as = ap.object("status").annotate(TESSER_META(label("Status")));
     apStatus_ = &as;
     as.value("active", static_cast<const bool&>(apUp_));
-    as.value("ip", static_cast<const std::string&>(apIp_)).label("Address").ui("visibleWhen", "active=true");
-    as.value("clients", static_cast<const int32_t&>(apClients_)).ui("visibleWhen", "active=true");
+    as.value("ip", static_cast<const std::string&>(apIp_))
+        .annotate(TESSER_META(label("Address").ui("visibleWhen", "active=true")));
+    as.value("clients", static_cast<const int32_t&>(apClients_))
+        .annotate(TESSER_META(ui("visibleWhen", "active=true")));
     as.value("channel", [this]() -> uint32_t { return !apUp_ ? 0 : linkUp_ && linkChannel_ ? linkChannel_ : apStartedOn_; })
-        .doc("The channel it runs on: the station's while joined, else the channel lock's, else where a saved "
-             "network was heard, else the channel set above")
-        .ui("visibleWhen", "active=true");
+        .annotate(TESSER_META(
+            doc("The channel it runs on: the station's while joined, else the channel lock's, else where a saved "
+                "network was heard, else the channel set above")
+            .ui("visibleWhen", "active=true")));
     static const char* const kOverride[] = {"none", "open", "closed"};
     as.value("override", [this] { return apOverride_; }, kOverride)
-        .doc("Opened or closed for a while by the board's button, whatever the mode")
-        .ui("visibleWhen", "override!=none");
+        .annotate(TESSER_META(
+            doc("Opened or closed for a while by the board's button, whatever the mode")
+            .ui("visibleWhen", "override!=none")));
 
     Platform& p = dev.platform();
 #if defined(TESSERKIT_MDNS_LIGHT)
@@ -510,9 +519,10 @@ void Network::describe(tesser::Object& o) {
     if (!p.mdns) p.mdns = espMdns();
 #endif
     mdnsService_ = p.mdns;
-    if (mdnsService_) mdnsNode_ = &o.value("mdns", mdns_).persist().label("mDNS").ui("advanced");
+    if (mdnsService_) mdnsNode_ = &o.value("mdns", mdns_).persist()
+                                       .annotate(TESSER_META(label("mDNS").ui("advanced")));
     // One line for System's index (ui.summary): the cards say it in detail.
-    o.value("connection", [this] { return connection(); }).watch().ui("hidden");
+    o.value("connection", [this] { return connection(); }).watch().annotate(TESSER_META(ui("hidden")));
 }
 
 // "channel 6", or "channel 6, not 1" when a channel lock wanted another (a

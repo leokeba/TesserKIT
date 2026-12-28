@@ -363,82 +363,92 @@ nowtp::TimeSync* NetworkClock::core() {
 }
 
 void NetworkClock::describe(tesser::Object& o) {
-    o.label("Network time")
+    o.annotate(TESSER_META(
+        label("Network time")
         .ui("group", "Nodes")
         .ui("icon", "clock")
         .doc("A clock shared by the nodes over UDP and NowTP, the reference node's: writes and timelines "
-             "played at the same instant on each")
+             "played at the same instant on each")))
         .writeAccess(tesser::Access::Admin);
     referenceNode_ = &o.value("reference", reference_)
                           .validate(checkReference)
                           .persist()
-                          .label("Reference")
-                          .doc("auto: the nodes elect one among themselves; this: this node's clock (an "
-                               "ensemble's master); or the MAC of the device to follow")
-                          // "this" applied to all would make every node the reference.
-                          .ui("perNode");
+                          .annotate(TESSER_META(
+                              label("Reference")
+                              .doc("auto: the nodes elect one among themselves; this: this node's clock (an "
+                                   "ensemble's master); or the MAC of the device to follow")
+                              // "this" applied to all would make every node the reference.
+                              .ui("perNode")));
     carriersNode_ = &o.value("carriers", carriers_)
                          .validate(checkCarriers)
                          .persist()
-                         .label("Carriers")
-                         .doc("What may carry it, in order of preference: udp (Ethernet or Wi-Fi), nowtp. A "
-                              "carrier left out isn't used")
-                         .ui("advanced");
+                         .annotate(TESSER_META(
+                             label("Carriers")
+                             .doc("What may carry it, in order of preference: udp (Ethernet or Wi-Fi), nowtp. A "
+                                  "carrier left out isn't used")
+                             .ui("advanced")));
     intervalNode_ = &o.value("interval", interval_)
-                         .range(1, 600)
-                         .unit("s")
-                         .persist()
-                         .label("Interval")
-                         .doc("Between synchronization rounds, once synchronized")
-                         .ui("advanced");
+                         .annotate(TESSER_META(
+                             range(1, 600)
+                             .unit("s")
+                             .label("Interval")
+                             .doc("Between synchronization rounds, once synchronized")
+                             .ui("advanced")))
+                         .persist();
     o.value("late", late_)
-        .range(0, kMaxLateMs)
-        .unit("ms")
-        .persist()
-        .label("Late timed writes")
-        .doc("How late a timed write may come and still be applied; later, it is dropped (the next one "
-             "repairs the state)")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            range(0, kMaxLateMs)
+            .unit("ms")
+            .label("Late timed writes")
+            .doc("How late a timed write may come and still be applied; later, it is dropped (the next one "
+                 "repairs the state)")
+            .ui("advanced")))
+        .persist();
 
-    auto& s = o.object("status").label("Status");
+    auto& s = o.object("status").annotate(TESSER_META(label("Status")));
     statusNode_ = &s;
-    s.value("synced", [this] { return status_.synced; }).label("Synchronized");
-    s.value("isReference", [this] { return status_.isReference; }).label("This node is the reference");
+    s.value("synced", [this] { return status_.synced; }).annotate(TESSER_META(label("Synchronized")));
+    s.value("isReference", [this] { return status_.isReference; })
+        .annotate(TESSER_META(label("This node is the reference")));
     s.value("source", [this] { return status_.source; })
-        .label("Reference node")
-        .doc("The MAC of the device whose clock is the network time");
+        .annotate(TESSER_META(label("Reference node").doc("The MAC of the device whose clock is the network time")));
     s.value("carrier", [this] { return status_.carrier; })
-        .label("Over")
-        .doc("The carrier its last round went by: udp or nowtp");
+        .annotate(TESSER_META(label("Over").doc("The carrier its last round went by: udp or nowtp")));
     s.value("offset", [this] { return status_.offsetUs; })
-        .unit("µs")
-        .label("Offset")
-        .doc("Network time minus this node's clock")
-        .ui("advanced");
+        .annotate(TESSER_META(unit("µs").label("Offset").doc("Network time minus this node's clock").ui("advanced")));
     s.value("roundTrip", [this] { return status_.roundTripUs; })
-        .unit("µs")
-        .label("Round trip")
-        .doc("The shortest of the last round's exchanges with the reference")
-        .ui("advanced");
-    s.value("drift", [this] { return status_.driftPpm; }).unit("ppm").label("Drift").ui("advanced");
+        .annotate(TESSER_META(
+            unit("µs")
+            .label("Round trip")
+            .doc("The shortest of the last round's exchanges with the reference")
+            .ui("advanced")));
+    s.value("drift", [this] { return status_.driftPpm; })
+        .annotate(TESSER_META(unit("ppm").label("Drift").ui("advanced")));
     s.value("rounds", [this] { return status_.rounds; })
-        .label("Rounds")
-        .doc("Synchronization rounds with the current reference")
-        .ui("advanced");
-    s.value("age", [this] { return status_.ageMs; }).unit("ms").label("Last round").ui("advanced");
-    s.value("error", [this] { return status_.error; }).ui("style", "warning").ui("visibleWhen", "error!=");
+        .annotate(TESSER_META(
+            label("Rounds")
+            .doc("Synchronization rounds with the current reference")
+            .ui("advanced")));
+    s.value("age", [this] { return status_.ageMs; })
+        .annotate(TESSER_META(unit("ms").label("Last round").ui("advanced")));
+    s.value("error", [this] { return status_.error; })
+        .annotate(TESSER_META(ui("style", "warning").ui("visibleWhen", "error!=")));
 
-    auto& w = o.object("writes").label("Timed writes").ui("advanced");
+    auto& w = o.object("writes").annotate(TESSER_META(label("Timed writes").ui("advanced")));
     writesNode_ = &w;
-    w.value("queued", [this] { return writes().queued; }).label("Waiting");
-    w.value("applied", [this] { return writes().applied; }).label("Applied");
-    w.value("late", [this] { return writes().late; }).label("Late").doc("Came after their time: dropped");
-    w.value("busy", [this] { return writes().busy; }).label("Refused").doc("The queue was full");
-    w.value("failed", [this] { return writes().failed; }).label("Failed").doc("Refused when applied");
+    w.value("queued", [this] { return writes().queued; }).annotate(TESSER_META(label("Waiting")));
+    w.value("applied", [this] { return writes().applied; }).annotate(TESSER_META(label("Applied")));
+    w.value("late", [this] { return writes().late; })
+        .annotate(TESSER_META(label("Late").doc("Came after their time: dropped")));
+    w.value("busy", [this] { return writes().busy; })
+        .annotate(TESSER_META(label("Refused").doc("The queue was full")));
+    w.value("failed", [this] { return writes().failed; })
+        .annotate(TESSER_META(label("Failed").doc("Refused when applied")));
     w.value("lateMax", [this] { return writes().lateMaxUs; })
-        .unit("µs")
-        .label("Latest")
-        .doc("The most an applied write was late: the API lock held it, or the task woke late");
+        .annotate(TESSER_META(
+            unit("µs")
+            .label("Latest")
+            .doc("The most an applied write was late: the API lock held it, or the task woke late")));
 }
 
 void NetworkClock::loaded() {

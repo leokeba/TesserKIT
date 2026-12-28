@@ -133,7 +133,12 @@ std::string Mqtt::topic(const std::string& path) const {
 }
 
 void Mqtt::describe(tesser::Object& o) {
-    o.label("MQTT").ui("icon", "link").ui("group", "Integrations").ui("summary", "status/connected").doc("Publishes parts of the tree to a broker, and takes writes from it").writeAccess(Access::Admin);
+    o.annotate(TESSER_META(
+        label("MQTT")
+        .ui("icon", "link")
+        .ui("group", "Integrations")
+        .ui("summary", "status/connected")
+        .doc("Publishes parts of the tree to a broker, and takes writes from it"))).writeAccess(Access::Admin);
     settings_.clear();
     settings_.add(&o.value("enabled", enabled_).persist());
     settings_.add(&o.value("uri", uri_)
@@ -145,26 +150,29 @@ void Mqtt::describe(tesser::Object& o) {
                            return limits::length<limits::kUri>(v);
                        })
                        .persist()
-                       .label("Broker")
+                       .annotate(TESSER_META(label("Broker")))
                        .ui("placeholder", "mqtt://broker.local:1883"));
     settings_.add(
-        &o.value("user", user_).validate(limits::atMost<limits::kSecret>).persist().label("User name"));
+        &o.value("user", user_).validate(limits::atMost<limits::kSecret>).persist()
+            .annotate(TESSER_META(label("User name"))));
     settings_.add(
         &o.value("password", password_).validate(limits::atMost<limits::kLongSecret>).secret().persist());
     settings_.add(&o.value("clientId", clientId_)
                        .validate(limits::atMost<limits::kSecret>)
                        .persist()
-                       .label("Client ID")
-                       .ui("placeholder", "the hostname")
-                       .ui("perNode")
-                       .ui("advanced"));
+                       .annotate(TESSER_META(
+                           label("Client ID")
+                           .ui("placeholder", "the hostname")
+                           .ui("perNode")
+                           .ui("advanced"))));
     settings_.add(&o.value("prefix", prefix_)
                        .validate(topicPart)
                        .persist()
-                       .label("Topic prefix")
-                       .ui("placeholder", "tesser/<hostname>")
-                       .ui("perNode")
-                       .ui("advanced"));
+                       .annotate(TESSER_META(
+                           label("Topic prefix")
+                           .ui("placeholder", "tesser/<hostname>")
+                           .ui("perNode")
+                           .ui("advanced"))));
     publishNode_ = &o.list("publish", publish_,
                            [this](tesser::Object& e, MqttPublish& p) {
                                e.value("path", p.path)
@@ -176,19 +184,21 @@ void Mqtt::describe(tesser::Object& o) {
                                                   ? Check::ok()
                                                   : Check::fail(Status::NotFound, "no such node");
                                    })
-                                   .ui("placeholder", "/sys/status");
-                               e.value("interval", p.interval).range(0, 86400000).unit("ms");
+                                   .annotate(TESSER_META(ui("placeholder", "/sys/status")));
+                               e.value("interval", p.interval).annotate(TESSER_META(range(0, 86400000).unit("ms")));
                            })
                         .maxSize(kMaxPublish)
                         .persist()
-                        .label("Published")
-                        .doc("Subtrees published as retained topics, one per leaf, at most once per interval");
+                        .annotate(TESSER_META(
+                            label("Published")
+                            .doc("Subtrees published as retained topics, one per leaf, at most once per interval")));
     discoverySettings_.clear();
 #if !defined(TESSERKIT_NO_HOME_ASSISTANT)
     discoverySettings_.add(&o.value("homeAssistant", homeAssistant_)
                                 .persist()
-                                .label("Home Assistant")
-                                .doc("Announces the published values and actions to Home Assistant (MQTT discovery)"));
+                                .annotate(TESSER_META(
+                                    label("Home Assistant")
+                                    .doc("Announces the published values and actions to Home Assistant (MQTT discovery)"))));
     discoverySettings_.add(&o.value("discoveryPrefix", discoveryPrefix_)
                                 .validate([](const std::string& v) {
                                     return v.empty() ? Check::fail(Status::InvalidValue, "empty")
@@ -196,28 +206,33 @@ void Mqtt::describe(tesser::Object& o) {
                                                                                 : topicPart(v);
                                 })
                                 .persist()
-                                .label("Discovery prefix")
-                                .ui("visibleWhen", "homeAssistant=true")
-                                .ui("advanced"));
+                                .annotate(TESSER_META(
+                                    label("Discovery prefix")
+                                    .ui("visibleWhen", "homeAssistant=true")
+                                    .ui("advanced"))));
     discoverySettings_.add(publishNode_);
 #endif
-    auto& s = o.object("status").label("Status");
+    auto& s = o.object("status").annotate(TESSER_META(label("Status")));
     status_ = &s;
     s.value("connected", static_cast<const bool&>(connected_));
-    s.value("error", static_cast<const std::string&>(error_)).label("Last error");
-    s.value("published", static_cast<const uint32_t&>(published_)).label("Messages published").watch();
-    s.value("dropped", static_cast<const uint32_t&>(dropped_)).label("Messages dropped").watch().ui("advanced");
+    s.value("error", static_cast<const std::string&>(error_)).annotate(TESSER_META(label("Last error")));
+    s.value("published", static_cast<const uint32_t&>(published_))
+        .annotate(TESSER_META(label("Messages published"))).watch();
+    s.value("dropped", static_cast<const uint32_t&>(dropped_))
+        .annotate(TESSER_META(label("Messages dropped").ui("advanced"))).watch();
     s.value("missed", static_cast<const uint32_t&>(missed_))
-        .label("Commands missed")
-        .doc("Received while the device's queue was full, and dropped")
-        .watch()
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Commands missed")
+            .doc("Received while the device's queue was full, and dropped")
+            .ui("advanced")))
+        .watch();
 #if !defined(TESSERKIT_NO_HOME_ASSISTANT)
     entitiesNode_ = &s.value("entities", static_cast<const uint32_t&>(entities_))
-                         .label("Home Assistant entities")
-                         .ui("visibleWhen", "../homeAssistant=true");
+                         .annotate(TESSER_META(
+                             label("Home Assistant entities")
+                             .ui("visibleWhen", "../homeAssistant=true")));
 #endif
-    lost_ = &o.event("lost").label("Connection lost").ui("toast", "warn").ui("hidden");
+    lost_ = &o.event("lost").annotate(TESSER_META(label("Connection lost").ui("toast", "warn").ui("hidden")));
 }
 
 void Mqtt::start() {

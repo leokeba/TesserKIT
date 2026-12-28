@@ -92,7 +92,8 @@ std::string DmxService::mapped(const DmxMapping& m, const uint8_t* dmx, size_t l
 void DmxService::describeDmx(tesser::Object& o, const char* universeDoc) {
     o.writeAccess(Access::Admin);
     o.value("enabled", enabled_).persist();
-    universeNode_ = &o.value("universe", universe_).range(first_, last_).doc(universeDoc).persist().ui("widget", "number");
+    universeNode_ = &o.value("universe", universe_).range(first_, last_).doc(universeDoc).persist()
+                         .annotate(TESSER_META(ui("widget", "number")));
     mappingsNode_ =
         &o.list("mappings", mappings_,
                 [this](tesser::Object& e, DmxMapping& m) {
@@ -105,28 +106,35 @@ void DmxService::describeDmx(tesser::Object& o, const char* universeDoc) {
                                        ? Check::ok()
                                        : Check::fail(Status::NotFound, "no such node");
                         })
-                        .ui("placeholder", "/lamp/brightness");
-                    e.value("coarse", m.coarse).range(0, 512).label("Channel").doc("1 to 512; 0: unused");
-                    e.value("fine", m.fine).range(0, 512).label("Fine channel").doc("The low byte's channel; 0: 8 bits");
+                        .annotate(TESSER_META(ui("placeholder", "/lamp/brightness")));
+                    e.value("coarse", m.coarse)
+                        .annotate(TESSER_META(range(0, 512).label("Channel").doc("1 to 512; 0: unused")));
+                    e.value("fine", m.fine)
+                        .annotate(TESSER_META(
+                            range(0, 512)
+                            .label("Fine channel")
+                            .doc("The low byte's channel; 0: 8 bits")));
                     e.value("min", m.min);
                     e.value("max", m.max);
                     e.value("threshold", m.threshold)
-                        .range(0, 255)
-                        .label("Gate")
-                        .doc("1 to 255: writes true while the channel is at or above it; 0: a value from min to max")
-                        .ui("advanced");
+                        .annotate(TESSER_META(
+                            range(0, 255)
+                            .label("Gate")
+                            .doc("1 to 255: writes true while the channel is at or above it; 0: a value from min to max")
+                            .ui("advanced")));
                 })
              .maxSize(kMaxMappings)
              .persist()
-             .doc("Each mapping writes its channels to a node when they change");
-    auto& s = o.object("status").label("Status");
+             .annotate(TESSER_META(doc("Each mapping writes its channels to a node when they change")));
+    auto& s = o.object("status").annotate(TESSER_META(label("Status")));
     status_ = &s;
-    s.value("packets", static_cast<const uint32_t&>(shown_.packets)).label("DMX packets").watch();
-    s.value("universe", static_cast<const uint16_t&>(shown_.universe)).label("Last universe").watch();
+    s.value("packets", static_cast<const uint32_t&>(shown_.packets))
+        .annotate(TESSER_META(label("DMX packets"))).watch();
+    s.value("universe", static_cast<const uint16_t&>(shown_.universe))
+        .annotate(TESSER_META(label("Last universe"))).watch();
     s.value("received", static_cast<const bool&>(shown_.received))
-        .doc("A frame of this universe arrived since the start")
-        .watch()
-        .ui("hidden");
+        .annotate(TESSER_META(doc("A frame of this universe arrived since the start").ui("hidden")))
+        .watch();
     s.value("age",
             [this]() -> int32_t {
                 if (!shown_.received) return -1;
@@ -134,18 +142,20 @@ void DmxService::describeDmx(tesser::Object& o, const char* universeDoc) {
                 int32_t ms = static_cast<int32_t>(nowMs_ - shown_.frameMs);
                 return ms > 0 ? ms / 1000 : 0;
             })
-        .label("Last frame")
-        .unit("s")
-        .doc("Seconds since a frame of this universe; -1: none yet")
-        .watch()
-        .ui("visibleWhen", "received=true");
+        .annotate(TESSER_META(
+            label("Last frame")
+            .unit("s")
+            .doc("Seconds since a frame of this universe; -1: none yet")
+            .ui("visibleWhen", "received=true")))
+        .watch();
     s.value("sequenceErrors", static_cast<const uint32_t&>(shown_.sequenceErrors))
-        .label("Sequence errors")
-        .doc("Frames whose sequence number didn't follow their sender's previous frame: lost or reordered on the way")
-        .watch()
-        .ui("advanced");
-    s.value("error", static_cast<const std::string&>(error_)).label("Last error");
-    refused_ = &o.event("refused").label("Write refused").ui("toast", "warn").ui("hidden");
+        .annotate(TESSER_META(
+            label("Sequence errors")
+            .doc("Frames whose sequence number didn't follow their sender's previous frame: lost or reordered on the way")
+            .ui("advanced")))
+        .watch();
+    s.value("error", static_cast<const std::string&>(error_)).annotate(TESSER_META(label("Last error")));
+    refused_ = &o.event("refused").annotate(TESSER_META(label("Write refused").ui("toast", "warn").ui("hidden")));
 }
 
 void DmxService::start() {

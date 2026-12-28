@@ -70,35 +70,41 @@ Firmware& Firmware::peerUpdates() {
 
 void Firmware::PeerUpdates::describe(tesser::Object& parent) {
     auto& o = parent.object("peers")
-                  .label("Update nodes nearby")
-                  .doc("Sends this firmware to the nodes nearby that run the same one (project and variant) at an "
-                       "older version, one after the other")
+                  .annotate(TESSER_META(
+                      label("Update nodes nearby")
+                      .doc("Sends this firmware to the nodes nearby that run the same one (project and variant) at an "
+                           "older version, one after the other")))
                   .readAccess(Access::Admin);
     o.action("update", [this](const std::string& name) { return update(name); })
-        .label("Update")
-        .writeAccess(Access::Admin)
-        .ui("placeholder", "every node, or one by name")
-        .ui("confirm", "Send this firmware to the nodes nearby that run the same one? Each restarts once updated.");
-    o.action("cancel", [this] { cancel(); }).label("Cancel").writeAccess(Access::Admin).ui("visibleWhen", "busy=true");
-    o.value("busy", [this] { return step_ != Step::Idle; }).ui("hidden");
-    stateNode_ = &o.value("state", static_cast<const std::string&>(state_)).label("State");
+        .annotate(TESSER_META(
+            label("Update")
+            .ui("placeholder", "every node, or one by name")
+            .ui("confirm", "Send this firmware to the nodes nearby that run the same one? Each restarts once updated.")))
+        .writeAccess(Access::Admin);
+    o.action("cancel", [this] { cancel(); })
+        .annotate(TESSER_META(label("Cancel").ui("visibleWhen", "busy=true"))).writeAccess(Access::Admin);
+    o.value("busy", [this] { return step_ != Step::Idle; }).annotate(TESSER_META(ui("hidden")));
+    stateNode_ = &o.value("state", static_cast<const std::string&>(state_)).annotate(TESSER_META(label("State")));
     progressNode_ = &o.value("progress", static_cast<const int32_t&>(progress_))
-                         .range(0, 100)
-                         .unit("%")
-                         .ui("widget", "bar")
-                         .ui("visibleWhen", "busy=true");
+                         .annotate(TESSER_META(
+                             range(0, 100)
+                             .unit("%")
+                             .ui("widget", "bar")
+                             .ui("visibleWhen", "busy=true")));
     nodesNode_ = &o.list("nodes", entries_,
                          [](tesser::Object& e, Entry& n) {
-                             e.value("node", static_cast<const std::string&>(n.node)).label("Node");
+                             e.value("node", static_cast<const std::string&>(n.node))
+                                 .annotate(TESSER_META(label("Node")));
                              e.value("project", static_cast<const std::string&>(n.project));
                              e.value("version", static_cast<const std::string&>(n.version));
                              e.value("result", static_cast<const std::string&>(n.result));
                          })
                       .key("node")
                       .readOnly()
-                      .label("Last update")
-                      .doc("The nodes of the last update, and what became of each");
-    finished_ = &o.event("finished").label("Nodes updated").ui("toast", "info").ui("hidden");
+                      .annotate(TESSER_META(
+                          label("Last update")
+                          .doc("The nodes of the last update, and what became of each")));
+    finished_ = &o.event("finished").annotate(TESSER_META(label("Nodes updated").ui("toast", "info").ui("hidden")));
 }
 
 tesser::Object* Firmware::PeerUpdates::peers() const {

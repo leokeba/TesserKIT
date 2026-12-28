@@ -121,35 +121,42 @@ std::string namesOf(const std::vector<RemoteNode::Route>& routes) {
 
 void describe(tesser::Object& o, PeerSettings& s) {
     o.value("id", s.id)
-        .label("Device")
-        .doc("Its station MAC, as /peers shows it (id)")
+        .annotate(TESSER_META(
+            label("Device")
+            .doc("Its station MAC, as /peers shows it (id)")
+            .ui("placeholder", "10521c75f37c")))
         .validate([](const std::string& v) {
             PeerAddress a;
             return parseId(v, a) ? Check::ok() : Check::fail(Status::InvalidValue, "a MAC: 12 hex digits");
-        })
-        .ui("placeholder", "10521c75f37c");
-    o.value("name", s.name).validate(limits::atMost<limits::kName>).doc("Its name under /peers when declared by address").ui("placeholder", "from the id");
-    o.value("order", s.order).label("Routes").validate(checkOrder).ui("placeholder", "the default");
+        });
+    o.value("name", s.name).validate(limits::atMost<limits::kName>)
+        .annotate(TESSER_META(
+            doc("Its name under /peers when declared by address")
+            .ui("placeholder", "from the id")));
+    o.value("order", s.order)
+        .annotate(TESSER_META(label("Routes").ui("placeholder", "the default"))).validate(checkOrder);
     o.value("address", s.address)
-        .doc("Reached over UDP at this address even when it isn't discovered (another subnet)")
+        .annotate(TESSER_META(
+            doc("Reached over UDP at this address even when it isn't discovered (another subnet)")
+            .ui("placeholder", "discovered")))
         .validate([](const std::string& v) {
             PeerAddress a;
             return v.empty() || tesser::parseUdpAddress(v, kAddressPort, a)
                        ? Check::ok()
                        : Check::fail(Status::InvalidValue, "an IPv4 address, with a port or not");
-        })
-        .ui("placeholder", "discovered");
+        });
     o.value("user", s.user)
         .validate(limits::atMost<limits::kName>)
-        .label("Account")
-        .doc("This device's account on that node; empty: the account of every node")
-        .ui("placeholder", "the default");
+        .annotate(TESSER_META(
+            label("Account")
+            .doc("This device's account on that node; empty: the account of every node")
+            .ui("placeholder", "the default")));
     // Not in backups: a backup would clone the fleet's password.
     o.value("password", s.password).validate(limits::atMost<limits::kSecret>).secret().backup(false);
 }
 
 void describe(tesser::Object& o, PeerAccount& a) {
-    o.value("name", a.name).validate(limits::atMost<limits::kName>).ui("placeholder", "none");
+    o.value("name", a.name).validate(limits::atMost<limits::kName>).annotate(TESSER_META(ui("placeholder", "none")));
     o.value("password", a.password).validate(limits::atMost<limits::kSecret>).secret().backup(false);
 }
 
@@ -207,80 +214,91 @@ Peers& Peers::grace(uint32_t ms) {
 }
 
 tesser::Object& Peers::nodes() {
-    if (!peers_) peers_ = &dev_.api().object("peers").label("Nodes nearby").ui("icon", "target");
+    if (!peers_) peers_ = &dev_.api().object("peers")
+                               .annotate(TESSER_META(label("Nodes nearby").ui("icon", "target")));
     return *peers_;
 }
 
 void Peers::describe(tesser::Object& o) {
-    o.label("Nodes")
+    o.annotate(TESSER_META(
+        label("Nodes")
         .ui("group", "Nodes")
         .ui("icon", "target")
-        .doc("How this device reaches the nodes under /peers: over UDP, NowTP, or both in order")
+        .doc("How this device reaches the nodes under /peers: over UDP, NowTP, or both in order")))
         .writeAccess(Access::Admin);
     groupNode_ = &o.value("group", group_)
                       .validate(checkGroup)
                       .persist()
-                      .label("Group")
-                      .doc("Only nodes advertising one of these groups are mounted under /peers (\"ballet\", or "
-                           "\"ballet,fluante\"), besides the devices in Settings per node; this device advertises "
-                           "them. Empty: every node. A filter, not security: any node can claim a group")
-                      .ui("placeholder", "every node");
+                      .annotate(TESSER_META(
+                          label("Group")
+                          .doc("Only nodes advertising one of these groups are mounted under /peers (\"ballet\", or "
+                               "\"ballet,fluante\"), besides the devices in Settings per node; this device advertises "
+                               "them. Empty: every node. A filter, not security: any node can claim a group")
+                          .ui("placeholder", "every node")));
     orderNode_ = &o.value("order", order_)
                       .validate(checkOrder)
                       .persist()
-                      .label("Routes")
-                      .doc("The routes tried for each node, in order, the next one when a node is lost on one: "
-                           "udp/ethernet, udp/wifi, udp/ap, udp (any of these), udp/tunnel (Tailscale, else last), nowtp")
-                      .ui("placeholder", "in the order the nodes were found");
+                      .annotate(TESSER_META(
+                          label("Routes")
+                          .doc("The routes tried for each node, in order, the next one when a node is lost on one: "
+                               "udp/ethernet, udp/wifi, udp/ap, udp (any of these), udp/tunnel (Tailscale, else last), nowtp")
+                          .ui("placeholder", "in the order the nodes were found")));
     probeNode_ = &o.value("probe", probeMs_)
-                      .range(0, kMaxGraceMs)
-                      .persist()
-                      .unit("ms")
-                      .label("Probe a lost node after")
-                      .doc("How soon a route that lost its node asks whether it answers again, the wait doubling "
-                           "after each try up to a minute. Shorter than the nodes' grace, a master's writes resume "
-                           "before they undo them. 0: never")
-                      .ui("advanced");
+                      .annotate(TESSER_META(
+                          range(0, kMaxGraceMs)
+                          .unit("ms")
+                          .label("Probe a lost node after")
+                          .doc("How soon a route that lost its node asks whether it answers again, the wait doubling "
+                               "after each try up to a minute. Shorter than the nodes' grace, a master's writes resume "
+                               "before they undo them. 0: never")
+                          .ui("advanced")))
+                      .persist();
     o.value("grace", graceMs_)
-                      .range(0, kMaxGraceMs)
-                      .persist()
-                      .unit("ms")
-                      .label("Grace when lost")
-                      .doc("How long a device lost from every route may be away before what it wrote here is "
-                           "undone; back within it, nothing happens. A goodbye or a restart is undone at once")
-                      .ui("advanced");
+                      .annotate(TESSER_META(
+                          range(0, kMaxGraceMs)
+                          .unit("ms")
+                          .label("Grace when lost")
+                          .doc("How long a device lost from every route may be away before what it wrote here is "
+                               "undone; back within it, nothing happens. A goodbye or a restart is undone at once")
+                          .ui("advanced")))
+                      .persist();
     accountNode_ = &o.mount("account", account_)
                         .persist()
-                        .label("Account on the nodes")
-                        .doc("The account this device signs in with on the nodes that have accounts. Without one, it has their "
-                             "level for nodes")
-                        .ui("form");
+                        .annotate(TESSER_META(
+                            label("Account on the nodes")
+                            .doc("The account this device signs in with on the nodes that have accounts. Without one, it has their "
+                                 "level for nodes")
+                            .ui("form")));
     settingsNode_ =
-        &o.list("nodes", settings_).key("id").maxSize(kMaxNodes).persist().label("Settings per node").ui("advanced");
+        &o.list("nodes", settings_).key("id").maxSize(kMaxNodes).persist()
+            .annotate(TESSER_META(label("Settings per node").ui("advanced")));
     statusNode_ = &o.list("status", states_,
                           [](tesser::Object& e, State& s) {
-                              e.value("id", static_cast<const std::string&>(s.id)).label("Device");
+                              e.value("id", static_cast<const std::string&>(s.id))
+                                  .annotate(TESSER_META(label("Device")));
                               e.value("name", static_cast<const std::string&>(s.name));
                               e.value("online", static_cast<const bool&>(s.online));
-                              e.value("route", static_cast<const std::string&>(s.route)).label("Over");
+                              e.value("route", static_cast<const std::string&>(s.route))
+                                  .annotate(TESSER_META(label("Over")));
                               e.value("routes", static_cast<const std::string&>(s.routes))
-                                  .label("Routes")
-                                  .doc("Every route to it, in the order tried; \"(offline)\" after one that lost it");
-                              e.value("rtt", static_cast<const uint32_t&>(s.rtt)).unit("ms").label("Round trip");
+                                  .annotate(TESSER_META(
+                                      label("Routes")
+                                      .doc("Every route to it, in the order tried; \"(offline)\" after one that lost it")));
+                              e.value("rtt", static_cast<const uint32_t&>(s.rtt))
+                                  .annotate(TESSER_META(unit("ms").label("Round trip")));
                               e.value("heard", static_cast<const int32_t&>(s.heard))
-                                  .unit("s")
-                                  .label("Last heard")
-                                  .doc("Seconds ago; -1: never");
+                                  .annotate(TESSER_META(unit("s").label("Last heard").doc("Seconds ago; -1: never")));
                               e.value("access", static_cast<const std::string&>(s.access))
-                                  .doc("The level the node grants this device's token");
-                              e.value("signIn", static_cast<const std::string&>(s.signIn)).label("Sign-in");
+                                  .annotate(TESSER_META(doc("The level the node grants this device's token")));
+                              e.value("signIn", static_cast<const std::string&>(s.signIn))
+                                  .annotate(TESSER_META(label("Sign-in")));
                           })
                        .key("id")
                        .maxSize(kMaxNodes)
                        .readOnly()
-                       .label("Nodes");
-    lostEvent_ = &o.event("lost").label("Lost").ui("toast", "warn").ui("hidden");
-    reachedEvent_ = &o.event("reached").label("Reached").ui("toast", "info").ui("hidden");
+                       .annotate(TESSER_META(label("Nodes")));
+    lostEvent_ = &o.event("lost").annotate(TESSER_META(label("Lost").ui("toast", "warn").ui("hidden")));
+    reachedEvent_ = &o.event("reached").annotate(TESSER_META(label("Reached").ui("toast", "info").ui("hidden")));
 }
 
 void Peers::start() {

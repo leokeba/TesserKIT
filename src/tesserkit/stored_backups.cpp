@@ -145,15 +145,16 @@ void StoredBackups::describe(tesser::Object& o) {
                  refresh();
                  call.reply(saved);
              })
-        .label("Store on the device")
-        .doc("Keeps the settings in the device's files, under this name (empty: the date)");
+        .annotate(TESSER_META(
+            label("Store on the device")
+            .doc("Keeps the settings in the device's files, under this name (empty: the date)")));
     node_ = &o.list("stored", stored_,
                     [this](tesser::Object& e, FileEntry& f) {
                         // The element is temporary: handlers keep copies.
                         std::string file = path(f.name);
                         e.value("name", f.name);
-                        e.value("size", f.size).unit("B");
-                        e.value("saved", f.modified).ui("format", "datetime").ui("advanced");
+                        e.value("size", f.size).annotate(TESSER_META(unit("B")));
+                        e.value("saved", f.modified).annotate(TESSER_META(ui("format", "datetime").ui("advanced")));
                         e.file("content")
                             .download([this, file, name = f.name](tesser::FileRequest& r) {
                                 auto src = files_.source(file, r);
@@ -161,7 +162,7 @@ void StoredBackups::describe(tesser::Object& o) {
                                 return src;
                             })
                             .contentType("application/json")
-                            .label("Download");
+                            .annotate(TESSER_META(label("Download")));
                         e.action("restore", [this, file](tesser::Call& call) {
                              std::string text;
                              tesser::Reservation held;
@@ -172,18 +173,18 @@ void StoredBackups::describe(tesser::Object& o) {
                              c = backup_.restore(text, skipped, restart);
                              if (!c.isOk()) return call.fail(c.status, c.message);
                              call.replyWith([&](tesser::JsonWriter& w) { backup_.writeResult(w, skipped, restart); });
-                         }).ui("confirm", "Replace the settings with this backup?");
+                         }).annotate(TESSER_META(ui("confirm", "Replace the settings with this backup?")));
                         e.action("delete", [this, file] {
                              Check c = files_.remove(file);
                              refresh();
                              return c;
-                         }).ui("confirm", "Delete this backup?");
+                         }).annotate(TESSER_META(ui("confirm", "Delete this backup?")));
                     })
                 .key("name")
                 .readOnly()
                 .maxSize(Files::kMaxEntries)
-                .label("Stored backups");
-    o.value("keep", backup_.keep_).range(1, 50).persist().label("Backups kept").ui("advanced");
+                .annotate(TESSER_META(label("Stored backups")));
+    o.value("keep", backup_.keep_).annotate(TESSER_META(range(1, 50).label("Backups kept").ui("advanced"))).persist();
 }
 
 // Here, where StoredBackups is complete.

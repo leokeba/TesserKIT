@@ -135,14 +135,15 @@ Tailscale& Tailscale::findNodes(bool on) {
 }
 
 void Tailscale::describe(tesser::Object& o) {
-    o.label("Tailscale")
+    o.annotate(TESSER_META(
+        label("Tailscale")
         .ui("icon", "lock")
         .ui("group", "Network")
         .ui("summary", "status/state")
-        .doc("Joins a tailnet, so the device is reachable from anywhere through Tailscale")
+        .doc("Joins a tailnet, so the device is reachable from anywhere through Tailscale")))
         .writeAccess(Access::Admin);
     settings_.clear();
-    enabledNode_ = &o.value("enabled", enabled_).persist().label("Enabled");
+    enabledNode_ = &o.value("enabled", enabled_).persist().annotate(TESSER_META(label("Enabled")));
     settings_.add(enabledNode_);
     o.value(
          "authKey", [this] { return key_; },
@@ -152,27 +153,31 @@ void Tailscale::describe(tesser::Object& o) {
              return storeKey(v) ? Check::ok() : Check::fail(Status::Internal, "the key couldn't be stored");
          })
         .secret()
-        .label("Auth key")
-        .doc("A tagged auth key from the admin console (Settings, Keys). Kept with the device's secrets, never in "
-             "a backup; empty: the firmware's own, else a login link");
+        .annotate(TESSER_META(
+            label("Auth key")
+            .doc("A tagged auth key from the admin console (Settings, Keys). Kept with the device's secrets, never in "
+                 "a backup; empty: the firmware's own, else a login link")));
     settings_.add(&o.value("tags", tags_)
                        .validate(checkTags)
                        .persist()
-                       .label("Tags")
-                       .doc("Asked for when joining (\"tag:sensor\"): a tagged device's key doesn't expire, even "
-                            "joined with a login link. The tailnet's access rules must let you own them "
-                            "(tagOwners). Once joined, log out to change them")
-                       .ui("advanced"));
+                       .annotate(TESSER_META(
+                           label("Tags")
+                           .doc("Asked for when joining (\"tag:sensor\"): a tagged device's key doesn't expire, even "
+                                "joined with a login link. The tailnet's access rules must let you own them "
+                                "(tagOwners). Once joined, log out to change them")
+                           .ui("advanced"))));
     settings_.add(&o.value("ephemeral", ephemeral_)
                        .persist()
-                       .label("Ephemeral")
-                       .doc("The tailnet forgets the device soon after it goes offline")
-                       .ui("advanced"));
+                       .annotate(TESSER_META(
+                           label("Ephemeral")
+                           .doc("The tailnet forgets the device soon after it goes offline")
+                           .ui("advanced"))));
     o.value("findNodes", findNodes_)
         .persist()
-        .label("Find this device's group")
-        .doc("Looks among the tailnet's devices for the nodes of the group set under Nodes, and shows them with "
-             "the ones nearby. Without a group, nothing is looked for");
+        .annotate(TESSER_META(
+            label("Find this device's group")
+            .doc("Looks among the tailnet's devices for the nodes of the group set under Nodes, and shows them with "
+                 "the ones nearby. Without a group, nothing is looked for")));
     settings_.add(keyGeneration_);
     settings_.add(dev_.hostnameGeneration());
     o.action("logout", [this] {
@@ -185,8 +190,9 @@ void Tailscale::describe(tesser::Object& o) {
          wanted_.logout = true;
          if (tcp_) tcp_->wake();
      })
-        .label("Log out")
-        .doc("Leaves the tailnet and forgets the device's keys; it registers again as a new node when enabled");
+        .annotate(TESSER_META(
+            label("Log out")
+            .doc("Leaves the tailnet and forgets the device's keys; it registers again as a new node when enabled")));
 
     // On demand and for a while only, as a Wi-Fi scan's: up to 5 KB for 64
     // devices, and as much again in every reply that holds them.
@@ -200,13 +206,13 @@ void Tailscale::describe(tesser::Object& o) {
          if (tcp_) tcp_->wake();
          return Check::ok();
      })
-        .label("List the tailnet's devices")
-        .ui("enabledWhen", "status/state=connected");
+        .annotate(TESSER_META(label("List the tailnet's devices").ui("enabledWhen", "status/state=connected")));
     devicesNode_ = &o.list("devices", devices_,
                            [](tesser::Object& e, TailscalePeer& p) {
                                e.value("name", static_cast<const std::string&>(p.name));
                                e.value("address", [&p] { return ipText(p.ip); });
-                               e.value("online", static_cast<const bool&>(p.online)).ui("icon", "link");
+                               e.value("online", static_cast<const bool&>(p.online))
+                                   .annotate(TESSER_META(ui("icon", "link")));
                                e.value("system", static_cast<const std::string&>(p.os));
                                e.value("path", [&p] { return pathText(p); });
                                e.value("page", [&p] {
@@ -217,40 +223,44 @@ void Tailscale::describe(tesser::Object& o) {
                         .maxSize(kMaxListed)
                         .readOnly()
                         .readAccess(Access::Admin)
-                        .label("Tailnet devices")
-                        .doc("As they were when last listed; forgotten after 10 minutes. The path is there for those "
-                             "this device talks to");
+                        .annotate(TESSER_META(
+                            label("Tailnet devices")
+                            .doc("As they were when last listed; forgotten after 10 minutes. The path is there for those "
+                                 "this device talks to")));
 
-    auto& s = o.object("status").label("Status");
+    auto& s = o.object("status").annotate(TESSER_META(label("Status")));
     status_ = &s;
     s.value("state", static_cast<const std::string&>(state_));
-    s.value("address", static_cast<const std::string&>(addressText_)).label("Tailnet address");
-    s.value("name", static_cast<const std::string&>(name_)).label("MagicDNS name");
-    s.value("error", static_cast<const std::string&>(error_)).label("Last error");
+    s.value("address", static_cast<const std::string&>(addressText_)).annotate(TESSER_META(label("Tailnet address")));
+    s.value("name", static_cast<const std::string&>(name_)).annotate(TESSER_META(label("MagicDNS name")));
+    s.value("error", static_cast<const std::string&>(error_)).annotate(TESSER_META(label("Last error")));
     s.value("loginUrl", static_cast<const std::string&>(loginUrl_))
-        .label("Login link")
-        .doc("Opens the device's login, without an auth key")
+        .annotate(TESSER_META(label("Login link").doc("Opens the device's login, without an auth key")))
         .readAccess(Access::Admin);
-    s.value("authKey", static_cast<const bool&>(keyStored_)).label("Auth key stored");
-    s.value("relay", static_cast<const std::string&>(relay_)).label("Relay").ui("advanced");
-    s.value("keyExpiry", static_cast<const std::string&>(expiry_)).label("Key expires").ui("advanced");
-    s.value("peers", static_cast<const uint32_t&>(peers_)).label("Peers");
-    s.value("online", static_cast<const uint32_t&>(online_)).label("Peers online");
-    s.value("direct", static_cast<const uint32_t&>(direct_)).label("Direct paths").ui("advanced");
-    s.value("relayed", static_cast<const uint32_t&>(relayed_)).label("Relayed paths").ui("advanced");
+    s.value("authKey", static_cast<const bool&>(keyStored_)).annotate(TESSER_META(label("Auth key stored")));
+    s.value("relay", static_cast<const std::string&>(relay_)).annotate(TESSER_META(label("Relay").ui("advanced")));
+    s.value("keyExpiry", static_cast<const std::string&>(expiry_))
+        .annotate(TESSER_META(label("Key expires").ui("advanced")));
+    s.value("peers", static_cast<const uint32_t&>(peers_)).annotate(TESSER_META(label("Peers")));
+    s.value("online", static_cast<const uint32_t&>(online_)).annotate(TESSER_META(label("Peers online")));
+    s.value("direct", static_cast<const uint32_t&>(direct_))
+        .annotate(TESSER_META(label("Direct paths").ui("advanced")));
+    s.value("relayed", static_cast<const uint32_t&>(relayed_))
+        .annotate(TESSER_META(label("Relayed paths").ui("advanced")));
     s.value("dropped", static_cast<const uint32_t&>(dropped_))
-        .label("Peers left out")
-        .doc("Peers beyond the table's size")
-        .ui("advanced");
-    s.value("memory", static_cast<const uint32_t&>(memory_)).label("Engine memory").unit("B").ui("advanced");
+        .annotate(TESSER_META(label("Peers left out").doc("Peers beyond the table's size").ui("advanced")));
+    s.value("memory", static_cast<const uint32_t&>(memory_))
+        .annotate(TESSER_META(label("Engine memory").unit("B").ui("advanced")));
     s.value("queueDropped", [this] { return queueDropped_.load(); })
-        .label("Tunnel packets dropped")
-        .doc("Packets the IP stack handed the tunnel while its queue was full (or a buffer was out of memory); draining the queue doesn't clear it")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Tunnel packets dropped")
+            .doc("Packets the IP stack handed the tunnel while its queue was full (or a buffer was out of memory); draining the queue doesn't clear it")
+            .ui("advanced")));
     s.value("filtered", [this] { return filtered_.load(); })
-        .label("Packets refused")
-        .doc("Packets from other devices of the tailnet that its access rules (ACLs) don't allow")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Packets refused")
+            .doc("Packets from other devices of the tailnet that its access rules (ACLs) don't allow")
+            .ui("advanced")));
 }
 
 void Tailscale::start() {

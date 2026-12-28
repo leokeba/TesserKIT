@@ -265,16 +265,19 @@ private:
 };
 
 void Firmware::GithubFeed::describe(tesser::Object& o) {
-    auto& g = o.object("github").label("Releases");
-    g.value("repo", static_cast<const std::string&>(repo_)).label("Repository").ui("advanced");
-    latestNode_ = &g.value("latest", static_cast<const std::string&>(latest_)).label("Latest release");
+    auto& g = o.object("github").annotate(TESSER_META(label("Releases")));
+    g.value("repo", static_cast<const std::string&>(repo_)).annotate(TESSER_META(label("Repository").ui("advanced")));
+    latestNode_ = &g.value("latest", static_cast<const std::string&>(latest_))
+        .annotate(TESSER_META(label("Latest release")));
     static const char* const kStatus[] = {"unchecked", "checking", "current", "available", "failed"};
     stateNode_ = &g.value("status", state_, kStatus)
                       .readOnly()
-                      .ui("labels", "Not checked,Checking,Up to date,Update available,Check failed");
-    errorNode_ = &g.value("error", static_cast<const std::string&>(error_)).ui("visibleWhen", "status=failed");
-    newRelease_ = &g.event("newRelease").label("New release").ui("toast", "info").ui("hidden");
-    g.value("autoCheck", autoCheck_).persist().writeAccess(Access::Admin).label("Check daily");
+                      .annotate(TESSER_META(
+                          ui("labels", "Not checked,Checking,Up to date,Update available,Check failed")));
+    errorNode_ = &g.value("error", static_cast<const std::string&>(error_))
+        .annotate(TESSER_META(ui("visibleWhen", "status=failed")));
+    newRelease_ = &g.event("newRelease").annotate(TESSER_META(label("New release").ui("toast", "info").ui("hidden")));
+    g.value("autoCheck", autoCheck_).persist().writeAccess(Access::Admin).annotate(TESSER_META(label("Check daily")));
     g.action("check", [this](tesser::Call& call) {
          if (!idle()) {
              call.fail(Status::Busy, "an update is in progress");
@@ -284,16 +287,17 @@ void Firmware::GithubFeed::describe(tesser::Object& o) {
          if (!p) return;
          waiters_.push_back(std::move(p));
          if (state_ != ReleaseState::Checking) check(false);
-     }).label("Check now");
+     }).annotate(TESSER_META(label("Check now")));
     g.action("update", [this]() -> Check {
          if (state_ != ReleaseState::Available) return Check::fail(Status::NotAllowed, "no newer release");
          return fw_.download(assetUrl_);
      })
-        .label("Install")
-        .writeAccess(Access::Admin)
-        .ui("confirm", "Install the latest release and restart?")
-        .ui("style", "primary")
-        .ui("visibleWhen", "status=available");
+        .annotate(TESSER_META(
+            label("Install")
+            .ui("confirm", "Install the latest release and restart?")
+            .ui("style", "primary")
+            .ui("visibleWhen", "status=available")))
+        .writeAccess(Access::Admin);
 }
 
 void Firmware::GithubFeed::tick(uint32_t nowMs) {
@@ -482,9 +486,13 @@ void Firmware::describe(tesser::Object& o) {
     if (!p.ota) p.ota = espOta();
     ota_ = p.ota;
 
-    o.label("Firmware").ui("icon", "download").ui("group", "Maintenance").ui("summary", "version");
+    o.annotate(TESSER_META(
+        label("Firmware")
+        .ui("icon", "download")
+        .ui("group", "Maintenance")
+        .ui("summary", "version")));
     o.value("version", dev.version());
-    o.value("project", info.project).ui("advanced");
+    o.value("project", info.project).annotate(TESSER_META(ui("advanced")));
     if (variant_.empty()) {
         if (!asset_.empty()) {
             variant_ = asset_;
@@ -494,19 +502,19 @@ void Firmware::describe(tesser::Object& o) {
         }
     }
     o.value("variant", static_cast<const std::string&>(variant_))
-        .doc("What tells this firmware from others of the same project: only peers with the same one are updated "
-             "from this node")
-        .ui("advanced");
-    o.value("built", info.built).ui("advanced");
-    o.value("slot", info.slot).label("Running slot").ui("advanced");
-    o.value("slotSize", info.slotSize).label("Slot size").unit("B").ui("advanced");
+        .annotate(TESSER_META(
+            doc("What tells this firmware from others of the same project: only peers with the same one are updated "
+                "from this node")
+            .ui("advanced")));
+    o.value("built", info.built).annotate(TESSER_META(ui("advanced")));
+    o.value("slot", info.slot).annotate(TESSER_META(label("Running slot").ui("advanced")));
+    o.value("slotSize", info.slotSize).annotate(TESSER_META(label("Slot size").unit("B").ui("advanced")));
     if (ota_) {
         o.file("image")
-            .label("Upload firmware")
+            .annotate(TESSER_META(label("Upload firmware").ui("confirm", "Install this firmware and restart?")))
             .writeAccess(Access::Admin)
             .maxSize(ota_->nextSlotSize())
             .accept(".bin")
-            .ui("confirm", "Install this firmware and restart?")
             .upload([this, &dev](tesser::FileRequest& r) -> std::unique_ptr<tesser::FileSink> {
                 if (!begin(FirmwareState::Receiving)) {
                     r.refuse(Status::Busy, "an update is in progress");
@@ -517,7 +525,7 @@ void Firmware::describe(tesser::Object& o) {
             });
         if (p.http) {
             o.action("download", [this](const std::string& url) { return download(url); })
-                .label("Update from a URL")
+                .annotate(TESSER_META(label("Update from a URL")))
                 .writeAccess(Access::Admin)
                 .ui("placeholder", "https://example.com/firmware.bin")
                 .ui("advanced");
@@ -527,22 +535,23 @@ void Firmware::describe(tesser::Object& o) {
     stateNode_ = &o.value("state", state_, kState)
                       .readOnly();
     progressNode_ = &o.value("progress", static_cast<const int32_t&>(progress_))
-                         .range(0, 100)
-                         .unit("%")
-                         .ui("widget", "bar")
-                         .ui("visibleWhen", "state!=idle");
-    errorNode_ = &o.value("error", static_cast<const std::string&>(error_)).ui("visibleWhen", "state=failed");
+                         .annotate(TESSER_META(
+                             range(0, 100)
+                             .unit("%")
+                             .ui("widget", "bar")
+                             .ui("visibleWhen", "state!=idle")));
+    errorNode_ = &o.value("error", static_cast<const std::string&>(error_))
+        .annotate(TESSER_META(ui("visibleWhen", "state=failed")));
     if (ota_ && p.http) {
-        updateFailed_ = &o.event("updateFailed").label("Update failed").ui("toast", "error").ui("hidden");
+        updateFailed_ = &o.event("updateFailed")
+                             .annotate(TESSER_META(label("Update failed").ui("toast", "error").ui("hidden")));
     }
     if (ota_ && p.http && feed_) feed_->describe(o);
     if (ota_ && sharing_) sharing_->describe(o);
-    pendingNode_ = &o.value("pending", static_cast<const bool&>(pending_)).ui("hidden");
+    pendingNode_ = &o.value("pending", static_cast<const bool&>(pending_)).annotate(TESSER_META(ui("hidden")));
     o.value("pendingNote", "This firmware rolls back at the next restart unless it is kept. It is kept automatically "
                            "after a minute online, or with someone on its access point.")
-        .label("New firmware")
-        .ui("style", "warning")
-        .ui("visibleWhen", "pending=true");
+        .annotate(TESSER_META(label("New firmware").ui("style", "warning").ui("visibleWhen", "pending=true")));
     if (ota_) {
         o.action("confirm", [this] {
              if (pending_ && !ota_->confirm()) return Status::Internal;
@@ -552,9 +561,8 @@ void Firmware::describe(tesser::Object& o) {
              }
              return Status::Ok;
          })
-            .label("Keep this firmware")
-            .writeAccess(Access::Admin)
-            .ui("visibleWhen", "pending=true");
+            .annotate(TESSER_META(label("Keep this firmware").ui("visibleWhen", "pending=true")))
+            .writeAccess(Access::Admin);
         o.action("rollback", [this, &dev]() -> Status {
              if (state_ != FirmwareState::Idle && state_ != FirmwareState::Failed) return Status::Busy;
              Check c = ota_->rollback();
@@ -564,11 +572,12 @@ void Firmware::describe(tesser::Object& o) {
              dev.restartIn(Device::kReplyMs);
              return Status::Ok;
          })
-            .label("Roll back")
-            .writeAccess(Access::Admin)
-            .ui("confirm", "Restart into the previous firmware?")
-            .ui("style", "danger")
-            .ui("advanced");
+            .annotate(TESSER_META(
+                label("Roll back")
+                .ui("confirm", "Restart into the previous firmware?")
+                .ui("style", "danger")
+                .ui("advanced")))
+            .writeAccess(Access::Admin);
     }
 }
 

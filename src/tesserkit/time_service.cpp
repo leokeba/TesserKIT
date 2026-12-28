@@ -60,14 +60,12 @@ Time& Time::sntp(bool on) {
 }
 
 void Time::describe(tesser::Object& o) {
-    o.label("Time").ui("icon", "clock").ui("group", "Maintenance").ui("summary", "now");
+    o.annotate(TESSER_META(label("Time").ui("icon", "clock").ui("group", "Maintenance").ui("summary", "now")));
     o.value("now", [this] { return clock_ ? iso8601(clock_->epochMs()) : std::string(); })
-        .label("Local time")
+        .annotate(TESSER_META(label("Local time")))
         .watch();
     o.value("epoch", [this] { return clock_ ? clock_->epochMs() / 1000 : int64_t(0); })
-        .label("Unix time")
-        .unit("s")
-        .ui("advanced");
+        .annotate(TESSER_META(label("Unix time").unit("s").ui("advanced")));
     syncedNode_ = &o.value("synced", static_cast<const bool&>(synced_));
     static const char* const kSource[] = {"none", "sntp", "set", "external"};
     sourceNode_ = &o.value("source", source_, kSource).readOnly();
@@ -77,12 +75,13 @@ void Time::describe(tesser::Object& o) {
                                   ? Check::ok()
                                   : Check::fail(Status::InvalidValue, "a POSIX TZ string of 1 to 63 characters");
                    })
-                   .label("Time zone")
+                   .annotate(TESSER_META(
+                       label("Time zone")
+                       .ui("widget", "timezone")
+                       .ui("placeholder", "CET-1CEST,M3.5.0,M10.5.0/3")))
                    .writeAccess(Access::Admin)
-                   .persist()
-                   .ui("widget", "timezone")
-                   .ui("placeholder", "CET-1CEST,M3.5.0,M10.5.0/3");
-    auto& s = o.object("sntp").label("Network time").writeAccess(Access::Admin).ui("advanced");
+                   .persist();
+    auto& s = o.object("sntp").annotate(TESSER_META(label("Network time").ui("advanced"))).writeAccess(Access::Admin);
     sntpNode_ = &s.value("enabled", sntpOn_).persist();
     serverNode_ = &s.value("server", server_).validate(limits::atMost<limits::kHost>).persist();
     sntpSettings_.clear();
@@ -95,9 +94,8 @@ void Time::describe(tesser::Object& o) {
                  setBy(TimeSource::Set);
                  return Status::Ok;
              })
-        .label("Set from this device")
-        .writeAccess(Access::Admin)
-        .ui("value", "$now");
+        .annotate(TESSER_META(label("Set from this device").ui("value", "$now")))
+        .writeAccess(Access::Admin);
 }
 
 void Time::start() {

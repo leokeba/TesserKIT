@@ -95,14 +95,16 @@ Check Backup::save(const std::string& name, std::string* saved) {
 
 void Backup::describe(tesser::Object& o) {
     Device& dev = dev_;
-    o.label("Backup").ui("icon", "refresh").ui("group", "Maintenance").writeAccess(Access::Admin);
+    o.annotate(TESSER_META(
+        label("Backup")
+        .ui("icon", "refresh")
+        .ui("group", "Maintenance"))).writeAccess(Access::Admin);
     o.file("settings")
-        .label("Settings")
+        .annotate(TESSER_META(label("Settings").ui("confirm", "Replace the settings with this backup?")))
         .readAccess(Access::Admin)
         .contentType("application/json")
         .accept(".json")
         .maxSize(kMaxSize)
-        .ui("confirm", "Replace the settings with this backup?")
         .text(nullptr,
               [this](std::string_view text, tesser::JsonWriter& reply) {
                   std::vector<std::string> skipped;
@@ -122,7 +124,8 @@ void Backup::describe(tesser::Object& o) {
             r.filename = dev.hostname() + "-settings.json";
             return std::unique_ptr<tesser::FileSource>(new StringSource(std::move(text), std::move(held)));
         });
-    o.value("restartAfter", restartAfter_).persist().label("Restart after restoring").ui("advanced");
+    o.value("restartAfter", restartAfter_).persist()
+        .annotate(TESSER_META(label("Restart after restoring").ui("advanced")));
     // Virtual: a firmware without Files doesn't link the stored backups.
     if (Files* files = dev.files()) files->describeBackups(*this, o);
 }

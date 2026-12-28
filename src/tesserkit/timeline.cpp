@@ -184,12 +184,12 @@ bool TimelineReader::readLine(Line& out) {
 }
 
 void describe(tesser::Object& o, TimelinePlay& p) {
-    o.value("at", p.at).doc("The network time (µs) to start at; 0: now");
-    o.value("from", p.from).unit("ms").doc("The position to start from");
+    o.value("at", p.at).annotate(TESSER_META(doc("The network time (µs) to start at; 0: now")));
+    o.value("from", p.from).annotate(TESSER_META(unit("ms").doc("The position to start from")));
 }
 
 void describe(tesser::Object& o, TimelineCue& c) {
-    o.value("ms", c.ms).unit("ms").doc("The position to move to");
+    o.value("ms", c.ms).annotate(TESSER_META(unit("ms").doc("The position to move to")));
 }
 
 namespace {
@@ -222,52 +222,55 @@ void Timeline::attach(tesser::Object& sys) {
 }
 
 void Timeline::describe(tesser::Object& o) {
-    o.label("Timeline")
-        .doc("A node's part, played on network time")
-        .ui("icon", "play");
+    o.annotate(TESSER_META(label("Timeline").doc("A node's part, played on network time").ui("icon", "play")));
     o.value("file", file_)
         .validate(limits::atMost<limits::kPath>)
-        .label("Part file")
-        .doc("The part's file, a path on Files: one write per line, \"<ms> <path> <json>\", sorted by time")
+        .annotate(TESSER_META(
+            label("Part file")
+            .doc("The part's file, a path on Files: one write per line, \"<ms> <path> <json>\", sorted by time")))
         .writeAccess(tesser::Access::Admin)
         .persist();
     o.value("loop", loop_)
-        .label("Loop")
-        .doc("Play the part again from its start when it ends, at its last line's time")
+        .annotate(TESSER_META(
+            label("Loop")
+            .doc("Play the part again from its start when it ends, at its last line's time")))
         .writeAccess(tesser::Access::Admin)
         .persist();
     o.value("resume", resume_)
-        .label("Resume after a restart")
-        .doc("A part that was playing when this node restarted goes on, where network time has it by then")
+        .annotate(TESSER_META(
+            label("Resume after a restart")
+            .doc("A part that was playing when this node restarted goes on, where network time has it by then")))
         .writeAccess(tesser::Access::Admin)
         .persist();
     playNode_ = &o.action("play", [this](const TimelinePlay& a) { return requestPlay(a); })
-                     .label("Play")
-                     .doc("Play the part from a network time (0: now) and a position")
+                     .annotate(TESSER_META(
+                         label("Play")
+                         .doc("Play the part from a network time (0: now) and a position")))
                      .writeAccess(tesser::Access::User);
     o.action("stop", [this] { return requestStop(); })
-        .label("Stop")
-        .doc("Stop the part, and drop its writes that wait for their time")
+        .annotate(TESSER_META(label("Stop").doc("Stop the part, and drop its writes that wait for their time")))
         .writeAccess(tesser::Access::User);
     o.action("cue", [this](const TimelineCue& c) { return requestCue(c); })
-        .label("Cue")
-        .doc("Move the position while playing; the part goes on from there")
+        .annotate(TESSER_META(label("Cue").doc("Move the position while playing; the part goes on from there")))
         .writeAccess(tesser::Access::User);
-    o.value("state", [this] { return stateName(); }).label("State").watch();
-    o.value("position", [this] { return positionMs_; }).unit("ms").label("Position").watch();
+    o.value("state", [this] { return stateName(); }).annotate(TESSER_META(label("State"))).watch();
+    o.value("position", [this] { return positionMs_; }).annotate(TESSER_META(unit("ms").label("Position"))).watch();
     o.value("length", [this] { return lengthMs_; })
-        .unit("ms")
-        .label("Length")
-        .doc("The part's length, its last line's time, once it is read through");
+        .annotate(TESSER_META(
+            unit("ms")
+            .label("Length")
+            .doc("The part's length, its last line's time, once it is read through")));
     o.value("startedAt", [this] { return startedAt_; })
-        .unit("µs")
-        .label("Started at")
-        .doc("The network time the part began, or was last moved by a cue");
+        .annotate(TESSER_META(
+            unit("µs")
+            .label("Started at")
+            .doc("The network time the part began, or was last moved by a cue")));
     o.value("missed", [this] { return missed_; })
-        .label("Missed")
-        .doc("Lines not applied at their time: only the last value of each path was, afterwards")
+        .annotate(TESSER_META(
+            label("Missed")
+            .doc("Lines not applied at their time: only the last value of each path was, afterwards")))
         .watch();
-    o.value("error", [this] { return error_; }).label("Error").watch();
+    o.value("error", [this] { return error_; }).annotate(TESSER_META(label("Error"))).watch();
     // What a restart goes on from: the start, the position there and the
     // device that asked for it. This node's own: not in its backups.
     sessionNode_ = &o.value("session", session_)
@@ -275,7 +278,7 @@ void Timeline::describe(tesser::Object& o) {
                         .persist()
                         .backup(false)
                         .readAccess(tesser::Access::Admin)
-                        .ui("hidden");
+                        .annotate(TESSER_META(ui("hidden")));
 }
 
 void Timeline::start() {

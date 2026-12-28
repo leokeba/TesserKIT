@@ -60,7 +60,12 @@ void Log::describe(tesser::Object& o) {
     if (out_ && !levelSet_) level_ = static_cast<LogLevel>(out_->level());
     LogOutput* out = out_;
 
-    o.label("Log").ui("icon", "menu").ui("group", "Device").ui("summary", "level").doc("The firmware's log").readAccess(Access::Admin);
+    o.annotate(TESSER_META(
+        label("Log")
+        .ui("icon", "menu")
+        .ui("group", "Device")
+        .ui("summary", "level")
+        .doc("The firmware's log"))).readAccess(Access::Admin);
     levelNode_ = &o.value("level", level_, kLevels)
                       .validate([out](JsonVariantConst v) {
                           uint8_t max = out ? out->maxLevel() : 5;
@@ -73,10 +78,10 @@ void Log::describe(tesser::Object& o) {
                           return Check::ok();
                       })
                       .persist()
-                      .doc("What the firmware logs, on its console too");
-    line_ = &o.event("line").label("Lines").ui("widget", "log").ui("lines", 200);
+                      .annotate(TESSER_META(doc("What the firmware logs, on its console too")));
+    line_ = &o.event("line").annotate(TESSER_META(label("Lines").ui("widget", "log").ui("lines", 200)));
     o.file("recent")
-        .label("Recent lines")
+        .annotate(TESSER_META(label("Recent lines").ui("filename", "log.txt")))
         .contentType("text/plain")
         .download([this](tesser::FileRequest& r) -> std::unique_ptr<tesser::FileSource> {
             // A copy: the ring goes on filling while the download is sent.
@@ -91,12 +96,12 @@ void Log::describe(tesser::Object& o) {
             size_t n = out_ ? out_->recent(copy, size) : 0;
             held.settle();
             return std::unique_ptr<tesser::FileSource>(new Snapshot(copy, n, std::move(held)));
-        })
-        .ui("filename", "log.txt");
+        });
     droppedNode_ = &o.value("dropped", static_cast<const uint32_t&>(dropped_))
-                        .label("Lines dropped")
-                        .doc("Lost while too many came at once")
-                        .ui("advanced");
+                        .annotate(TESSER_META(
+                            label("Lines dropped")
+                            .doc("Lost while too many came at once")
+                            .ui("advanced")));
 }
 
 void Log::start() {

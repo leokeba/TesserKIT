@@ -303,61 +303,64 @@ NowTp& NowTp::pairingCode(const char* code) {
 }
 
 void NowTp::describeTime(tesser::Object& o) {
-    auto& t = o.object("time").label("Network time").doc(
-        "A clock shared by the nodes nearby, the reference node's: actions started at the same instant on each");
+    auto& t = o.object("time")
+        .annotate(TESSER_META(
+            label("Network time")
+            .doc(
+                 "A clock shared by the nodes nearby, the reference node's: actions started at the same instant on each")));
     timeNode_ = &t;
     timeReferenceNode_ = &t.value("reference", timeReference_)
                               .validate(checkTimeReference)
                               .persist()
-                              .label("Reference")
-                              .doc("auto: the nodes elect one among themselves; this: this node's clock; or the "
-                                   "MAC of the node to follow")
-                              // "this" applied to all would make every node the reference.
-                              .ui("perNode");
+                              .annotate(TESSER_META(
+                                  label("Reference")
+                                  .doc("auto: the nodes elect one among themselves; this: this node's clock; or the "
+                                       "MAC of the node to follow")
+                                  // "this" applied to all would make every node the reference.
+                                  .ui("perNode")));
     timeIntervalNode_ = &t.value("interval", timeInterval_)
-                             .range(1, 600)
-                             .unit("s")
-                             .persist()
-                             .label("Interval")
-                             .doc("Between synchronization rounds, once synchronized")
-                             .ui("advanced");
-    t.value("synced", [this] { return status_.timeSynced; }).label("Synchronized");
-    t.value("isReference", [this] { return status_.timeReference; }).label("This node is the reference");
+                             .annotate(TESSER_META(
+                                 range(1, 600)
+                                 .unit("s")
+                                 .label("Interval")
+                                 .doc("Between synchronization rounds, once synchronized")
+                                 .ui("advanced")))
+                             .persist();
+    t.value("synced", [this] { return status_.timeSynced; }).annotate(TESSER_META(label("Synchronized")));
+    t.value("isReference", [this] { return status_.timeReference; })
+        .annotate(TESSER_META(label("This node is the reference")));
     t.value("source", [this] { return status_.timeReferenceMac; })
-        .label("Reference node")
-        .doc("The MAC of the node whose clock is the network time");
+        .annotate(TESSER_META(label("Reference node").doc("The MAC of the node whose clock is the network time")));
     t.value("offset", [this] { return status_.timeOffsetUs; })
-        .unit("µs")
-        .label("Offset")
-        .doc("Network time minus this node's clock")
-        .ui("advanced");
+        .annotate(TESSER_META(unit("µs").label("Offset").doc("Network time minus this node's clock").ui("advanced")));
     t.value("roundTrip", [this] { return status_.timeRoundTripUs; })
-        .unit("µs")
-        .label("Round trip")
-        .doc("The shortest of the last round's exchanges with the reference")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            unit("µs")
+            .label("Round trip")
+            .doc("The shortest of the last round's exchanges with the reference")
+            .ui("advanced")));
     t.value("drift", [this] { return status_.timeDriftPpm; })
-        .unit("ppm")
-        .label("Drift")
-        .doc("How fast the offset grows: the two crystals' difference")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            unit("ppm")
+            .label("Drift")
+            .doc("How fast the offset grows: the two crystals' difference")
+            .ui("advanced")));
     t.value("rounds", [this] { return status_.timeRounds; })
-        .label("Rounds")
-        .doc("Synchronization rounds with the current reference")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Rounds")
+            .doc("Synchronization rounds with the current reference")
+            .ui("advanced")));
     t.value("age", [this] { return status_.timeAgeMs; })
-        .unit("ms")
-        .label("Last round")
-        .doc("Since the last successful round")
-        .ui("advanced");
+        .annotate(TESSER_META(unit("ms").label("Last round").doc("Since the last successful round").ui("advanced")));
 }
 
 void NowTp::describe(tesser::Object& o) {
-    o.label("NowTP")
+    o.annotate(TESSER_META(
+        label("NowTP")
         .ui("group", "Nodes")
         .ui("summary", "enabled")
         .ui("icon", "target")
-        .doc("Nodes nearby over ESP-NOW, with no network in common: their pages here, this device on theirs")
+        .doc("Nodes nearby over ESP-NOW, with no network in common: their pages here, this device on theirs")))
         .writeAccess(Access::Admin);
     enabledNode_ = &o.value("enabled", enabled_)
                         .validate([this](bool on) {
@@ -370,22 +373,25 @@ void NowTp::describe(tesser::Object& o) {
     restartSettings_.clear();
     restartSettings_.add(&o.value("mountPeers", mountPeers_)
                                     .persist()
-                                    .label("Show nodes nearby")
-                                    .doc("Mounts the TesserAPI nodes found nearby under /peers, each with its page"));
+                                    .annotate(TESSER_META(
+                                        label("Show nodes nearby")
+                                        .doc("Mounts the TesserAPI nodes found nearby under /peers, each with its page"))));
     channelNode_ = &o.value("channel", channel_)
-                        .range(1, 13)
-                        .persist()
-                        .doc("When neither a Wi-Fi network nor the access point fixes it; nodes nearby follow")
-                        .ui("advanced");
+                        .annotate(TESSER_META(
+                            range(1, 13)
+                            .doc("When neither a Wi-Fi network nor the access point fixes it; nodes nearby follow")
+                            .ui("advanced")))
+                        .persist();
     static const char* const kChannelLock[] = {"off", "prefer", "strict"};
     o.value("channelLock", lock_, kChannelLock)
         .persist()
-        .label("Keep to the channel")
-        .doc("The Wi-Fi station joins access points on this channel: prefer, when one is heard there (else any); "
-             "strict, only there (none heard: the station stays away and keeps looking). The access point "
-             "starts on it too. For a group whose network has access points on several channels")
-        .ui("labels", "No: follow the network,Prefer,Only this channel")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Keep to the channel")
+            .doc("The Wi-Fi station joins access points on this channel: prefer, when one is heard there (else any); "
+                 "strict, only there (none heard: the station stays away and keeps looking). The access point "
+                 "starts on it too. For a group whose network has access points on several channels")
+            .ui("labels", "No: follow the network,Prefer,Only this channel")
+            .ui("advanced")));
     longRangeNode_ = &o.value("longRange", [this] { return longRange_; },
                              [this](bool on) -> Check {
                                  // Off with a Long Range rate set would persist a state
@@ -397,9 +403,10 @@ void NowTp::describe(tesser::Object& o) {
                                  return Check::ok();
                              })
                           .persist()
-                          .label("Long range")
-                          .doc("Espressif's Long Range mode, besides 802.11b/g/n: farther, slower")
-                          .ui("advanced");
+                          .annotate(TESSER_META(
+                              label("Long range")
+                              .doc("Espressif's Long Range mode, besides 802.11b/g/n: farther, slower")
+                              .ui("advanced")));
     txPowerNode_ = &o.value("txPower", [this] { return txPower_; },
                             [this](float dbm) -> Check {
                                 // The driver's units are 0.25 dBm (NowTP's quarterDbm): a value it
@@ -410,13 +417,14 @@ void NowTp::describe(tesser::Object& o) {
                                 txPower_ = dbm;
                                 return Check::ok();
                             })
-                     .range(0, 21)
-                     .step(0.25)
-                     .unit("dBm")
-                     .persist()
-                     .label("Transmit power")
-                     .doc("How hard the radio sends; lower reaches less far")
-                     .ui("advanced");
+                     .annotate(TESSER_META(
+                         range(0, 21)
+                         .step(0.25)
+                         .unit("dBm")
+                         .label("Transmit power")
+                         .doc("How hard the radio sends; lower reaches less far")
+                         .ui("advanced")))
+                     .persist();
     broadcastRateNode_ = &o.value("broadcastRate", [this] { return broadcastRate_; },
                                  [this](Rate r) -> Check {
                                      if (isLongRange(r) && !longRange_) {
@@ -427,9 +435,10 @@ void NowTp::describe(tesser::Object& o) {
                                  },
                                  kRateNames)
                             .persist()
-                            .label("Broadcast rate")
-                            .doc("The PHY rate of frames sent to all the nodes nearby; Default: the driver's (1 Mbps)")
-                            .ui("advanced");
+                            .annotate(TESSER_META(
+                                label("Broadcast rate")
+                                .doc("The PHY rate of frames sent to all the nodes nearby; Default: the driver's (1 Mbps)")
+                                .ui("advanced")));
     unicastRateNode_ = &o.value("unicastRate", [this] { return unicastRate_; },
                                 [this](Rate r) -> Check {
                                     if (isLongRange(r) && !longRange_) {
@@ -440,9 +449,10 @@ void NowTp::describe(tesser::Object& o) {
                                 },
                                 kRateNames)
                            .persist()
-                           .label("Unicast rate")
-                           .doc("The PHY rate of frames sent to each node individually; Default: the driver's (1 Mbps)")
-                           .ui("advanced");
+                           .annotate(TESSER_META(
+                               label("Unicast rate")
+                               .doc("The PHY rate of frames sent to each node individually; Default: the driver's (1 Mbps)")
+                               .ui("advanced")));
     countryCodeNode_ = &o.value("countryCode", countryCode_)
                             .validate([](const std::string& v) {
                                 if (v.empty()) return Check::ok();
@@ -455,40 +465,48 @@ void NowTp::describe(tesser::Object& o) {
                                 return Check::ok();
                             })
                             .persist()
-                            .label("Country code")
-                            .doc("The two-letter code ('US', 'FR', 'JP', '01' for world-safe) selecting the allowed channels and power limits; empty: the driver's own")
-                            .ui("advanced");
+                            .annotate(TESSER_META(
+                                label("Country code")
+                                .doc("The two-letter code ('US', 'FR', 'JP', '01' for world-safe) selecting the allowed channels and power limits; empty: the driver's own")
+                                .ui("advanced")));
     restartSettings_.add(countryCodeNode_);
     autoPowerFallbackNode_ = &o.value("autoPowerFallback", autoPowerFallback_)
                                   .persist()
-                                  .label("Automatic power fallback")
-                                  .doc("Lower the transmit power when a peer doesn't acknowledge, so a weak link works")
-                                  .ui("advanced");
+                                  .annotate(TESSER_META(
+                                      label("Automatic power fallback")
+                                      .doc("Lower the transmit power when a peer doesn't acknowledge, so a weak link works")
+                                      .ui("advanced")));
     restartSettings_.add(autoPowerFallbackNode_);
     restartSettings_.add(&o.value("pairingCode", pairingCode_)
                                     .validate(limits::atMost<limits::kSecret>)
                                     .secret()
                                     .persist()
-                                    .label("Pairing code")
-                                    .doc("Both sides of a pairing must know it, so a node can't join the wrong "
-                                         "installation")
-                                    .ui("advanced"));
-    restartNode_ = &o.value("restartNeeded", [this] { return restart_; }).ui("hidden");
+                                    .annotate(TESSER_META(
+                                        label("Pairing code")
+                                        .doc("Both sides of a pairing must know it, so a node can't join the wrong "
+                                             "installation")
+                                        .ui("advanced"))));
+    restartNode_ = &o.value("restartNeeded", [this] { return restart_; }).annotate(TESSER_META(ui("hidden")));
     o.value("restartWarning", "Some changes apply after a restart.")
-        .label("Restart needed")
-        .ui("style", "warning")
-        .ui("visibleWhen", "restartNeeded=true");
+        .annotate(TESSER_META(
+            label("Restart needed")
+            .ui("style", "warning")
+            .ui("visibleWhen", "restartNeeded=true")));
 
-    auto& sec = o.object("pairing").label("Pairing").doc(
-        "Nodes holding the installation key trust each other (Admin); messages without it are dropped");
-    sec.value("secured", [this] { return status_.secured; }).label("Paired");
-    pairingNode_ = &sec.value("state", static_cast<const std::string&>(pairing_)).label("Pairing");
+    auto& sec = o.object("pairing")
+        .annotate(TESSER_META(
+            label("Pairing")
+            .doc(
+                 "Nodes holding the installation key trust each other (Admin); messages without it are dropped")));
+    sec.value("secured", [this] { return status_.secured; }).annotate(TESSER_META(label("Paired")));
+    pairingNode_ = &sec.value("state", static_cast<const std::string&>(pairing_))
+        .annotate(TESSER_META(label("Pairing")));
     sec.action("pair", [this] { return pairing(false); })
-        .label("Join")
-        .doc("Takes the installation key from a node whose pairing window is open (60 s)");
+        .annotate(TESSER_META(
+            label("Join")
+            .doc("Takes the installation key from a node whose pairing window is open (60 s)")));
     sec.action("accept", [this] { return pairing(true); })
-        .label("Let a node join")
-        .doc("Opens this node's pairing window for 60 s");
+        .annotate(TESSER_META(label("Let a node join").doc("Opens this node's pairing window for 60 s")));
     sec.action("forget", [this]() -> Check {
            if (!radio_ || !started_) return Check::fail(Status::NotAllowed, "NowTP is off");
            if (pairingRuns()) return Check::fail(Status::Busy, "a pairing is in progress (up to 60 s)");
@@ -497,84 +515,95 @@ void NowTp::describe(tesser::Object& o) {
            refresh();
            return Check::ok();
        })
-        .label("Forget the key")
-        .ui("style", "danger")
-        .ui("confirm", "Leave the installation? Its nodes won't trust this one any more.")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Forget the key")
+            .ui("style", "danger")
+            .ui("confirm", "Leave the installation? Its nodes won't trust this one any more.")
+            .ui("advanced")));
 
-    auto& dg = o.object("diagnostics").label("Diagnostics").doc(
-        "Measures the link to a node nearby, and tunes it (Admin; the radio is busy for a few seconds)");
+    auto& dg = o.object("diagnostics")
+        .annotate(TESSER_META(
+            label("Diagnostics")
+            .doc(
+                 "Measures the link to a node nearby, and tunes it (Admin; the radio is busy for a few seconds)")));
     dg.action("diagnose", [this](const std::string& mac, tesser::Call& call) { diagnoseLink(mac, call, false); })
-        .label("Diagnose a link")
-        .doc("Probes every rate and power toward a paired node, and reports delivery, signal and issues")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Diagnose a link")
+            .doc("Probes every rate and power toward a paired node, and reports delivery, signal and issues")
+            .ui("advanced")));
     dg.action("optimize", [this](const std::string& mac, tesser::Call& call) { diagnoseLink(mac, call, true); })
-        .label("Tune a link")
-        .doc("Diagnoses the link, then applies the fastest reliable rate and the lowest working power to both ends")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Tune a link")
+            .doc("Diagnoses the link, then applies the fastest reliable rate and the lowest working power to both ends")
+            .ui("advanced")));
 
     nodesNode_ = &o.list("nodes", nodes_,
                          [](tesser::Object& e, Node& n) {
                              e.value("name", static_cast<const std::string&>(n.name));
-                             e.value("mac", [&n] { return macText(n.mac); }).label("MAC");
-                             e.value("rssi", static_cast<const int32_t&>(n.rssi)).unit("dBm").label("Signal");
+                             e.value("mac", [&n] { return macText(n.mac); }).annotate(TESSER_META(label("MAC")));
+                             e.value("rssi", static_cast<const int32_t&>(n.rssi))
+                                 .annotate(TESSER_META(unit("dBm").label("Signal")));
                              e.value("channel", static_cast<const uint8_t&>(n.channel));
                              // Its access point holds it on another channel:
                              // seen, but no message reaches it.
                              e.value("otherChannel", static_cast<const bool&>(n.otherChannel))
-                                 .label("On another channel")
-                                 .ui("style", "warning")
-                                 .ui("visibleWhen", "otherChannel=true");
-                             e.value("tesser", static_cast<const bool&>(n.tesser)).label("TesserAPI");
-                             e.value("authenticated", static_cast<const bool&>(n.authenticated)).label("Paired");
+                                 .annotate(TESSER_META(
+                                     label("On another channel")
+                                     .ui("style", "warning")
+                                     .ui("visibleWhen", "otherChannel=true")));
+                             e.value("tesser", static_cast<const bool&>(n.tesser))
+                                 .annotate(TESSER_META(label("TesserAPI")));
+                             e.value("authenticated", static_cast<const bool&>(n.authenticated))
+                                 .annotate(TESSER_META(label("Paired")));
                          })
                       .key("mac")
                       .maxSize(kMaxNodes)
                       .readOnly()
-                      .label("Nodes nearby");
+                      .annotate(TESSER_META(label("Nodes nearby")));
 
     // With a NetworkClock, network time is its (/sys/clock): NowTP serves
     // its core instead of running its own.
     if (!dev_.networkClock()) describeTime(o);
 
-    auto& s = o.object("status").label("Status");
+    auto& s = o.object("status").annotate(TESSER_META(label("Status")));
     statusNode_ = &s;
-    s.value("started", [this] { return status_.started; }).label("Running");
+    s.value("started", [this] { return status_.started; }).annotate(TESSER_META(label("Running")));
     s.value("channel", [this] { return status_.channel; });
     // The radio's settings as they run: the driver's power (0: its own), the
     // highest it accepts, and the broadcast rate.
-    s.value("txPower", [this] { return status_.txPowerDbm; }).unit("dBm").label("Transmit power");
+    s.value("txPower", [this] { return status_.txPowerDbm; })
+        .annotate(TESSER_META(unit("dBm").label("Transmit power")));
     s.value("txPowerLimit", [this] { return status_.txPowerLimitDbm; })
-        .unit("dBm")
-        .label("Maximum transmit power")
-        .ui("advanced");
+        .annotate(TESSER_META(unit("dBm").label("Maximum transmit power").ui("advanced")));
     s.value("broadcastRate", [this] { return status_.broadcastRate; }, kRateNames)
-        .label("Broadcast rate")
-        .ui("advanced");
+        .annotate(TESSER_META(label("Broadcast rate").ui("advanced")));
     // The radio as it runs: what the link supports, and the Wi-Fi state
     // ESP-NOW is bound to.
     s.value("learnedTxCeilingDbm", [this] { return status_.learnedTxCeilingDbm; })
-        .unit("dBm")
-        .label("Power found to work")
-        .doc("The power found to work by the fallback or optimize() (0: none)")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            unit("dBm")
+            .label("Power found to work")
+            .doc("The power found to work by the fallback or optimize() (0: none)")
+            .ui("advanced")));
     s.value("interface", [this] { return status_.interface; })
-        .label("Interface")
-        .doc("The Wi-Fi interface ESP-NOW is bound to: the station's while it runs, else the access point's")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Interface")
+            .doc("The Wi-Fi interface ESP-NOW is bound to: the station's while it runs, else the access point's")
+            .ui("advanced")));
     s.value("stationConnected", [this] { return status_.stationConnected; })
-        .label("Connected to an access point")
-        .ui("advanced");
+        .annotate(TESSER_META(label("Connected to an access point").ui("advanced")));
     s.value("softApActive", [this] { return status_.softApActive; })
-        .label("Running a soft-AP")
-        .ui("advanced");
+        .annotate(TESSER_META(label("Running a soft-AP").ui("advanced")));
     s.value("wifiStartedByNowTP", [this] { return status_.wifiStartedByNowTP; })
-        .label("Wi-Fi started by NowTP")
-        .doc("NowTP initialized and started Wi-Fi and will stop it")
-        .ui("advanced");
-    s.value("sent", [this] { return status_.sent; }).label("Messages sent").ui("advanced");
-    s.value("received", [this] { return status_.received; }).label("Messages received").ui("advanced");
-    s.value("failed", [this] { return status_.failed; }).label("Messages failed").ui("advanced");
+        .annotate(TESSER_META(
+            label("Wi-Fi started by NowTP")
+            .doc("NowTP initialized and started Wi-Fi and will stop it")
+            .ui("advanced")));
+    s.value("sent", [this] { return status_.sent; }).annotate(TESSER_META(label("Messages sent").ui("advanced")));
+    s.value("received", [this] { return status_.received; })
+        .annotate(TESSER_META(label("Messages received").ui("advanced")));
+    s.value("failed", [this] { return status_.failed; })
+        .annotate(TESSER_META(label("Messages failed").ui("advanced")));
     // The link's endpoint call table (TesserAPI's DatagramEndpoint): the calls
     // in flight, the ones refused because the table was full (maxCalls), and the
     // most in flight at once. The refusals are silent, so these are the only view
@@ -584,23 +613,26 @@ void NowTp::describe(tesser::Object& o) {
             tesser::DatagramEndpoint* ep = radio_ ? radio_->endpoint() : nullptr;
             return ep ? static_cast<uint32_t>(ep->pendingCalls()) : 0u;
         })
-        .label("Calls in flight")
-        .doc("The endpoint's calls in flight to the nodes nearby")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Calls in flight")
+            .doc("The endpoint's calls in flight to the nodes nearby")
+            .ui("advanced")));
     s.value("callsFull", [this] {
             tesser::DatagramEndpoint* ep = radio_ ? radio_->endpoint() : nullptr;
             return ep ? ep->stats().callsFull : 0u;
         })
-        .label("Calls refused")
-        .doc("Calls refused because the call table was full (maxCalls)")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Calls refused")
+            .doc("Calls refused because the call table was full (maxCalls)")
+            .ui("advanced")));
     s.value("callsPeak", [this] {
             tesser::DatagramEndpoint* ep = radio_ ? radio_->endpoint() : nullptr;
             return ep ? ep->stats().callsPeak : 0u;
         })
-        .label("Peak calls in flight")
-        .doc("The most calls the endpoint has had in flight at once")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Peak calls in flight")
+            .doc("The most calls the endpoint has had in flight at once")
+            .ui("advanced")));
 #if defined(ESP_PLATFORM)
     // TesserAPI's HTTP server relay fallback counter: a file op below a remote
     // node whose dispatch found both tesser_remote workers busy runs on a
@@ -609,9 +641,10 @@ void NowTp::describe(tesser::Object& o) {
     // running board has of how often it happened. The counter lives on the
     // HttpServer, which only exists on ESP (Device::http() below).
     s.value("relayFallbacks", [this] { return dev_.http().relayFallbacks(); })
-        .label("Relay fallbacks")
-        .doc("File ops below a remote node that ran on a tesser_relay task because both tesser_remote workers were busy")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Relay fallbacks")
+            .doc("File ops below a remote node that ran on a tesser_relay task because both tesser_remote workers were busy")
+            .ui("advanced")));
 #endif
 }
 
@@ -637,7 +670,8 @@ void NowTp::start() {
     restartSettings_.seen();
     // Nodes found are mounted at the root, beside the application's tree,
     // where TesserUI's menu shows them (TesserUI's DESIGN.md section 6.3).
-    if (mountPeers_) peersObject_ = &dev_.api().object("peers").label("Nodes nearby").ui("icon", "target");
+    if (mountPeers_) peersObject_ = &dev_.api().object("peers")
+                                         .annotate(TESSER_META(label("Nodes nearby").ui("icon", "target")));
     // The radio starts in tick(), once the network has settled.
     startMs_ = static_cast<uint32_t>(dev_.core().uptimeMs());
 }

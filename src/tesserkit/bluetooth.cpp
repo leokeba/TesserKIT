@@ -16,15 +16,17 @@ Bluetooth& Bluetooth::enable(bool on) {
 }
 
 void Bluetooth::describe(tesser::Object& o) {
-    o.label("Bluetooth")
+    o.annotate(TESSER_META(
+        label("Bluetooth")
         .ui("group", "Network")
         .ui("summary", "enabled")
         .ui("icon", "bluetooth")
-        .doc("The interface over Bluetooth LE, from TesserUI's launcher")
+        .doc("The interface over Bluetooth LE, from TesserUI's launcher")))
         .writeAccess(Access::Admin);
     enabledNode_ = &o.value("enabled", enabled_).persist();
-    o.value("name", [this] { return name_; }).doc("What the browser's device chooser shows: the hostname");
-    restartNode_ = &o.value("restartNeeded", [this] { return restart_; }).ui("hidden");
+    o.value("name", [this] { return name_; })
+        .annotate(TESSER_META(doc("What the browser's device chooser shows: the hostname")));
+    restartNode_ = &o.value("restartNeeded", [this] { return restart_; }).annotate(TESSER_META(ui("hidden")));
     // Which of the two: released_ is decided at boot and stays.
     o.value("restartWarning",
             [this] {
@@ -33,13 +35,14 @@ void Bluetooth::describe(tesser::Object& o) {
                                              : "Bluetooth can't be switched off while running: the change applies "
                                                "after a restart.");
             })
-        .label("Restart needed")
-        .ui("style", "warning")
-        .ui("visibleWhen", "restartNeeded=true");
-    auto& s = o.object("status").label("Status");
+        .annotate(TESSER_META(
+            label("Restart needed")
+            .ui("style", "warning")
+            .ui("visibleWhen", "restartNeeded=true")));
+    auto& s = o.object("status").annotate(TESSER_META(label("Status")));
     status_ = &s;
     s.value("connected", static_cast<const bool&>(connected_));
-    s.value("client", static_cast<const std::string&>(client_)).label("Client");
+    s.value("client", static_cast<const std::string&>(client_)).annotate(TESSER_META(label("Client")));
 }
 
 void Bluetooth::start() {

@@ -52,52 +52,54 @@ void System::describe(tesser::Object& o) {
         })
         .persist()
         .writeAccess(Access::Admin)
-        .doc("Shown by the interface and in its tabs; the hostname follows it")
+        .annotate(TESSER_META(doc("Shown by the interface and in its tabs; the hostname follows it")))
         .ui("placeholder", dev.defaultName().c_str())
         .ui("nodeName");
 
-    auto& s = o.object("status").label("Status").ui("icon", "info").ui("group", "Device").ui("summary", "state");
+    auto& s = o.object("status")
+        .annotate(TESSER_META(label("Status").ui("icon", "info").ui("group", "Device").ui("summary", "state")));
     static const char* const kState[] = {"booting", "provisioning", "connecting", "online", "updating", "error"};
     dev.stateNode(&s.value("state", dev.stateVar(), kState)
                        .readOnly());
-    s.value("uptime", [&dev] { return static_cast<uint32_t>(dev.core().uptimeMs() / 1000); }).unit("s").watch();
+    s.value("uptime", [&dev] { return static_cast<uint32_t>(dev.core().uptimeMs() / 1000); })
+        .annotate(TESSER_META(unit("s"))).watch();
     // Internal RAM, what runs out; PSRAM apart below.
-    s.value("heap", [&dev] { return dev.core().freeHeap(); }).label("Free heap").unit("B").watch().ui("widget", "chart");
-    s.value("minHeap", [&dev] { return dev.core().minFreeHeap(); }).label("Lowest free heap").unit("B").watch();
+    s.value("heap", [&dev] { return dev.core().freeHeap(); })
+        .annotate(TESSER_META(label("Free heap").unit("B").ui("widget", "chart"))).watch();
+    s.value("minHeap", [&dev] { return dev.core().minFreeHeap(); })
+        .annotate(TESSER_META(label("Lowest free heap").unit("B"))).watch();
     s.value("maxBlock", [&dev] { return dev.core().largestFreeBlock(); })
-        .label("Largest free block")
-        .unit("B")
-        .doc("The largest allocation the heap can serve now; far below the free heap, it is fragmented")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Largest free block")
+            .unit("B")
+            .doc("The largest allocation the heap can serve now; far below the free heap, it is fragmented")
+            .ui("advanced")));
     // Settings kept in NVS although the application has Files, or a record too
     // large for NVS (docs/DESIGN.md sections 6.1 and 11).
     s.value("settings", [&dev] { return dev.settingsStatus(); })
-        .label("Settings")
-        .watch()
-        .ui("style", "warning")
-        .ui("visibleWhen", "settings!=");
+        .annotate(TESSER_META(label("Settings").ui("style", "warning").ui("visibleWhen", "settings!=")))
+        .watch();
     if (info.psram) {
-        s.value("psram", [&dev] { return dev.core().freePsram(); }).label("Free PSRAM").unit("B").watch();
+        s.value("psram", [&dev] { return dev.core().freePsram(); })
+            .annotate(TESSER_META(label("Free PSRAM").unit("B"))).watch();
         s.value("minPsram", [&dev] { return dev.core().minFreePsram(); })
-            .label("Lowest free PSRAM")
-            .unit("B")
-            .ui("advanced");
+            .annotate(TESSER_META(label("Lowest free PSRAM").unit("B").ui("advanced")));
     }
     static const char* const kResetReasons[] = {"power-on", "software", "panic", "watchdog", "brownout", "deep-sleep",
                                                 "other"};
     s.value("resetReason", resetReason_, kResetReasons)
         .readOnly()
-        .label("Last reset");
+        .annotate(TESSER_META(label("Last reset")));
     s.value("chip", info.chip);
-    s.value("flash", info.flashSize).label("Flash size").unit("B");
-    s.value("appSize", info.appSize).label("Firmware size").unit("B");
-    s.value("appSlot", info.slotSize).label("Firmware slot").unit("B");
-    s.value("idf", info.idf).label("ESP-IDF");
+    s.value("flash", info.flashSize).annotate(TESSER_META(label("Flash size").unit("B")));
+    s.value("appSize", info.appSize).annotate(TESSER_META(label("Firmware size").unit("B")));
+    s.value("appSlot", info.slotSize).annotate(TESSER_META(label("Firmware slot").unit("B")));
+    s.value("idf", info.idf).annotate(TESSER_META(label("ESP-IDF")));
     char mac[18];
     snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x", info.mac[0], info.mac[1], info.mac[2], info.mac[3],
              info.mac[4], info.mac[5]);
     mac_ = mac;
-    s.value("mac", static_cast<const std::string&>(mac_)).label("MAC");
+    s.value("mac", static_cast<const std::string&>(mac_)).annotate(TESSER_META(label("MAC")));
     float celsius = 0;
     if (dev.core().temperature(celsius)) {
         s.value("temperature", [&dev] {
@@ -105,29 +107,30 @@ void System::describe(tesser::Object& o) {
              dev.core().temperature(t);
              return t;
          })
-            .unit("°C")
-            .watch()
-            .ui("precision", 1);
+            .annotate(TESSER_META(unit("°C").ui("precision", 1)))
+            .watch();
     }
 
     o.action("restart", [&dev] { dev.restartIn(Device::kReplyMs); })
         .writeAccess(Access::Admin)
-        .ui("confirm", "Restart the device?")
-        .ui("style", "danger")
-        .ui("placement", "node");  // in TesserUI's node menu, on every page
+        .annotate(TESSER_META(
+            ui("confirm", "Restart the device?")
+            .ui("style", "danger")
+            .ui("placement", "node")));  // in TesserUI's node menu, on every page
     // Replies at once; the device's task erases, then restarts.
     o.action("factoryReset", [&dev] { dev.factoryReset(); })
-        .label("Factory reset")
-        .writeAccess(Access::Admin)
-        .ui("confirm", "Erase every setting and restart?")
-        .ui("style", "danger")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Factory reset")
+            .ui("confirm", "Erase every setting and restart?")
+            .ui("style", "danger")
+            .ui("advanced")))
+        .writeAccess(Access::Admin);
 
     Platform& p = dev.platform();
     if (!p.coredump) p.coredump = espCoredump();
     if (Coredump* dump = p.coredump) {
         o.file("coredump")
-            .label("Core dump")
+            .annotate(TESSER_META(label("Core dump").ui("advanced")))
             .readAccess(Access::Admin)
             .download([dump, &dev](tesser::FileRequest& r) -> std::unique_ptr<tesser::FileSource> {
                 if (!dump->size()) {
@@ -136,19 +139,18 @@ void System::describe(tesser::Object& o) {
                 }
                 r.filename = dev.hostname() + "-coredump.bin";
                 return std::unique_ptr<tesser::FileSource>(new CoredumpSource(*dump));
-            })
-            .ui("advanced");
+            });
         tesser::Node* present =
-            &o.value("coredumpPresent", [dump] { return dump->size() > 0; }).label("Core dump present").ui("advanced");
+            &o.value("coredumpPresent", [dump] { return dump->size() > 0; })
+                .annotate(TESSER_META(label("Core dump present").ui("advanced")));
         o.action("clearCoredump",
                  [dump, present] {
                      bool erased = dump->erase();
                      present->changed();  // a getter: subscribers are told only so
                      return erased ? tesser::Status::Ok : tesser::Status::Internal;
                  })
-            .label("Clear the core dump")
-            .writeAccess(Access::Admin)
-            .ui("advanced");
+            .annotate(TESSER_META(label("Clear the core dump").ui("advanced")))
+            .writeAccess(Access::Admin);
     }
 }
 

@@ -52,11 +52,12 @@ void Timers::describe(tesser::Object& o) {
                                            ? Check::ok()
                                            : Check::fail(Status::InvalidValue, "HH:MM, 00:00 to 23:59");
                             })
-                            .ui("placeholder", "08:00");
+                            .annotate(TESSER_META(ui("placeholder", "08:00")));
                         e.value("days", t.days)
-                            .range(0, 127)
-                            .ui("widget", "flags")
-                            .ui("labels", "Mon,Tue,Wed,Thu,Fri,Sat,Sun");
+                            .annotate(TESSER_META(
+                                range(0, 127)
+                                .ui("widget", "flags")
+                                .ui("labels", "Mon,Tue,Wed,Thu,Fri,Sat,Sun")));
                         e.value("path", t.path)
                             .validate([this](const std::string& v) {
                                 // Until the service starts, the tree may be
@@ -65,7 +66,7 @@ void Timers::describe(tesser::Object& o) {
                                 return !started_ || resolves(v) ? Check::ok()
                                                                 : Check::fail(Status::NotFound, "no such node");
                             })
-                            .ui("placeholder", "/led/on");
+                            .annotate(TESSER_META(ui("placeholder", "/led/on")));
                         e.value("value", t.value)
                             .validate([](const std::string& v) {
                                 if (v.size() > limits::kValue) return limits::length<limits::kValue>(v);
@@ -75,24 +76,24 @@ void Timers::describe(tesser::Object& o) {
                                                          "not JSON (an action without argument: null)")
                                            : Check::ok();
                             })
-                            .ui("placeholder", "true");
+                            .annotate(TESSER_META(ui("placeholder", "true")));
                         // Read-only, not const: a backup or a boot restores it.
-                        e.value("last", t.last).validate(limits::atMost<limits::kResult>).readOnly().label("Last run");
+                        e.value("last", t.last).validate(limits::atMost<limits::kResult>).readOnly()
+                            .annotate(TESSER_META(label("Last run")));
                     })
                  .key("name")
                  .maxSize(16)
                  .writeAccess(Access::Admin)
                  .persist()
-                 .label("Timers")
-                 .ui("icon", "play")
-                 .ui("group", "Maintenance");
+                 .annotate(TESSER_META(label("Timers").ui("icon", "play").ui("group", "Maintenance")));
     o.value("timersCatchUp", catchUp_)
-        .label("Run missed timers at boot")
-        .doc("At boot, each timer's most recent missed occurrence of today runs once")
+        .annotate(TESSER_META(
+            label("Run missed timers at boot")
+            .doc("At boot, each timer's most recent missed occurrence of today runs once")
+            .ui("advanced")))
         .writeAccess(Access::Admin)
-        .persist()
-        .ui("advanced");
-    failed_ = &o.event("timerFailed").label("Timer failed").ui("toast", "warn").ui("hidden");
+        .persist();
+    failed_ = &o.event("timerFailed").annotate(TESSER_META(label("Timer failed").ui("toast", "warn").ui("hidden")));
 }
 
 void Timers::start() {

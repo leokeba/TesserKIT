@@ -79,29 +79,29 @@ void Battery::describe(tesser::Object& o) {
     }
     pins_ = p.pins;
 
-    o.label("Battery").ui("icon", "battery").ui("group", "Device").ui("summary", "soc").writeAccess(Access::Admin);
+    o.annotate(TESSER_META(
+        label("Battery")
+        .ui("icon", "battery")
+        .ui("group", "Device")
+        .ui("summary", "soc"))).writeAccess(Access::Admin);
     socNode_ = &o.value("soc", static_cast<const uint8_t&>(soc_))
-                    .range(0, 100)
-                    .label("Charge")
-                    .unit("%")
-                    .ui("widget", "gauge");
+                    .annotate(TESSER_META(range(0, 100).label("Charge").unit("%").ui("widget", "gauge")));
     voltageNode_ = &o.value("voltage", static_cast<const float&>(voltage_))
-                        .label("Voltage")
-                        .unit("V")
-                        .ui("precision", 2)
-                        .ui("widget", "chart");
+                        .annotate(TESSER_META(label("Voltage").unit("V").ui("precision", 2).ui("widget", "chart")));
     // Known from a charger's pin, or from the application.
     if (chargePin_ >= 0 || adcPin_ < 0) {
-        chargingNode_ = &o.value("charging", static_cast<const bool&>(charging_)).label("Charging");
+        chargingNode_ = &o.value("charging", static_cast<const bool&>(charging_))
+            .annotate(TESSER_META(label("Charging")));
     }
     o.value("low", low_)
-        .range(0, 50)
-        .unit("%")
-        .persist()
-        .label("Warn below")
-        .doc("The charge under which a warning is shown (0: never)")
-        .ui("advanced");
-    lowEvent_ = &o.event("lowBattery").label("Low").ui("toast", "warn").ui("hidden");
+        .annotate(TESSER_META(
+            range(0, 50)
+            .unit("%")
+            .label("Warn below")
+            .doc("The charge under which a warning is shown (0: never)")
+            .ui("advanced")))
+        .persist();
+    lowEvent_ = &o.event("lowBattery").annotate(TESSER_META(label("Low").ui("toast", "warn").ui("hidden")));
 }
 
 void Battery::start() {

@@ -136,7 +136,7 @@ bool Auth::verify(std::string_view password, const std::string& stored) const {
 }
 
 void Auth::describe(tesser::Object& o) {
-    o.label("Users").ui("icon", "lock").ui("group", "Security");
+    o.annotate(TESSER_META(label("Users").ui("icon", "lock").ui("group", "Security")));
     usersNode_ = &o.list("users", users_,
            [this](tesser::Object& u, User& user) {
                u.value("name", user.name);
@@ -155,11 +155,9 @@ void Auth::describe(tesser::Object& o) {
         .maxSize(8)
         .readAccess(Access::Admin)
         .persist()
-        .label("Accounts");
+        .annotate(TESSER_META(label("Accounts")));
     o.action("login", [this](const Credentials& c, tesser::Call& call) { login(c, call); })
-        .label("Sign in")
-        .ui("auth", "login")
-        .ui("hidden");
+        .annotate(TESSER_META(label("Sign in").ui("auth", "login").ui("hidden")));
     o.action("whoami", [](tesser::Call& call) {
          const char* level = tesser::toString(call.client().level());
          call.replyWith([level](tesser::JsonWriter& w) {
@@ -169,28 +167,24 @@ void Auth::describe(tesser::Object& o) {
              w.endObject();
          });
      })
-        .ui("auth", "whoami")
-        .ui("hidden");
+        .annotate(TESSER_META(ui("auth", "whoami").ui("hidden")));
     openNode_ = &o.value("open", [this] { return open(); })
-                     .label("No admin account")
-                     .doc("Every client is Admin until an account with the admin role exists")
-                     .ui("hidden");
+                     .annotate(TESSER_META(
+                         label("No admin account")
+                         .doc("Every client is Admin until an account with the admin role exists")
+                         .ui("hidden")));
     o.value("openWarning", "Anyone on this network is Admin: add an account with the admin role.")
-        .label("Open access")
-        .ui("style", "warning")
-        .ui("visibleWhen", "open=true");
+        .annotate(TESSER_META(label("Open access").ui("style", "warning").ui("visibleWhen", "open=true")));
     o.action("logoutAll", [this] { newKey(); })
-        .label("Sign everyone out")
-        .writeAccess(Access::Admin)
-        .ui("confirm", "Sign every client out, this one included?")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Sign everyone out")
+            .ui("confirm", "Sign every client out, this one included?")
+            .ui("advanced")))
+        .writeAccess(Access::Admin);
     o.value("sessionHours", sessionHours_)
-        .range(1, 720)
-        .unit("h")
-        .label("Sessions last")
+        .annotate(TESSER_META(range(1, 720).unit("h").label("Sessions last").ui("advanced")))
         .writeAccess(Access::Admin)
-        .persist()
-        .ui("advanced");
+        .persist();
     // Not in backups: a backup holding the key could forge tokens for this
     // device.
     keyNode_ = &o.value("key", key_)
@@ -200,7 +194,7 @@ void Auth::describe(tesser::Object& o) {
                     .persist()
                     .backup(false)
                     .readAccess(Access::Admin)
-                    .ui("hidden");
+                    .annotate(TESSER_META(ui("hidden")));
 
     if (defaultName_ && defaultPassword_) {
         User u;

@@ -30,12 +30,13 @@ uint32_t be32(const uint8_t* p) {
 }  // namespace
 
 void Sacn::describe(tesser::Object& o) {
-    o.label("sACN")
+    o.annotate(TESSER_META(
+        label("sACN")
         .ui("group", "Integrations")
         .ui("summary", "enabled")
         .ui("icon", "bulb")
         .doc("Lighting consoles drive nodes of the tree through the DMX channels of one universe, over E1.31 "
-             "(streaming ACN)");
+             "(streaming ACN)")));
     describeDmx(o, "1 to 63999");
 }
 

@@ -470,18 +470,20 @@ void Files::describe(tesser::Object& o) {
     object_ = &o;
     // TesserUI's file browser (its "files" widget) speaks to the children
     // below by name, and keeps the folder shown in its own route.
-    o.label("Files")
+    o.annotate(TESSER_META(
+        label("Files")
         .ui("icon", "folder")
         .ui("group", "Maintenance")
         .ui("summary", "used")
-        .ui("widget", "files")
+        .ui("widget", "files")))
         .readAccess(Access::Admin);
-    o.value("mounted", static_cast<const bool&>(mounted_)).ui("advanced");
-    o.value("total", static_cast<const uint64_t&>(total_)).unit("B");
-    o.value("used", static_cast<const uint64_t&>(used_)).unit("B");
+    o.value("mounted", static_cast<const bool&>(mounted_)).annotate(TESSER_META(ui("advanced")));
+    o.value("total", static_cast<const uint64_t&>(total_)).annotate(TESSER_META(unit("B")));
+    o.value("used", static_cast<const uint64_t&>(used_)).annotate(TESSER_META(unit("B")));
     o.action("list", [this](const std::string& dir, tesser::Call& call) { listCall(dir, call); })
-        .doc("A directory's entries, by its path (\"/\" the root): {path, entries: [{name, size, dir, modified}], "
-             "truncated}, at most 64");
+        .annotate(TESSER_META(
+            doc("A directory's entries, by its path (\"/\" the root): {path, entries: [{name, size, dir, modified}], "
+                "truncated}, at most 64")));
     fileNode_ = &o.file("file")
                      .download([this](tesser::FileRequest& r) -> std::unique_ptr<tesser::FileSource> {
                          if (r.filename.empty()) {
@@ -497,24 +499,26 @@ void Files::describe(tesser::Object& o) {
                          }
                          return sink(r.filename, r);
                      })
-                     .label("File")
-                     .doc("Any file, by its path in ?filename= (/www/index.html); an upload replaces it whole, "
-                          "once complete");
+                     .annotate(TESSER_META(
+                         label("File")
+                         .doc("Any file, by its path in ?filename= (/www/index.html); an upload replaces it whole, "
+                              "once complete")));
     o.action("mkdir", [this](const std::string& dir) {
          std::string p = path(dir);
          if (!p.empty() && p != root_ && exists(p)) return Check::fail(Status::InvalidValue, "that name is taken");
          return mkdir(dir);
-     }).label("New folder");
+     }).annotate(TESSER_META(label("New folder")));
     o.action("move", [this](const FileMove& m) { return rename(m.from, m.to); })
-        .label("Move")
-        .doc("Renames a file or a folder, or moves it to another folder: {from, to}, two paths");
+        .annotate(TESSER_META(
+            label("Move")
+            .doc("Renames a file or a folder, or moves it to another folder: {from, to}, two paths")));
     o.action("delete", [this](const std::string& p) { return remove(p); })
-        .label("Delete")
-        .doc("A file, or a folder with what it holds");
+        .annotate(TESSER_META(label("Delete").doc("A file, or a folder with what it holds")));
     changedNode_ = &o.event("changed")
-                        .label("Changed")
-                        .doc("A folder whose entries changed (\"/www\"), or \"\" when it isn't known which")
-                        .ui("hidden");
+                        .annotate(TESSER_META(
+                            label("Changed")
+                            .doc("A folder whose entries changed (\"/www\"), or \"\" when it isn't known which")
+                            .ui("hidden")));
     o.action("format", [this] {
          if (!mounted_) return unmounted();
          // With the settings here, every file but theirs: a format would
@@ -525,9 +529,7 @@ void Files::describe(tesser::Object& o) {
          refresh(dev_.loopMs());
          return ok ? Check::ok() : Check::fail(Status::Internal, "the filesystem couldn't be formatted");
      })
-        .label("Erase every file")
-        .ui("confirm", "Erase every file?")
-        .ui("advanced");
+        .annotate(TESSER_META(label("Erase every file").ui("confirm", "Erase every file?").ui("advanced")));
 }
 
 bool Files::mount() {

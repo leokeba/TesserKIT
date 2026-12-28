@@ -96,7 +96,10 @@ void Sequencer::attach(tesser::Object& sys) {
 }
 
 void Sequencer::describe(tesser::Object& o) {
-    o.label("Sequencer").doc("Steps played one after another, each a write to the tree").ui("icon", "play");
+    o.annotate(TESSER_META(
+        label("Sequencer")
+        .doc("Steps played one after another, each a write to the tree")
+        .ui("icon", "play")));
     o.list("steps", steps_,
            [this](tesser::Object& e, Step& s) {
                e.value("name", s.name)
@@ -104,7 +107,7 @@ void Sequencer::describe(tesser::Object& o) {
                        return nameOk(v) ? Check::ok()
                                         : Check::fail(Status::InvalidValue, "can't start with a digit, + or -");
                    })
-                   .doc("Optional: steps are also named by their index");
+                   .annotate(TESSER_META(doc("Optional: steps are also named by their index")));
                e.value("path", s.path)
                    .validate([this](const std::string& v) {
                        // Until the service starts, the tree may be
@@ -113,12 +116,13 @@ void Sequencer::describe(tesser::Object& o) {
                        return !started_ || resolves(dev_.api(), v) ? Check::ok()
                                                                     : Check::fail(Status::NotFound, "no such node");
                    })
-                   .ui("placeholder", "/led/on");
-               e.value("value", s.value).validate(jsonOk).ui("placeholder", "true");
+                   .annotate(TESSER_META(ui("placeholder", "/led/on")));
+               e.value("value", s.value).validate(jsonOk).annotate(TESSER_META(ui("placeholder", "true")));
                static const char* const kWait[] = {"reply", "time", "none"};
                e.value("wait", s.wait, kWait)
-                   .doc("reply: until the write's reply (ms: a timeout); time: ms (0: until stopped); none: go on at once");
-               e.value("ms", s.ms).range(0, 86400000).unit("ms");
+                   .annotate(TESSER_META(
+                       doc("reply: until the write's reply (ms: a timeout); time: ms (0: until stopped); none: go on at once")));
+               e.value("ms", s.ms).annotate(TESSER_META(range(0, 86400000).unit("ms")));
                e.value("next", s.next)
                    .validate([](const std::string& v) {
                        if (v.size() > kStepRef) return limits::length<kStepRef>(v);
@@ -126,58 +130,65 @@ void Sequencer::describe(tesser::Object& o) {
                                   ? Check::ok()
                                   : Check::fail(Status::InvalidValue, "a step's name, its index, or +1, -2...");
                    })
-                   .doc("The next step: a name, an index, or +1, -2... from this one. Empty: the end")
-                   .ui("placeholder", "+1");
+                   .annotate(TESSER_META(
+                       doc("The next step: a name, an index, or +1, -2... from this one. Empty: the end")
+                       .ui("placeholder", "+1")));
            })
         .maxSize(32)
         .writeAccess(Access::Admin)
         .persist()
-        .label("Steps");
+        .annotate(TESSER_META(label("Steps")));
     o.value("boot", boot_)
         .validate([](const std::string& v) {
             if (v.size() > kStepRef) return limits::length<kStepRef>(v);
             return v.empty() || digits(v) || nameOk(v) ? Check::ok()
                                                        : Check::fail(Status::InvalidValue, "a step's name or index");
         })
-        .label("Play at boot")
-        .doc("The step to play from at boot: a name or an index. Empty: none")
+        .annotate(TESSER_META(
+            label("Play at boot")
+            .doc("The step to play from at boot: a name or an index. Empty: none")))
         .writeAccess(Access::Admin)
         .persist();
     auto& f = o.object("finally")
-                  .label("Finally")
-                  .doc("Set when playing stops (stop, the end, or an executed step), unless another play takes over")
+                  .annotate(TESSER_META(
+                      label("Finally")
+                      .doc("Set when playing stops (stop, the end, or an executed step), unless another play takes over")
+                      .ui("advanced")))
                   .writeAccess(Access::Admin)
-                  .persist()
-                  .ui("advanced");
+                  .persist();
     f.value("path", finallyPath_)
         .validate([this](const std::string& v) {
             if (v.size() > limits::kPath) return limits::length<limits::kPath>(v);
             return v.empty() || !started_ || resolves(dev_.api(), v) ? Check::ok()
                                                                       : Check::fail(Status::NotFound, "no such node");
         })
-        .ui("placeholder", "/led/on");
-    f.value("value", finallyValue_).validate(jsonOk).ui("placeholder", "false");
+        .annotate(TESSER_META(ui("placeholder", "/led/on")));
+    f.value("value", finallyValue_).validate(jsonOk).annotate(TESSER_META(ui("placeholder", "false")));
     o.action("play", [this](const std::string& step) {
          Status s = request(step, Mode::Chain);
          return s == Status::Ok ? Check::ok() : Check::fail(s, "no such step");
      })
-        .label("Play")
-        .doc("From a step (a name or an index; empty: the first), following next")
+        .annotate(TESSER_META(
+            label("Play")
+            .doc("From a step (a name or an index; empty: the first), following next")))
         .writeAccess(Access::User);
     o.action("execute", [this](const std::string& step) {
          Status s = request(step, Mode::Single);
          return s == Status::Ok ? Check::ok() : Check::fail(s, "no such step");
      })
-        .label("Execute")
-        .doc("One step (a name or an index), without following next")
-        .writeAccess(Access::User)
-        .ui("advanced");
-    o.action("stop", [this] { stop(); }).label("Stop").writeAccess(Access::User);
-    auto& st = o.object("status").label("Status");
+        .annotate(TESSER_META(
+            label("Execute")
+            .doc("One step (a name or an index), without following next")
+            .ui("advanced")))
+        .writeAccess(Access::User);
+    o.action("stop", [this] { stop(); }).annotate(TESSER_META(label("Stop"))).writeAccess(Access::User);
+    auto& st = o.object("status").annotate(TESSER_META(label("Status")));
     st.value("running", [this] { return running(); }).watch();
-    st.value("step", [this] { return current_; }).doc("The running step's index, -1 when stopped").watch();
+    st.value("step", [this] { return current_; })
+        .annotate(TESSER_META(doc("The running step's index, -1 when stopped"))).watch();
     st.value("name", [this] { return current_ >= 0 ? label(current_) : std::string(); }).watch();
-    st.value("elapsed", [this] { return running() ? nowMs_ - startedMs_ : 0u; }).unit("ms").watch();
+    st.value("elapsed", [this] { return running() ? nowMs_ - startedMs_ : 0u; })
+        .annotate(TESSER_META(unit("ms"))).watch();
     st.value("duration",
              [this] {
                  return running() && static_cast<size_t>(current_) < steps_.size() &&
@@ -185,11 +196,10 @@ void Sequencer::describe(tesser::Object& o) {
                             ? steps_[static_cast<size_t>(current_)].ms
                             : 0u;
              })
-        .unit("ms")
-        .doc("What the step waits at most, 0: no limit")
+        .annotate(TESSER_META(unit("ms").doc("What the step waits at most, 0: no limit")))
         .watch();
-    st.value("error", [this] { return error_; }).label("Last error").watch();
-    failed_ = &o.event("failed").label("Step failed").ui("toast", "warn").ui("hidden");
+    st.value("error", [this] { return error_; }).annotate(TESSER_META(label("Last error"))).watch();
+    failed_ = &o.event("failed").annotate(TESSER_META(label("Step failed").ui("toast", "warn").ui("hidden")));
 }
 
 void Sequencer::start() {

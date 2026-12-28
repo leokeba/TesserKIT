@@ -36,55 +36,57 @@ void Board::describe(tesser::Object& o) {
     if (!platform.pins) platform.pins = espDigitalPins();
     pins_ = platform.pins;
 
-    o.label("LED and button").ui("icon", "power").ui("group", "Device").writeAccess(Access::Admin);
-    auto& l = o.object("led").label("Status LED").ui("card");
+    o.annotate(TESSER_META(
+        label("LED and button")
+        .ui("icon", "power")
+        .ui("group", "Device"))).writeAccess(Access::Admin);
+    auto& l = o.object("led").annotate(TESSER_META(label("Status LED").ui("card")));
     ledNode_ = &l;
     // A pin number, not an amount: an entry rather than a slider. Without
     // a pin, only the pin and the status show.
-    static const char* const kWithPin = "gpio!=-1";
+    static constexpr const char* kWithPin = "gpio!=-1";
     l.value("gpio", ledGpio_)
-        .range(-1, 48)
-        .persist()
-        .label("GPIO")
-        .doc("Applied at the next restart")
-        .ui("widget", "number")
-        .ui("labels", "-1=none");
-    l.value("activeLow", ledActiveLow_).persist().label("Lit when low").ui("advanced").ui("visibleWhen", kWithPin);
+        .annotate(TESSER_META(
+            range(-1, 48)
+            .label("GPIO")
+            .doc("Applied at the next restart")
+            .ui("widget", "number")
+            .ui("labels", "-1=none")))
+        .persist();
+    l.value("activeLow", ledActiveLow_).persist()
+        .annotate(TESSER_META(label("Lit when low").ui("advanced").ui("visibleWhen", kWithPin)));
     static const char* const kShow[] = {"status", "problems", "off"};
     l.value("show", show_, kShow)
         .persist()
-        .ui("labels", "Always,Only when not online,Off")
-        .ui("visibleWhen", kWithPin);
+        .annotate(TESSER_META(ui("labels", "Always,Only when not online,Off").ui("visibleWhen", kWithPin)));
     l.value("status", static_cast<const std::string&>(ledStatus_));
     static const char* const kPatterns[] = {"off", "online", "connecting", "accessPoint", "updating", "error",
                                             "identify", "pressed", "held", "factoryReset"};
     patternNode_ = &l.value("pattern", [this] { return pattern_; }, kPatterns)
-                        .label("Showing")
-                        .ui("visibleWhen", kWithPin);
+                        .annotate(TESSER_META(label("Showing").ui("visibleWhen", kWithPin)));
 
-    auto& b = o.object("button").label("Button").ui("card");
+    auto& b = o.object("button").annotate(TESSER_META(label("Button").ui("card")));
     buttonNode_ = &b;
     b.value("gpio", buttonGpio_)
-        .range(-1, 48)
-        .persist()
-        .label("GPIO")
-        .doc("Applied at the next restart")
-        .ui("widget", "number")
-        .ui("labels", "-1=none");
+        .annotate(TESSER_META(
+            range(-1, 48)
+            .label("GPIO")
+            .doc("Applied at the next restart")
+            .ui("widget", "number")
+            .ui("labels", "-1=none")))
+        .persist();
     b.value("activeLow", buttonActiveLow_)
         .persist()
-        .label("Pressed when low")
-        .ui("advanced")
-        .ui("visibleWhen", kWithPin);
-    static const char* const kLabels = "Nothing,Open or close the access point,Restart,Factory reset,The application's";
+        .annotate(TESSER_META(label("Pressed when low").ui("advanced").ui("visibleWhen", kWithPin)));
+    static constexpr const char* kLabels = "Nothing,Open or close the access point,Restart,Factory reset,The application's";
     static const char* const kActions[] = {"none", "accessPoint", "restart", "factoryReset", "application"};
-    b.value("short", actions_[0], kActions).persist().label("Short press").ui("labels", kLabels).ui("visibleWhen", kWithPin);
-    b.value("long", actions_[1], kActions).persist().label("Held 3 s").ui("labels", kLabels).ui("visibleWhen", kWithPin);
+    b.value("short", actions_[0], kActions).persist()
+        .annotate(TESSER_META(label("Short press").ui("labels", kLabels).ui("visibleWhen", kWithPin)));
+    b.value("long", actions_[1], kActions).persist()
+        .annotate(TESSER_META(label("Held 3 s").ui("labels", kLabels).ui("visibleWhen", kWithPin)));
     b.value("veryLong", actions_[2], kActions)
         .persist()
-        .label("Held 10 s")
-        .ui("labels", kLabels)
-        .ui("visibleWhen", kWithPin);
+        .annotate(TESSER_META(label("Held 10 s").ui("labels", kLabels).ui("visibleWhen", kWithPin)));
     b.value("status", static_cast<const std::string&>(buttonStatus_));
     b.action("press",
              [this](const std::string& which) {
@@ -96,15 +98,17 @@ void Board::describe(tesser::Object& o) {
                  press(p);
                  return Status::Ok;
              })
-        .doc("Does a press's action, as if the button was pressed: short, long or veryLong")
-        .ui("advanced");
-    pressed_ = &b.event("pressed").label("Pressed").ui("toast", "info").ui("hidden");
+        .annotate(TESSER_META(
+            doc("Does a press's action, as if the button was pressed: short, long or veryLong")
+            .ui("advanced")));
+    pressed_ = &b.event("pressed").annotate(TESSER_META(label("Pressed").ui("toast", "info").ui("hidden")));
     // At /sys/board, not under led: TesserUI's node menu (ui.placement)
     // finds actions within three levels of the root.
     o.action("identify", [this] { identify(); })
-        .doc("Blinks the status LED for 10 s, to find the board")
-        .ui("placement", "node")
-        .ui("visibleWhen", "led/gpio!=-1");
+        .annotate(TESSER_META(
+            doc("Blinks the status LED for 10 s, to find the board")
+            .ui("placement", "node")
+            .ui("visibleWhen", "led/gpio!=-1")));
 
     dev_.onSleep([this] {
         if (ledOk_) pins_->output(ledGpio_, ledActiveLow_);  // dark while asleep

@@ -1959,10 +1959,10 @@ CI enforces the room left in the app partition (§13: every release's image leav
   It leaves Bluetooth out on the C3 (`sdkconfig.defaults.esp32c3`): 1.63 MB, 11% free.
 - **Against the budget:** 60 KB is exceeded.
   Features stay, as options where they are large (mDNS, downloads); the rest is smaller only at the cost of clarity, and is left as it is until a measured application needs the space.
-- **RAM at rest against the budget** (2026-10-27 review, measured on xtensa, counts from `fixtures/sys.json`): `/sys`'s node metadata alone takes about 20–22 KB, so the 12 KB target can't hold with the services `examples/idf/full` declares.
-  Of its 281 resident nodes, 256 have TesserAPI's `NodeMeta` (40 B), 251 a `UiMeta` (16 B), and there are 283 hints (16 B each), every one its own allocation with its heap header: about 64 B for a node's first `.label()`.
+- **RAM at rest:** declaring the services takes 14.5 KB of heap in `full` and 15.4 KB in `classic` (318 and 337 nodes on a classic ESP32, 2026-12-28), so the 12 KB target still doesn't hold.
+  Their metadata (labels, descriptions, units, ranges, hints) is in flash: `src/tesserkit` declares it with TesserAPI's `annotate(TESSER_META(...))` (TesserAPI §7.1) wherever it is constant, and with the plain modifiers only for text made at run time.
+  With plain modifiers it took 8.5 KB (`full`) and 8.9 KB (`classic`) of heap; 1.4 and 1.6 KB are left, mostly validators and watch hashes, for 32 and 912 bytes more of image.
   TesserKIT's task adds 8 KB of stack with pollers (6 KB without).
-  The target stays: TesserAPI's slimmer metadata (one allocation of about 24 B per node, flag hints as bits, rare fields apart, hints in tables that can stay in flash) would give back 9 KB, 12–15 KB with the tables. *(later)* Measured again then, as the free heap before and after `begin()` attaches the services.
 - **Shared defaults** (`cmake/app.defaults`, 2026-12-24, Leo): the ESP-IDF settings any firmware on TesserKIT wants, in one file: what the services need (WebSocket, sockets, rollback, core dumps with the whole ELF hash, the main task's stack, warnings only on the console the API shares, the UART's interrupt in IRAM) and what they never use (IPv6, the soft-AP's WPA3 and Enhanced Open, SAE-PK, the strings of assertions and check messages).
   `CONFIG_LWIP_MAX_SOCKETS=16` (ESP-IDF's default is 10) leaves room for the HTTP server and WebSocket beside the services' sockets: a server start that runs out of sockets leaves `begin()` false and `/sys/status/state` at `error` (§4.3), not a frozen `connecting`.
   The examples read it, so the nightly board tests run on it, and an application puts it before its own defaults, which win:

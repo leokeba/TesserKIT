@@ -28,40 +28,47 @@ void Sleep::describe(tesser::Object& o) {
     if (power_) cause_ = power_->wakeCause();
     Power* power = power_;
 
-    o.label("Sleep").ui("icon", "moon").ui("group", "Device").doc("Deep sleep, woken by a timer or a pin").writeAccess(Access::Admin);
+    o.annotate(TESSER_META(
+        label("Sleep")
+        .ui("icon", "moon")
+        .ui("group", "Device")
+        .doc("Deep sleep, woken by a timer or a pin"))).writeAccess(Access::Admin);
     o.action("sleep", [this](uint32_t seconds) { return sleep(seconds); })
-        .range(0, kMaxSeconds)
-        .unit("s")
-        .label("Sleep")
-        .doc("For this long (0: until the wake pin). The device is unreachable until it wakes")
-        .ui("confirm", "Put the device to sleep?")
-        .ui("widget", "number");
+        .annotate(TESSER_META(
+            range(0, kMaxSeconds)
+            .unit("s")
+            .label("Sleep")
+            .doc("For this long (0: until the wake pin). The device is unreachable until it wakes")
+            .ui("confirm", "Put the device to sleep?")
+            .ui("widget", "number")));
     o.value("wakePin", pin_)
-        .range(-1, 63)
-        .ui("labels", "-1=none")
+        .annotate(TESSER_META(
+            range(-1, 63)
+            .ui("labels", "-1=none")
+            .label("Wake pin")
+            .doc("The GPIO that wakes the device (-1: none)")
+            .ui("widget", "number")))
         .validate([this, power](int8_t v) {
             if (ethernets(v)) return Check::fail(Status::InvalidValue, "this pin is Ethernet's");
             return v < 0 || !power || power->wakePin(v)
                        ? Check::ok()
                        : Check::fail(Status::InvalidValue, "this pin can't wake the chip from deep sleep");
         })
-        .persist()
-        .label("Wake pin")
-        .doc("The GPIO that wakes the device (-1: none)")
-        .ui("widget", "number");
+        .persist();
     static const char* const kWakeLevel[] = {"low", "high"};
-    o.value("wakeLevel", level_, kWakeLevel).persist().label("Wakes when").ui("visibleWhen", "wakePin!=-1");
+    o.value("wakeLevel", level_, kWakeLevel).persist()
+        .annotate(TESSER_META(label("Wakes when").ui("visibleWhen", "wakePin!=-1")));
     o.value("wakePull", pull_)
         .persist()
-        .label("Pull resistor")
-        .doc("Holds the pin at the other level while asleep: off for a pin with its own resistor")
-        .ui("visibleWhen", "wakePin!=-1")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Pull resistor")
+            .doc("Holds the pin at the other level while asleep: off for a pin with its own resistor")
+            .ui("visibleWhen", "wakePin!=-1")
+            .ui("advanced")));
     static const char* const kWakeCause[] = {"none", "timer", "pin", "other"};
     o.value("wakeCause", cause_, kWakeCause)
         .readOnly()
-        .label("Woken by")
-        .doc("How this boot woke from deep sleep (none: it didn't)");
+        .annotate(TESSER_META(label("Woken by").doc("How this boot woke from deep sleep (none: it didn't)")));
 }
 
 bool Sleep::ethernets(int8_t pin) const {

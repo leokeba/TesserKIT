@@ -33,11 +33,18 @@ NetIf boundIf(uint8_t mask) {
 }  // namespace
 
 void describe(tesser::Object& o, UdpSend& s) {
-    o.value("path", s.path).ui("placeholder", "/sequencer/play");
-    o.value("value", s.value).doc("JSON: true, 42, \"intro\"; empty for an action without argument").ui(
-        "placeholder", "\"intro\"");
-    o.value("to", s.to).label("To").doc("A node's address; empty: every node of the local networks at once").ui(
-        "placeholder", "every node");
+    o.value("path", s.path).annotate(TESSER_META(ui("placeholder", "/sequencer/play")));
+    o.value("value", s.value)
+        .annotate(TESSER_META(
+            doc("JSON: true, 42, \"intro\"; empty for an action without argument")
+            .ui(
+                "placeholder", "\"intro\"")));
+    o.value("to", s.to)
+        .annotate(TESSER_META(
+            label("To")
+            .doc("A node's address; empty: every node of the local networks at once")
+            .ui(
+                "placeholder", "every node")));
 }
 
 UdpApi& UdpApi::enable(bool on) {
@@ -81,38 +88,44 @@ UdpApi& UdpApi::mountPeers(bool on) {
 }
 
 void UdpApi::describe(tesser::Object& o) {
-    o.label("UDP")
+    o.annotate(TESSER_META(
+        label("UDP")
         .ui("group", "Nodes")
         .ui("summary", "enabled")
         .ui("icon", "bolt")
-        .doc("The nodes on the local networks, over Ethernet or Wi-Fi: their pages here, writes to all at once")
+        .doc("The nodes on the local networks, over Ethernet or Wi-Fi: their pages here, writes to all at once")))
         .writeAccess(Access::Admin);
     enabledNode_ = &o.value("enabled", enabled_).persist();
-    portNode_ = &o.value("port", port_).range(1024, 65535).persist().ui("widget", "number").ui("advanced");
+    portNode_ = &o.value("port", port_)
+                     .annotate(TESSER_META(range(1024, 65535).ui("widget", "number").ui("advanced"))).persist();
     interfacesNode_ = &o.value("interfaces", interfaces_)
-                           .range(1, 7)
-                           .persist()
-                           .label("Networks")
-                           .doc("The interfaces UDP serves and reaches nodes on; nothing goes by the others")
-                           .ui("widget", "flags")
-                           .ui("labels", "Ethernet,Wi-Fi,Access point")
-                           .ui("advanced");
+                           .annotate(TESSER_META(
+                               range(1, 7)
+                               .label("Networks")
+                               .doc("The interfaces UDP serves and reaches nodes on; nothing goes by the others")
+                               .ui("widget", "flags")
+                               .ui("labels", "Ethernet,Wi-Fi,Access point")
+                               .ui("advanced")))
+                           .persist();
     static const char* const kPeerAccess[] = {"public", "user", "admin", "auto"};
     accessNode_ = &o.value("peerAccess", peerAccess_, kPeerAccess)
                        .persist()
-                       .label("Nodes' level")
-                       .doc("What a node on the network may do without signing in: UDP carries no proof of who "
-                            "sends it. Auto: user while the device is open, public once it has an admin account")
-                       .ui("labels", "Public,User,Admin,Auto");
+                       .annotate(TESSER_META(
+                           label("Nodes' level")
+                           .doc("What a node on the network may do without signing in: UDP carries no proof of who "
+                                "sends it. Auto: user while the device is open, public once it has an admin account")
+                           .ui("labels", "Public,User,Admin,Auto")));
     mountNode_ = &o.value("mountPeers", mountPeers_)
                       .persist()
-                      .label("Show nodes")
-                      .doc("Mounts the TesserAPI nodes found on the networks under /peers, each with its page");
-    restartNode_ = &o.value("restartNeeded", [this] { return restart_; }).ui("hidden");
+                      .annotate(TESSER_META(
+                          label("Show nodes")
+                          .doc("Mounts the TesserAPI nodes found on the networks under /peers, each with its page")));
+    restartNode_ = &o.value("restartNeeded", [this] { return restart_; }).annotate(TESSER_META(ui("hidden")));
     o.value("restartWarning", "Some changes apply after a restart.")
-        .label("Restart needed")
-        .ui("style", "warning")
-        .ui("visibleWhen", "restartNeeded=true");
+        .annotate(TESSER_META(
+            label("Restart needed")
+            .ui("style", "warning")
+            .ui("visibleWhen", "restartNeeded=true")));
     o.action("send",
              [this](const UdpSend& s, tesser::Call& call) {
                  if (s.to.empty()) {
@@ -124,33 +137,38 @@ void UdpApi::describe(tesser::Object& o) {
                  Check c = send(s.path, s.value, s.to, &reply);
                  if (!c.isOk()) reply.fail(c.status, c.message);
              })
-        .label("Send")
-        .doc("Writes a value, or calls an action, on every node of the networks at once (one broadcast, "
-             "unanswered), or on one node");
+        .annotate(TESSER_META(
+            label("Send")
+            .doc("Writes a value, or calls an action, on every node of the networks at once (one broadcast, "
+                 "unanswered), or on one node")));
 
-    auto& st = o.object("status").label("Status");
+    auto& st = o.object("status").annotate(TESSER_META(label("Status")));
     statusNode_ = &st;
-    st.value("running", static_cast<const bool&>(running_)).label("Running");
-    st.value("sent", static_cast<const uint32_t&>(sent_)).label("Datagrams sent").ui("advanced");
-    st.value("received", static_cast<const uint32_t&>(received_)).label("Datagrams received").ui("advanced");
-    st.value("retransmits", static_cast<const uint32_t&>(retransmits_)).label("Sent again").ui("advanced");
+    st.value("running", static_cast<const bool&>(running_)).annotate(TESSER_META(label("Running")));
+    st.value("sent", static_cast<const uint32_t&>(sent_))
+        .annotate(TESSER_META(label("Datagrams sent").ui("advanced")));
+    st.value("received", static_cast<const uint32_t&>(received_))
+        .annotate(TESSER_META(label("Datagrams received").ui("advanced")));
+    st.value("retransmits", static_cast<const uint32_t&>(retransmits_))
+        .annotate(TESSER_META(label("Sent again").ui("advanced")));
     st.value("failed", static_cast<const uint32_t&>(failed_))
-        .label("Messages failed")
-        .doc("Never acknowledged: the node went away")
-        .ui("advanced");
+        .annotate(TESSER_META(label("Messages failed").doc("Never acknowledged: the node went away").ui("advanced")));
     st.value("dropped", static_cast<const uint32_t&>(dropped_))
-        .label("Datagrams dropped")
-        .doc("Arrived, then dropped: malformed or headerless, or a new node with no room")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Datagrams dropped")
+            .doc("Arrived, then dropped: malformed or headerless, or a new node with no room")
+            .ui("advanced")));
     st.value("requests", static_cast<const uint32_t&>(requests_))
-        .label("Requests served")
-        .doc("Framed requests answered, however many datagrams each took")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Requests served")
+            .doc("Framed requests answered, however many datagrams each took")
+            .ui("advanced")));
     st.value("restarts", static_cast<const uint32_t&>(restarts_))
-        .label("Transport restarts")
-        .doc("Times the transport was ended and begun again: a port or interfaces change, or the bound "
-             "interface's address changing")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Transport restarts")
+            .doc("Times the transport was ended and begun again: a port or interfaces change, or the bound "
+                 "interface's address changing")
+            .ui("advanced")));
     // The link's endpoint call table (TesserAPI's DatagramEndpoint): the calls
     // in flight, the ones refused because the table was full (maxCalls), and
     // the most in flight at once. The refusals are silent, so these are the
@@ -161,23 +179,26 @@ void UdpApi::describe(tesser::Object& o) {
             tesser::UdpLink* l = link();
             return l ? static_cast<uint32_t>(l->endpoint().pendingCalls()) : 0u;
         })
-        .label("Calls in flight")
-        .doc("The endpoint's calls in flight to the nodes nearby")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Calls in flight")
+            .doc("The endpoint's calls in flight to the nodes nearby")
+            .ui("advanced")));
     st.value("callsFull", [this] {
             tesser::UdpLink* l = link();
             return l ? l->endpoint().stats().callsFull : 0u;
         })
-        .label("Calls refused")
-        .doc("Calls refused because the call table was full (maxCalls)")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Calls refused")
+            .doc("Calls refused because the call table was full (maxCalls)")
+            .ui("advanced")));
     st.value("callsPeak", [this] {
             tesser::UdpLink* l = link();
             return l ? l->endpoint().stats().callsPeak : 0u;
         })
-        .label("Peak calls in flight")
-        .doc("The most calls the endpoint has had in flight at once")
-        .ui("advanced");
+        .annotate(TESSER_META(
+            label("Peak calls in flight")
+            .doc("The most calls the endpoint has had in flight at once")
+            .ui("advanced")));
 }
 
 void UdpApi::start() {
@@ -196,7 +217,8 @@ void UdpApi::start() {
     mountGen_ = mountNode_->generation();
     // Beside NowTP's nodes: a device reached both ways is mounted once
     // (TesserAPI's DESIGN.md section 14.1).
-    if (mountPeers_) peersObject_ = &dev_.api().object("peers").label("Nodes nearby").ui("icon", "target");
+    if (mountPeers_) peersObject_ = &dev_.api().object("peers")
+                                         .annotate(TESSER_META(label("Nodes nearby").ui("icon", "target")));
     startMs_ = static_cast<uint32_t>(dev_.core().uptimeMs());
 }
 
