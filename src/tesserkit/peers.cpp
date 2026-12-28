@@ -65,7 +65,7 @@ std::string idOf(const PeerAddress& device) {
 }
 
 // "udp/ethernet, nowtp": TesserAPI's route names (udp on any interface,
-// udp/ethernet, udp/wifi, udp/ap, nowtp), each once. Empty is valid.
+// udp/ethernet, udp/wifi, udp/ap, udp/tunnel, nowtp), each once. Empty is valid.
 bool parseOrder(const std::string& text, std::vector<RouteKind>& out) {
     std::vector<RouteKind> order;
     if (!tesser::parseRouteOrder(text, order)) return false;
@@ -92,7 +92,7 @@ Check checkOrder(const std::string& v) {
     std::vector<RouteKind> order;
     return parseOrder(v, order) ? Check::ok()
                                 : Check::fail(Status::InvalidValue,
-                                              "routes in order: udp/ethernet, udp/wifi, udp/ap, udp (any), nowtp");
+                                              "routes in order: udp/ethernet, udp/wifi, udp/ap, udp/tunnel, udp (any), nowtp");
 }
 
 // The round trip moved far enough to notify: by half of what was shown, and
@@ -230,7 +230,7 @@ void Peers::describe(tesser::Object& o) {
                       .persist()
                       .label("Routes")
                       .doc("The routes tried for each node, in order, the next one when a node is lost on one: "
-                           "udp/ethernet, udp/wifi, udp/ap, udp (any interface), nowtp")
+                           "udp/ethernet, udp/wifi, udp/ap, udp (any of these), udp/tunnel (Tailscale, else last), nowtp")
                       .ui("placeholder", "in the order the nodes were found");
     probeNode_ = &o.value("probe", probeMs_)
                       .range(0, kMaxGraceMs)

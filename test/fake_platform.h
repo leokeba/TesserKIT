@@ -1004,6 +1004,18 @@ struct UdpApi : tesserkit::UdpApiTransport {
     tesser::UdpLink* link() override { return l.get(); }
     SideFn side;
     void onSide(SideFn fn) override { side = std::move(fn); }
+    uint32_t tunnelIp = 0;
+    uint8_t tunnelPrefix = 0;
+    uint16_t tunnelMtu = 0;
+    std::vector<uint32_t> seek;
+    int tunnels = 0;
+    void tunnel(uint32_t ip, uint8_t prefix, uint16_t mtu, const std::vector<uint32_t>& s) override {
+        tunnels++;
+        tunnelIp = ip;
+        tunnelPrefix = prefix;
+        tunnelMtu = mtu;
+        seek = s;
+    }
 };
 
 // A tunnel interface: what the device hands in (input()), and a way for the
@@ -1160,6 +1172,17 @@ struct Tailscale : tesserkit::TailscaleNode {
         return true;
     }
     void status(tesserkit::TailscaleStatus& out) override { out = st; }
+    std::vector<tesserkit::TailscalePeer> peerList;
+    bool peer(int index, tesserkit::TailscalePeer& out) override {
+        if (index < 0 || static_cast<size_t>(index) >= peerList.size()) return false;
+        out = peerList[static_cast<size_t>(index)];
+        return true;
+    }
+    void peersChanged() {
+        tesserkit::TailscaleEvent e;
+        e.kind = tesserkit::TailscaleEvent::Kind::Peers;
+        if (host) host->onEvent(e);
+    }
     std::string loginUrl() override { return url; }
 
     // The node's side, through its host.

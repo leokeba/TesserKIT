@@ -1,0 +1,33 @@
+cmake_minimum_required(VERSION 3.16)
+# TesserKIT is this repository; TesserAPI, TesserUI and tsesp (the Tailscale
+# engine) are found through TESSERAPI_PATH, TESSERUI_PATH and TSESP_PATH, by
+# default checkouts next to it.
+get_filename_component(TESSERKIT_PATH "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+foreach(dep TesserAPI TesserUI)
+    string(TOUPPER "${dep}" var)
+    if(DEFINED ENV{${var}_PATH})
+        get_filename_component(${var}_PATH "$ENV{${var}_PATH}" ABSOLUTE)
+    else()
+        get_filename_component(${var}_PATH "${TESSERKIT_PATH}/../${dep}" ABSOLUTE)
+    endif()
+    if(NOT EXISTS "${${var}_PATH}/CMakeLists.txt")
+        message(FATAL_ERROR "${dep} not found at ${${var}_PATH}: clone it there, or set ${var}_PATH")
+    endif()
+endforeach()
+include("${TESSERKIT_PATH}/cmake/deps.cmake")
+include("${TESSERKIT_PATH}/cmake/example.cmake")
+include("${TESSERKIT_PATH}/cmake/tsesp.cmake")
+tesserkit_check_sibling(TesserAPI "${TESSERAPI_PATH}")
+tesserkit_check_sibling(TesserUI "${TESSERUI_PATH}")
+set(EXTRA_COMPONENT_DIRS "${TESSERKIT_PATH}" "${TESSERAPI_PATH}" "${TESSERUI_PATH}")
+tesserkit_add_tsesp()
+set(TESSERKIT_TAILSCALE_DEFAULTS "${TESSERKIT_PATH}/cmake/app.defaults"
+    "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
+# -DLED_GPIO=n: the LED's pin (default 2).
+if(DEFINED LED_GPIO)
+    tesserkit_example_defaults(TESSERKIT_TAILSCALE_DEFAULTS "CONFIG_TAILSCALE_LED_GPIO=${LED_GPIO}")
+endif()
+set(SDKCONFIG_DEFAULTS "${TESSERKIT_TAILSCALE_DEFAULTS}")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(tesserkit_tailscale)
+tesserkit_example_lto()  # LTO unless -DLTO=n (cmake/example.cmake, DESIGN.md 11)

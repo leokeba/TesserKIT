@@ -325,8 +325,8 @@ class GccCmakeArgs(unittest.TestCase):
 
 def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
                          defines=None, pinned=False, flash=None, flash_calls=None,
-                         erase=None, out=None):
-    """`tk.cmd_build` for the psram profile with `idf_shell` stubbed: it
+                         erase=None, out=None, profile='psram'):
+    """`tk.cmd_build` for `profile` with `idf_shell` stubbed: it
     records the idf.py command line instead of running ESP-IDF and leaves an
     empty tk-build.log (which cmd_build reads on success). kit_here() and
     pins() are stubbed to a stand-in TesserKIT checkout (examples/idf/full
@@ -341,7 +341,7 @@ def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
     With `out` naming a list, the build's stdout is appended to it.
     Returns (commands, exit code or 0, stderr, pinned_sources `skip` calls)."""
     kit = os.path.join(d, 'kit')
-    example = os.path.join(kit, 'examples', 'idf', 'full')
+    example = os.path.join(kit, tk.PROFILES[profile][0])
     os.makedirs(example, exist_ok=True)
     api = os.path.join(d, 'TesserAPI')
     os.makedirs(api, exist_ok=True)
@@ -368,7 +368,7 @@ def run_cmd_build_result(d, env_over, sibling_dir=None, lock=None,
     # `erase` stays off the namespace unless a caller passes it: the
     # build parser defines no --erase yet, so a --flash hand-off must
     # supply the default, and a given value must pass through unchanged.
-    a = types.SimpleNamespace(example=None, profile='psram', target=None,
+    a = types.SimpleNamespace(example=None, profile=profile, target=None,
                               pinned=pinned, dir=bdir, config=[],
                               define=['-DTAILSCALE=y'] if defines is None else defines,
                               verbose=False, flash=flash)
@@ -685,6 +685,22 @@ class BuildTsespOptional(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(pinned_calls, [frozenset()])
             self.assertIn(f'TSESP_PATH="{os.path.join(d, "tsesp")}"', commands[0])
+
+    def test_tailscale_profile_always_needs_tsesp(self):
+        # The tailscale example has the service with no -D asking for it.
+        with tempfile.TemporaryDirectory() as d:
+            env = {'TESSERAPI_PATH': os.path.join(d, 'TesserAPI')}
+            commands, code, err, _ = run_cmd_build_result(d, env, lock=self.LOCK, defines=[], profile='tailscale')
+            self.assertNotEqual(code, 0, f'no build should run, got {commands}')
+            self.assertIn('tsesp', err)
+            tsesp = os.path.join(d, 'tsesp')
+            os.makedirs(tsesp)
+            commands, code, _, _ = run_cmd_build_result(d, env, lock=self.LOCK, defines=[], profile='tailscale')
+            self.assertEqual(code, 0)
+            self.assertIn(f'TSESP_PATH="{tsesp}"', commands[0])
+            _, _, _, pinned_calls = run_cmd_build_result(d, {}, lock=self.LOCK, defines=[], pinned=True,
+                                                         profile='tailscale')
+            self.assertEqual(pinned_calls, [frozenset()])
 
     def test_pinned_with_tailscale_no_checkout_dies(self):
         with tempfile.TemporaryDirectory() as d:

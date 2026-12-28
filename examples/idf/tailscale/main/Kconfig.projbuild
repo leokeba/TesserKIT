@@ -1,0 +1,5 @@
+menu "TesserKIT Tailscale example"
+config TAILSCALE_LED_GPIO
+    int "The LED's GPIO"
+    default 2
+endmenu

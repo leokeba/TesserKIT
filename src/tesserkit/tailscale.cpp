@@ -96,6 +96,11 @@ Tailscale& Tailscale::limits(const TailscaleLimits& l) {
     return *this;
 }
 
+Tailscale& Tailscale::findNodes(bool on) {
+    findNodes_ = on;
+    return *this;
+}
+
 void Tailscale::describe(tesser::Object& o) {
     o.label("Tailscale")
         .ui("icon", "lock")
@@ -122,6 +127,11 @@ void Tailscale::describe(tesser::Object& o) {
                        .label("Ephemeral")
                        .doc("The tailnet forgets the device soon after it goes offline")
                        .ui("advanced"));
+    o.value("findNodes", findNodes_)
+        .persist()
+        .label("Find this device's group")
+        .doc("Looks among the tailnet's devices for the nodes of the group set under Nodes, and shows them with "
+             "the ones nearby. Without a group, nothing is looked for");
     settings_.add(keyGeneration_);
     settings_.add(dev_.hostnameGeneration());
     o.action("logout", [this] {
@@ -283,6 +293,21 @@ void Tailscale::tick(uint32_t nowMs) {
     if (spawnNow) spawn();
     if (wake) tcp_->wake();
     if (news) show(r);
+    seek();
+}
+
+// UdpApi's transport reaches the tailnet's nodes through the tunnel, and
+// asks them for this device's group. Told through the platform, so a
+// firmware without UdpApi doesn't link it.
+void Tailscale::seek() {
+    UdpApiTransport* udp = dev_.platform().udpApi;
+    if (!udp) return;
+    uint32_t from = address_.load();
+    bool look = from && findNodes_;
+    if (from == soughtFrom_ && (look ? nodes_ == sought_ : sought_.empty())) return;
+    soughtFrom_ = from;
+    sought_ = look ? nodes_ : std::vector<uint32_t>();
+    udp->tunnel(from, from ? kTailnetPrefix : 0, kMtu, sought_);
 }
 
 void Tailscale::show(const Report& r) {
@@ -305,6 +330,7 @@ void Tailscale::show(const Report& r) {
     relayed_ = st.relayed;
     dropped_ = st.dropped;
     memory_ = static_cast<uint32_t>(r.memory);
+    nodes_ = r.nodes;
     if (r.loggedOut && enabled_) {
         // Logged out: off until enabled again, which registers afresh.
         enabled_ = false;
@@ -335,6 +361,7 @@ uint32_t Tailscale::step(uint32_t nowMs) {
             taskRunning_ = false;
             report_.status = TailscaleStatus();
             report_.loginUrl.clear();
+            report_.nodes.clear();
             report_.memory = 0;
             report_.version++;
             stop = true;
@@ -375,6 +402,7 @@ uint32_t Tailscale::step(uint32_t nowMs) {
     drainTunnel(nowMs);
     drainUdp(nowMs);
     uint32_t next = node_->tick(nowMs);
+    if (peersChanged_) listNodes();
     if (tunnelIp_ != address_.load() && nowMs - tunnelTriedAt_ >= kRetryInitMs) raiseTunnel(nowMs);
     if (changed_ || nowMs - reportedAt_ >= kReportEveryMs) {
         reportedAt_ = nowMs;
@@ -460,6 +488,19 @@ void Tailscale::report() {
     report_.status = std::move(st);
     report_.loginUrl = std::move(url);
     report_.memory = memory;
+    report_.version++;
+}
+
+void Tailscale::listNodes() {
+    peersChanged_ = false;
+    std::vector<uint32_t> nodes;
+    TailscalePeer p;
+    for (int i = 0; node_->peer(i, p); i++) {
+        if (p.online && p.ip && p.os == kNodeOs) nodes.push_back(p.ip);
+    }
+    tesser::MutexGuard g(mutex_);
+    if (nodes == report_.nodes) return;
+    report_.nodes = std::move(nodes);
     report_.version++;
 }
 
@@ -569,6 +610,7 @@ void Tailscale::tunnelOutput(const uint8_t* packet, size_t len) { tunnel_->input
 
 void Tailscale::onEvent(const TailscaleEvent& e) {
     changed_ = true;
+    if (e.kind == TailscaleEvent::Kind::Peers) peersChanged_ = true;
     if (e.kind == TailscaleEvent::Kind::LoggedOut) {
         tesser::MutexGuard g(mutex_);
         report_.loggedOut = true;

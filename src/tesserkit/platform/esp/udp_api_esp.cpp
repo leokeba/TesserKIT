@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "tesser/transports/udp_transport.h"
+#include "tesser/udp_link.h"
 #include "tesserkit/platform.h"
 
 namespace tesserkit {
@@ -20,6 +21,8 @@ public:
             transport_.reset(new tesser::UdpTransport(&api, tesser::UdpLink::Options(), o));
         }
         if (side_) transport_->link().onSide(side_);
+        port_ = port;
+        applyTunnel();
         transport_->setName(name);
         transport_->setInterfaces(interfaces);
         polled_ = !ownTask;
@@ -34,11 +37,35 @@ public:
     }
     tesser::UdpLink* link() override { return transport_ ? &transport_->link() : nullptr; }
     void onSide(SideFn fn) override { side_ = std::move(fn); }
+    void tunnel(uint32_t ip, uint8_t prefix, uint16_t mtu, const std::vector<uint32_t>& seek) override {
+        tunnelIp_ = ip;
+        tunnelPrefix_ = prefix;
+        tunnelMtu_ = mtu;
+        seek_ = seek;
+        applyTunnel();
+    }
 
 private:
+    void applyTunnel() {
+        if (!transport_) return;
+        transport_->link().setTunnel(tunnelIp_, tunnelPrefix_, tunnelMtu_);
+        std::vector<tesser::PeerAddress> at;
+        at.reserve(seek_.size());
+        for (uint32_t a : seek_) {
+            at.push_back(tesser::udpAddress(static_cast<uint8_t>(a >> 24), static_cast<uint8_t>(a >> 16),
+                                            static_cast<uint8_t>(a >> 8), static_cast<uint8_t>(a), port_));
+        }
+        transport_->link().seek(at);
+    }
+
     SideFn side_;
     std::unique_ptr<tesser::UdpTransport> transport_;
     bool polled_ = false;  // no worker task: poll() does its work
+    uint16_t port_ = 0;
+    uint32_t tunnelIp_ = 0;
+    uint8_t tunnelPrefix_ = 0;
+    uint16_t tunnelMtu_ = 0;
+    std::vector<uint32_t> seek_;
 };
 
 }  // namespace

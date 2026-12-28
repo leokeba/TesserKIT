@@ -619,6 +619,13 @@ struct TailscaleStatus {
     uint32_t filtered = 0;  // packets from peers the access rules refused
 };
 
+// Another device of the tailnet.
+struct TailscalePeer {
+    uint32_t ip = 0;      // its tailnet address
+    bool online = false;  // connected to the control server
+    std::string os;       // "linux", "iOS"; a device on tsesp's engine says "esp32"; empty: not told
+};
+
 enum class TailscaleTx : uint8_t { Sent, Staged, NoRoute, NoPath, Dropped };
 
 // What a TailscaleNode asks of its integrator, from inside its own calls.
@@ -679,6 +686,12 @@ public:
     // no such peer is known. Makes no callback, changes nothing.
     virtual bool resolve(const char* name, uint32_t& ip) = 0;
     virtual void status(TailscaleStatus& out) = 0;
+    // The other devices by index, from 0: false past the last.
+    virtual bool peer(int index, TailscalePeer& out) {
+        (void)index;
+        (void)out;
+        return false;
+    }
     // The interactive login's URL, or empty: it grants a login, so it
     // never goes to a log.
     virtual std::string loginUrl() = 0;
@@ -995,6 +1008,15 @@ public:
     using SideFn = std::function<void(const tesser::PeerAddress& from, const tesser::PeerAddress& device,
                                       const uint8_t* data, size_t len, uint64_t rxUs)>;
     virtual void onSide(SideFn fn) = 0;
+    // A VPN's interface that UDP reaches nodes through (UdpLink::setTunnel();
+    // prefix 0: none), and the addresses there to look for the device's group
+    // at (UdpLink::seek()). Any time, kept across begin().
+    virtual void tunnel(uint32_t ip, uint8_t prefix, uint16_t mtu, const std::vector<uint32_t>& seek) {
+        (void)ip;
+        (void)prefix;
+        (void)mtu;
+        (void)seek;
+    }
 };
 
 // A task of its own, above the device's, that runs a function at given

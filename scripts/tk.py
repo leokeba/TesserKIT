@@ -16,7 +16,8 @@ works too.
   tk flash BOARD BUILD_DIR --erase   the whole flash erased first (settings gone)
   tk flash BOARD --release [TAG] --image NAME
                                      a GitHub release's app (NAME: full, classic,
-                                     classic-gledopto, minimal, psram; settings kept)
+                                     classic-gledopto, minimal, psram, tailscale;
+                                     settings kept)
   tk flash BOARD --release ... --factory
                                      the release's factory image (erases the settings)
   tk monitor BOARD [--seconds N] [--reset]
@@ -38,7 +39,8 @@ works too.
   tk coredump --file DUMP [--search DIR]   decode a dump already fetched, with no board
   tk find [--seconds N]              TesserKIT devices on the network (mDNS)
   tk build PROFILE [--pinned] [--flash BOARD]  an example's firmware (full, classic,
-                                     classic-gledopto, psram, minimal), its room printed;
+                                     classic-gledopto, psram, minimal, tailscale), its
+                                     room printed;
                                      in an application, its firmware/ with no PROFILE
   tk test [REPO] [--gcc] [FILTER]    host tests (REPO: TesserKIT, TesserAPI, NowTP, TesserUI,
                                      an application's directory name, or a path)
@@ -392,7 +394,7 @@ def cmd_flash(a):
         rc = esptool('--port', port, '--baud', baud, 'write-flash', '@flash_args', cwd=a.build_dir).returncode
     else:
         if not a.image:
-            die('--release needs --image (full, classic, classic-gledopto, minimal, psram)')
+            die('--release needs --image (full, classic, classic-gledopto, minimal, psram, tailscale)')
         target = a.target or b.target
         path = release_asset(a.release or None, a.image, target, a.factory)
         b.check_mac()
@@ -2079,6 +2081,7 @@ PROFILES = {
     'classic-gledopto': ('examples/idf/full', ['-DPROFILE=classic', '-DETHERNET_BOARD=gledopto'], 'esp32'),
     'psram': ('examples/idf/full', ['-DPROFILE=psram'], 'esp32s3'),
     'minimal': ('examples/idf/minimal', [], 'esp32'),
+    'tailscale': ('examples/idf/tailscale', [], 'esp32'),
 }
 
 
@@ -2246,8 +2249,11 @@ def cmd_build(a):
     locked = pins(owner)
     # tsesp is the one deps.lock pin only some builds need: the Tailscale
     # service's engine, asked for with -D TAILSCALE=y (or the sdkconfig
-    # option). Without it, a build goes on with no tsesp checkout at all.
+    # option), or built with it always (the tailscale example). Without it, a
+    # build goes on with no tsesp checkout at all.
     def wants_tailscale():
+        if os.path.basename(os.path.normpath(example)) == 'tailscale':
+            return True
         for d in a.define or []:
             name, _, value = (d[2:] if d.startswith('-D') else d).partition('=')
             if name == 'TAILSCALE' and value.lower() not in ('n', '0', 'off', 'false', 'no'):
@@ -2405,7 +2411,7 @@ def main():
     p = board_cmd('flash', cmd_flash, 'flash a build directory, or a GitHub release')
     p.add_argument('build_dir', nargs='?', help='an ESP-IDF build directory (its flash_args)')
     p.add_argument('--release', nargs='?', const='', metavar='TAG', help='a release (default: the latest)')
-    p.add_argument('--image', help='with --release: full, classic, classic-gledopto, minimal or psram')
+    p.add_argument('--image', help='with --release: full, classic, classic-gledopto, minimal, psram or tailscale')
     p.add_argument('--target', help='with --release: esp32, esp32s3, esp32c3 (else the board\'s "target", or esp32)')
     p.add_argument('--factory', action='store_true', help='with --release: the whole flash at 0x0, erasing the settings')
     p.add_argument('--erase', action='store_true',

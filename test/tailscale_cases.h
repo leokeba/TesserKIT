@@ -100,6 +100,52 @@ TEST(tailscale_address_brings_the_tunnel_up) {
     CHECK_EQ(r.value("/sys/tailscale/status/online"), "2");
 }
 
+// The tailnet's online ESP devices are told to UdpApi's transport, which asks
+// them for the device's group; phones and computers are left alone.
+TEST(tailscale_finds_nodes) {
+    TsRig r;
+    tesserkit::UdpApi udp{r.dev};
+    constexpr uint32_t kLamp = 0x64400A06, kMotor = 0x64400A07, kPhone = 0x64400A08;
+    r.node.peerList = {{kLamp, true, "esp32"}, {kMotor, false, "esp32"}, {kPhone, true, "iOS"}, {0, true, "esp32"}};
+    r.up();
+    fake::UdpApi& t = r.fake.udpApi;
+    r.node.onTick = [&](uint32_t) {
+        if (r.node.st.state == TailscaleState::Running) return;
+        r.node.state(TailscaleState::Running);
+        r.node.address(kTailnet);
+        r.node.peersChanged();
+    };
+    r.sync();
+    CHECK_EQ(t.tunnelIp, kTailnet);
+    CHECK_EQ(t.tunnelPrefix, 10);
+    CHECK_EQ(t.tunnelMtu, 1280);
+    CHECK(t.seek == std::vector<uint32_t>{kLamp});
+    // The motor comes online.
+    int told = t.tunnels;
+    r.node.peerList[1].online = true;
+    r.node.peersChanged();
+    r.sync();
+    CHECK(t.seek == (std::vector<uint32_t>{kLamp, kMotor}));
+    CHECK_EQ(t.tunnels, told + 1);
+    r.node.peersChanged();  // no news: not told again
+    r.sync();
+    CHECK_EQ(t.tunnels, told + 1);
+    // Not looking: the tunnel stays, for nodes declared by their address.
+    CHECK(r.set("/sys/tailscale/findNodes", "false").status == Status::Ok);
+    r.sync();
+    CHECK_EQ(t.tunnelIp, kTailnet);
+    CHECK(t.seek.empty());
+    // Off: no tunnel.
+    CHECK(r.set("/sys/tailscale/findNodes", "true").status == Status::Ok);
+    r.sync();
+    CHECK_EQ(t.seek.size(), size_t(2));
+    CHECK(r.set("/sys/tailscale/enabled", "false").status == Status::Ok);
+    r.sync();
+    r.sync();
+    CHECK_EQ(t.tunnelPrefix, 0);
+    CHECK(t.seek.empty());
+}
+
 // The interface's buffer doesn't fit when the address comes, once: it is
 // tried again, rather than a node "connected" that nobody reaches.
 TEST(tailscale_retries_the_tunnel_interface) {

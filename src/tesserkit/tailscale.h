@@ -3,6 +3,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "tesser/platform.h"
 #include "tesserkit/device.h"
@@ -53,6 +54,9 @@ public:
     static constexpr size_t kMaxAuthKey = 127;
     // Relays at once, at most (TailscaleLimits::maxRelays).
     static constexpr uint8_t kMaxRelays = 4;
+    // What the devices on tsesp's engine say they run (its Hostinfo): the
+    // only ones worth asking for this device's group.
+    static constexpr const char* kNodeOs = "esp32";
 
     explicit Tailscale(Device& dev) : Service(dev, "tailscale") {}
     ~Tailscale() override;
@@ -65,6 +69,10 @@ public:
     Tailscale& authKey(const char* key);
     Tailscale& ephemeral(bool on);
     Tailscale& limits(const TailscaleLimits& l);
+    // Looks for the nodes of this device's group (/sys/peers/group) among
+    // the tailnet's devices, for UdpApi to mount under /peers (default true;
+    // nothing is looked for without a group).
+    Tailscale& findNodes(bool on);
 
     void describe(tesser::Object& o) override;
 
@@ -103,6 +111,7 @@ private:
         size_t memory = 0;
         bool noMemory = false;   // init() failed
         bool loggedOut = false;  // a logout finished
+        std::vector<uint32_t> nodes;  // the online peers that may be TesserKIT devices
     };
     struct Packet {
         uint8_t* data = nullptr;  // kMtu bytes
@@ -131,6 +140,7 @@ private:
     void drainTunnel(uint32_t nowMs);
     void drainUdp(uint32_t nowMs);
     void report();
+    void listNodes();
     // The IP stack's task: a packet for the tunnel's subnet.
     void queuePacket(const uint8_t* packet, size_t len);
 
@@ -138,11 +148,13 @@ private:
     void ask();
     void spawn();
     void show(const Report& r);
+    void seek();
     bool storeKey(const std::string& key);
 
     // Settings.
     bool enabled_ = false;
     bool ephemeral_ = false;
+    bool findNodes_ = true;
     std::string defaultKey_;
     TailscaleLimits limits_;
     std::string key_;  // the auth key in use: the stored one, else the default
@@ -164,6 +176,9 @@ private:
     uint32_t shown_ = 0;          // Report::version as last shown
     uint32_t spawnFailedAt_ = 0;  // the task couldn't be created, then (0: it could)
     tesser::Node* status_ = nullptr;
+    // What UdpApi's transport was last told (seek()).
+    std::vector<uint32_t> nodes_, sought_;
+    uint32_t soughtFrom_ = 0;
 
     // Shared.
     tesser::Mutex mutex_{tesser::kRankLeaf, "tailscale"};  // wanted_, report_, taskRunning_
@@ -186,6 +201,7 @@ private:
     uint8_t* datagram_ = nullptr;  // kDatagramBytes
     uint8_t* scratch_ = nullptr;   // kMtu: a packet from the tunnel's queue
     bool changed_ = false;         // the report has news
+    bool peersChanged_ = false;    // the engine's peer table changed
     uint32_t reportedAt_ = 0;
     uint32_t tunnelIp_ = 0;        // the address the engine has: address_ once the tunnel is up
     uint32_t tunnelTriedAt_ = 0;

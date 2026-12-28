@@ -1168,7 +1168,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
 /sys/udp                label "UDP", ui.icon "bolt", write Admin
   enabled *(p)          boolean (default true)
   port *(p)             integer 1024–65535 (default 8484), advanced
-  interfaces *(p)       flags Ethernet, Wi-Fi, Access point (default all), advanced: where UDP serves and reaches nodes
+  interfaces *(p)       flags Ethernet, Wi-Fi, Access point (default all), advanced: where UDP serves and reaches nodes; the tailnet (§5.28) only with all of them
   peerAccess *(p)       enum public, user, admin, auto (default auto: user while the device is open, public in secure mode, §7): the level of a node that presents no token
   mountPeers *(p)       boolean (default true): the nodes found on the networks under /peers (at the next restart)
   restartNeeded         hidden; restartWarning, a warning callout while it is true
@@ -1229,7 +1229,7 @@ Two addresses in one subnet confuse routing: give the cable its own subnet, or l
   **A discovery filter, not access control:** any node can claim a group; isolation is NowTP's pairing key, tokens and access levels (§7).
 - **Routes:** UdpApi (§5.18) and NowTp (§5.11) mount their nodes under the same `/peers`, and a device both reach is one node there with a route per transport (TesserAPI §14.3, 02c3bf4): requests take the first online route in the order, the next one when a node is lost on it (UDP: a message unacknowledged for 3 s, a goodbye, a restart; NowTP: discovery losing it), and come back to the preferred one as soon as it is heard again.
   `order` is TesserAPI's default route order, a node's `order` its own; both apply at once, to nodes already mounted and to devices that appear later.
-- **Route names** (TesserAPI 1cf73f9): `udp/ethernet`, `udp/wifi` (the station) and `udp/ap` are UDP by one interface, the one whose subnet holds the node's address; `udp` is UDP by any; `nowtp`.
+- **Route names** (TesserAPI 1cf73f9): `udp/ethernet`, `udp/wifi` (the station) and `udp/ap` are UDP by one interface, the one whose subnet holds the node's address; `udp` is UDP by any of them; `nowtp`; `udp/tunnel` is UDP through the tailnet (§5.28), which `udp` doesn't cover, and which comes last unless the order names it.
   A device heard on two interfaces has a UDP route by each.
   Routes the order doesn't name come after the named ones, so `udp/ethernet, nowtp` tries Ethernet, then NowTP, then UDP over Wi-Fi; to never use UDP over Wi-Fi, keep UDP off it (`/sys/udp/interfaces`, §5.18).
   Checked on the devkits (Wi-Fi only): their routes read `nowtp, udp/wifi`; `udp/wifi, nowtp` took UDP and `udp/ethernet, nowtp` NowTP, UDP over Wi-Fi coming after; with V3's UDP kept to Ethernet (which it hasn't), R1 showed `udp/wifi (offline)` and went over NowTP, and came back to UDP when V3's interfaces were all again.
@@ -1555,6 +1555,7 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   enabled *(p)          boolean (default false, or the firmware's enable())
   authKey               string, secret, write-only, ≤ 127: kept with the secrets (§6.4), not the settings; empty: the firmware's authKey(), else a login link
   ephemeral *(p)        boolean (default false), advanced
+  findNodes *(p)        boolean (default true), advanced: look for this device's groups among the tailnet's ESP32s
   logout                action: leaves the tailnet, forgets the keys, turns enabled off
   status/               state (in words), address (100.x.y.z), name (MagicDNS), error, loginUrl (Admin only),
                         authKey (stored: boolean), relay, keyExpiry, peers, online, direct, relayed, dropped, memory, queueDropped, filtered (advanced)
@@ -1580,6 +1581,17 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   Tailscale's default policy allows everything; a tightened one must allow the device's port 80 (and ICMP), or its page stops answering over the tunnel, though not over Wi-Fi.
   Refused packets are counted in `status/filtered`; replies to what the device sent need no rule.
   Rules beyond `limits().maxFilterEntries` (64) aren't cut short: every new connection is refused, and `status/error` says so while the state stays `connected`.
+- **Approval:** in a tailnet that approves its devices, one not yet approved says `waiting for an admin to approve this device` in `status/error`, and asks again by itself, less and less often (tsesp 5da007a; host-tested only, not against the real server).
+- **Finding nodes** (Leo, 2026-12-28): a tailnet carries no broadcast, so UdpApi's advertisements (§5.18) don't cross it.
+  With a discovery group set (§5.19) and `findNodes` on, the service lists the tailnet's online peers whose system is `esp32`, as every device on this engine registers, and UdpApi's transport asks each one for the group (TesserAPI §10.7, Seeking).
+  Phones, computers and servers are never asked.
+  Each question can cost a WireGuard handshake at both ends, so a device that doesn't answer is asked after 5 s, then twice as long each time, up to 10 min.
+  Without a group nothing is asked, and no node is mounted through the tunnel.
+  The tailnet's access rules must allow UDP 8484 between the devices.
+  A node on the same network is found there too, and reached there: `udp/tunnel` comes after every other route unless the order names it (§5.19).
+  Measured with an S3 (`psram` profile) and a CYD (the example) in one tailnet and on one LAN: each found the other within 14 s, and with the order forcing the tunnel, reads took about 100 ms (median) and 45 s of load from three clients made 1033 requests with none lost.
+  Not tested: nodes on different networks, through a relay, and the failover from Wi-Fi to the tunnel.
+  Each node found takes one of the engine's `maxSessions` (8) while they talk, every 5 s: a larger group makes sessions take turns, a handshake each time.
 - **Key expiry:** a node key that expires is replaced by itself, the device staying the same node, with the auth key if control still takes it, else after a login (`status/loginUrl`).
 - **Tunnel:** the engine's address brings the `Tunnel` up (§3.3) as 100.64.0.0/10, the whole tailnet, though the node's own address is a /32, so every peer is routed to it; never the default route, no DHCP or mDNS on it.
   The platform's netif is added with a NULL state: ESP-IDF's global netif callback reads the state as an `esp_netif_t*`, and a pointer to the tunnel's own object panics in `netif_set_addr` (found on the first S3 join, 2026-12-21).
@@ -1593,12 +1605,15 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   The first version targets the `psram` profile; tsesp's estimate for the default limits (32 peers, 8 sessions, 64 filter entries, 16 flows, 1 relay, 4 staged packets) is 45–50 KB, plus the relay's TLS session.
 - **Build:** `CONFIG_TESSERKIT_TAILSCALE` requires tsesp as a component named `tsesp` (its repository's root), found among the build's components and linked as TesserAPI is, since a requirement on a Kconfig option isn't known when ESP-IDF resolves requirements; without it the service says `not in this firmware`.
   Without PSRAM it fits a small set of services on a classic ESP32 (2026-12-25, a CYD on `examples/idf/minimal` plus this service, the full example's mbedTLS settings, default limits and queue, 160 MHz, tsesp b439a7a): about 84 KB of heap in all with a session up, 97 KB free after traffic (largest block 57 KB) and 67 KB at the lowest in five minutes of load, 202–236 KB/s of raw TCP on a direct path and up to 87 KB/s through a relay, 3,460 bytes of the task's stack.
-  Not measured there: MQTT, Ethernet, HTTPS downloads beside it, or a long uptime.
+  `examples/idf/tailscale` is that set, with UdpApi and Peers besides (2026-12-28, the CYD): about 80 KB of heap free once connected, 57 KB at the lowest under 45 s of load from three clients through the tunnel.
+  HTTPS doesn't fit beside it there: the relay's session holds its `kTlsBytes` while it is connected, so a release check is refused (`not enough free memory for HTTPS now`), and the example updates by upload.
+  Not measured there: MQTT, Ethernet, or a long uptime.
   The `psram` profile's full set doesn't fit without PSRAM: on an S3 with it off (2026-12-21) the heap fell to 724 bytes, the relay's TLS session was refused and the Wi-Fi driver crashed.
   The full example builds it with `-DTAILSCALE=y`, from `TSESP_PATH` (default `../tsesp`), and enables it when `secrets.h` defines `TS_AUTH_KEY`: about 67 KB of flash on the psram profile (2026-12-21, tsesp 68f9671).
   `deps.lock` pins tsesp (scripts/pin.sh updates it from `../tsesp`), but only Tailscale builds need it: `tk build` and `tk build --pinned` go on without a checkout unless `-D TAILSCALE=y` asks for it, and then stop asking for the clone; `test/hil.py` fetches the pin like the others and exports `TSESP_PATH`.
-   CI checks the pin out beside the repository and waits for its CI before releasing, but the released images never pass `-DTAILSCALE=y`, so they stay without Tailscale.
-- **Not yet** *(later)*: MagicDNS answers for other services (an lwIP DNS hook calling `resolve()`), a list of peers in the tree, Headscale (another control server and key), IPv6, subnet routes, the `classic` profile (only a minimal set is measured without PSRAM, above), the strict `Host` check accepting `<host>.<tailnet>.ts.net`.
+   CI checks the pin out beside the repository and waits for its CI before releasing; of the released images only `tesserkit-tailscale-esp32` has Tailscale, with no key in it.
+- **Not yet** *(later)*: MagicDNS answers for other services (an lwIP DNS hook calling `resolve()`), a list of peers in the tree, IPv6, subnet routes, exit nodes, the `classic` profile (only a small set is measured without PSRAM, above), the strict `Host` check accepting `<host>.<tailnet>.ts.net`, a certificate for that name.
+  Ways to join: an OAuth client's secret in place of an auth key (a token exchange over HTTPS), asking for tags with a login link, Tailnet Lock, Headscale (another control server and key, over HTTPS), a gateway handing its key to new nodes, the auth key in the captive portal, the login link as a QR code.
 
 ### 5.17 Later
 
@@ -2169,7 +2184,7 @@ TesserKIT/
   After the release, the summary also carries each image's change since the previous release (`scripts/size_delta.py`, against `gh release view <previous tag> --json assets`), a table of every asset -- new, removed, or a signed delta -- with a warning over 4 KB of growth, because the room line shows growth only when the gate trips, weeks later.
   The delta is informational only: nothing in it fails a release, whether growth should gate one being the repository owner's call.
   Several firmwares go into one release with `projects`, a JSON list of `{project, name, build-args, targets}`, instead of `project`, `name` and `build-args`; an entry's `targets` replaces the `targets` input for it.
-  TesserKIT's `release.yml` calls it on each push to main, after the host tests, with `stamp-command: python3 scripts/version.py "$VERSION"`, for `examples/idf/minimal` with `-DWITH_GITHUB=1` (`tesserkit-minimal-*`) and `examples/idf/full` (`tesserkit-full-*`, NowTP checked out beside) on ESP32, ESP32-C3 and ESP32-S3, and for the full example's `classic` profile on ESP32 (`tesserkit-classic-esp32`, and `tesserkit-classic-gledopto-esp32` with the Gledopto's Ethernet) and its `psram` profile on the ESP32-S3 (`tesserkit-psram-esp32s3`; §11, Profiles); applications call it for their own firmware (`uses: leokeba/TesserKIT/.github/workflows/firmware.yml@main`).
+  TesserKIT's `release.yml` calls it on each push to main, after the host tests, with `stamp-command: python3 scripts/version.py "$VERSION"`, for `examples/idf/minimal` with `-DWITH_GITHUB=1` (`tesserkit-minimal-*`) and `examples/idf/full` (`tesserkit-full-*`, NowTP checked out beside) on ESP32, ESP32-C3 and ESP32-S3, and for the full example's `classic` profile on ESP32 (`tesserkit-classic-esp32`, and `tesserkit-classic-gledopto-esp32` with the Gledopto's Ethernet) and its `psram` profile on the ESP32-S3 (`tesserkit-psram-esp32s3`; §11, Profiles), and for `examples/idf/tailscale` on ESP32 (`tesserkit-tailscale-esp32`, §5.28); applications call it for their own firmware (`uses: leokeba/TesserKIT/.github/workflows/firmware.yml@main`).
   `[skip ci]` in a commit message skips the release.
 - **Launcher:** `release.yml` also publishes the launcher (§8) to GitHub Pages after the host tests: TesserUI's bundle, built from the TesserUI commit `deps.lock` pins, as the firmware's is, with `pages/index.html`, which makes it a launcher titled TesserKIT (`window.TESSER = {launcher: true, title: "TesserKIT", firmware, bridge}`).
   It waits for the release, then copies the latest three releases' factory images next to the page (TesserUI's `web/scripts/firmware.mjs`, about 9 MB a release), and TesserUI's flasher with them: the launcher installs the full or minimal example on a board over USB, then sets up its Wi-Fi through `/sys/network/wifi` (TesserUI §9.7.1).

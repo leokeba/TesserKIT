@@ -195,6 +195,15 @@ public:
         out.filtered = s.filter_dropped;
     }
 
+    bool peer(int index, TailscalePeer& out) override {
+        ts_node_peer_info p;
+        if (!node_ || ts_node_peer_at(node_, index, &p) != 0) return false;
+        out.ip = fromNode(p.addr);
+        out.online = p.online != 0;
+        out.os = p.os;
+        return true;
+    }
+
     std::string loginUrl() override { return node_ ? ts_node_login_url(node_) : ""; }
 
 private:

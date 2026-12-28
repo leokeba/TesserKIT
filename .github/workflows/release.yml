@@ -172,7 +172,8 @@ jobs:
          {"project": "examples/idf/full", "name": "tesserkit-classic", "build-args": "-DPROFILE=classic", "targets": ["esp32"]},
          {"project": "examples/idf/full", "name": "tesserkit-classic-gledopto",
           "build-args": "-DPROFILE=classic -DETHERNET_BOARD=gledopto", "targets": ["esp32"]},
-         {"project": "examples/idf/full", "name": "tesserkit-psram", "build-args": "-DPROFILE=psram", "targets": ["esp32s3"]}]
+         {"project": "examples/idf/full", "name": "tesserkit-psram", "build-args": "-DPROFILE=psram", "targets": ["esp32s3"]},
+         {"project": "examples/idf/tailscale", "name": "tesserkit-tailscale", "targets": ["esp32"]}]
       targets: '["esp32", "esp32c3", "esp32s3"]'
       # TesserKIT's own images on ESP-IDF 6.1 (2026-10-24, Leo); the
       # workflow's default stays 5.5 for applications, whose code may use
