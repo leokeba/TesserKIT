@@ -144,6 +144,10 @@ public:
     }
 
     // Factory defaults, before Device::begin().
+    Timeline& file(const char* path) {
+        file_ = path;
+        return *this;
+    }
     Timeline& loop(bool on) {
         loop_ = on;
         return *this;
@@ -219,7 +223,15 @@ private:
     // the part goes on at the same moment, by the new time.
     void timeStepped(int64_t stepUs);
 
+    // /<name>/content: the part's file itself, uploaded and downloaded.
+    std::unique_ptr<tesser::FileSink> openContent(tesser::FileRequest& r);
+    friend class PartSink;
+
     std::string file_;   // the part's path on Files
+    // The CRC-32 of the last part uploaded to `content`, 0 for none: a
+    // master asks it whether this node has the part it would send.
+    uint32_t crc_ = 0;
+    tesser::Node* crcNode_ = nullptr;
     bool loop_ = false;
     bool resume_ = false;
     bool resumeSeen_ = false;

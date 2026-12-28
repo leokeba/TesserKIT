@@ -514,6 +514,98 @@ TEST(timeline_a_part_goes_through_its_states) {
     CHECK_EQ(r.num("/part/length"), 200u);
 }
 
+// A part uploaded to its own node: in place once whole, its directory made,
+// its CRC-32 kept across a restart; refused to a user and while it plays.
+TEST(timeline_takes_its_part_as_an_upload) {
+    TimelineRig r;
+    r.begin();
+    const std::string text = "0 /lamp/on true\n100 /lamp/on false\n";
+    const uint32_t crc = tesser::detail::crc32(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    CHECK_EQ(r.num("/part/crc"), 0u);
+    CHECK_EQ(r.upload("/part/content", text, false).status, rig::Status::Unauthorized);
+    CHECK_EQ(r.upload("/part/content", text, true, 7).status, rig::Status::Ok);
+    CHECK_EQ(r.num("/part/crc"), crc);
+    CHECK_EQ(r.download("/part/content").body, text);
+    CHECK(r.set("/part/play").done);
+    CHECK_EQ(r.upload("/part/content", "0 /lamp/on true\n").status, rig::Status::NotAllowed);  // about to
+    r.run(340);
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK_EQ(r.upload("/part/content", "0 /lamp/on true\n").status, rig::Status::NotAllowed);
+    CHECK_EQ(r.num("/part/crc"), crc);
+    r.run(200);
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+    // Cut short: the part it had stays.
+    r.upload("/part/content", std::string(4096, ' '), true, 1024, 2048);
+    CHECK_EQ(r.download("/part/content").body, text);
+    CHECK_EQ(r.num("/part/crc"), crc);
+    CHECK_EQ(r.upload("/part/content", "0 /lamp/on true\n").status, rig::Status::Ok);
+    CHECK(r.num("/part/crc") != crc);
+    // Another file: not what was uploaded.
+    CHECK(r.set("/part/file", "\"/other.tl\"").done);
+    CHECK_EQ(r.num("/part/crc"), 0u);
+}
+
+// No room for the part it has and the next: the old one goes first, and one
+// that wouldn't fit even so leaves it.
+TEST(timeline_makes_room_for_the_next_part) {
+    TimelineRig r;
+    r.fake.fs.total = 40000;
+    r.begin();
+    CHECK_EQ(r.upload("/part/content", std::string(30000, 'a')).status, rig::Status::Ok);
+    const uint64_t crc = r.num("/part/crc");
+    CHECK_EQ(r.upload("/part/content", std::string(90000, 'b')).status, rig::Status::TooLarge);
+    CHECK_EQ(r.num("/part/crc"), crc);
+    CHECK_EQ(r.upload("/part/content", std::string(31000, 'c')).status, rig::Status::Ok);
+    CHECK_EQ(r.download("/part/content").body.substr(0, 3), "ccc");
+}
+
+// Played while its next part arrives: the upload fails at its end, and the
+// part plays on.
+TEST(timeline_an_upload_overtaken_by_a_play) {
+    TimelineRig r;
+    r.begin();
+    const std::string text = "0 /lamp/on true\n100 /lamp/on false\n";
+    CHECK_EQ(r.upload("/part/content", text).status, rig::Status::Ok);
+    const uint64_t crc = r.num("/part/crc");
+    tesser::FileTransfer t(r.dev.api());
+    tesser::Client c;
+    c.authenticated = true;
+    tesser::StringReply reply;
+    CHECK(t.openUpload("/part/content", c, 3, reply) == tesser::FileTransfer::Open::Ok);
+    CHECK(r.set("/part/play").done);
+    r.run(340);
+    CHECK(t.write(reinterpret_cast<const uint8_t*>("0 /"), 3, reply));
+    t.finish(reply);
+    CHECK_EQ(reply.status, rig::Status::NotAllowed);
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK(r.lamp);
+    CHECK_EQ(r.num("/part/crc"), crc);
+}
+
+// The part it has is known across a restart, unless its file is gone.
+TEST(timeline_knows_its_part_after_a_restart) {
+    const std::string text = "0 /part {}\n";
+    std::string crc;
+    std::map<std::string, std::string> records;
+    for (int boot = 0; boot < 3; boot++) {
+        TimelineRig r;
+        r.storage.records = records;
+        // The filesystem outlives the first restart, not the second.
+        if (boot == 1) r.writePart("part.tl", text);
+        r.part.file("/part.tl");
+        r.begin();
+        if (boot == 0) {
+            CHECK_EQ(r.upload("/part/content", text).status, rig::Status::Ok);
+            crc = r.value("/part/crc");
+            CHECK(crc != "0");
+            r.run(4000);  // saved
+        } else {
+            CHECK_EQ(r.value("/part/crc"), boot == 1 ? crc : "0");
+        }
+        records = r.storage.records;
+    }
+}
+
 // An empty part: ended at its start, its length 0.
 TEST(timeline_an_empty_part_ends_at_its_start) {
     TimelineRig r;

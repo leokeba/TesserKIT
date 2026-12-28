@@ -4,10 +4,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 
 #include "tesser/budget.h"
+#include "tesser/file.h"
 #include "tesser/json_writer.h"
 #include "tesser/platform.h"
 #include "tesserkit/files.h"
@@ -216,6 +218,61 @@ void merge(JsonVariant dst, JsonVariantConst patch) {
 
 }  // namespace
 
+// An upload to /<name>/content: Files' own (a temporary file, which takes
+// the part's place once whole), its CRC-32 taken on the way.
+class PartSink : public tesser::FileSink {
+public:
+    PartSink(Timeline& part, std::unique_ptr<tesser::FileSink> file) : part_(part), file_(std::move(file)) {}
+    tesser::Check write(const uint8_t* data, size_t len) override {
+        crc_ = tesser::detail::crc32(data, len, crc_);
+        return file_->write(data, len);
+    }
+    tesser::Check finish(tesser::JsonWriter& reply) override {
+        tesser::Lock lock(part_.dev_.api());
+        // Played since the upload began: the reader has the old file open,
+        // which LittleFS won't replace.
+        if (part_.active() || part_.playPending_) return tesser::Check::fail(tesser::Status::NotAllowed, "playing");
+        part_.reader_.close();
+        tesser::Check c = file_->finish(reply);
+        if (!c.isOk()) return c;
+        part_.crc_ = crc_;
+        part_.crcNode_->changed();
+        return c;
+    }
+
+private:
+    Timeline& part_;
+    std::unique_ptr<tesser::FileSink> file_;
+    uint32_t crc_ = 0;
+};
+
+std::unique_ptr<tesser::FileSink> Timeline::openContent(tesser::FileRequest& r) {
+    Files* files = dev_.files();
+    if (!files) {
+        r.refuse(tesser::Status::NotAllowed, "no filesystem");
+        return nullptr;
+    }
+    if (active() || playPending_) {
+        r.refuse(tesser::Status::NotAllowed, "playing");
+        return nullptr;
+    }
+    size_t slash = file_.rfind('/');
+    if (slash != std::string::npos && slash > 0) files->mkdir(file_.substr(0, slash));
+    // No room for both: the old part, about to be replaced, goes first.
+    std::string old = files->path(file_);
+    struct stat st;
+    if (r.size > files->roomBytes() && !old.empty() && stat(old.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+        r.size <= files->roomBytes() + static_cast<uint64_t>(st.st_size)) {
+        reader_.close();
+        files->remove(file_);
+        crc_ = 0;
+        crcNode_->changed();
+    }
+    auto sink = files->sink(file_, r);
+    if (!sink) return nullptr;
+    return std::unique_ptr<tesser::FileSink>(new PartSink(*this, std::move(sink)));
+}
+
 void Timeline::attach(tesser::Object& sys) {
     (void)sys;  // the application's: at the root, beside its own tree
     describe(dev_.api().object(name()));
@@ -223,13 +280,40 @@ void Timeline::attach(tesser::Object& sys) {
 
 void Timeline::describe(tesser::Object& o) {
     o.annotate(TESSER_META(label("Timeline").doc("A node's part, played on network time").ui("icon", "play")));
-    o.value("file", file_)
+    o.value("file", [this] { return file_; },
+            [this](const std::string& path) {
+                if (path == file_) return;
+                file_ = path;
+                crc_ = 0;  // another file's
+                if (crcNode_) crcNode_->changed();
+            })
         .validate(limits::atMost<limits::kPath>)
         .annotate(TESSER_META(
             label("Part file")
             .doc("The part's file, a path on Files: one write per line, \"<ms> <path> <json>\", sorted by time")))
         .writeAccess(tesser::Access::Admin)
         .persist();
+    o.file("content")
+        .upload([this](tesser::FileRequest& r) { return openContent(r); })
+        .download([this](tesser::FileRequest& r) -> std::unique_ptr<tesser::FileSource> {
+            if (Files* files = dev_.files()) return files->source(file_, r);
+            r.refuse(tesser::Status::NotAllowed, "no filesystem");
+            return nullptr;
+        })
+        .contentType("text/plain")
+        .readAccess(tesser::Access::Admin)
+        .writeAccess(tesser::Access::Admin)
+        .annotate(TESSER_META(
+            label("Part")
+            .doc("The part's file itself: an upload replaces it once complete; refused while it plays")));
+    crcNode_ = &o.value("crc", crc_)
+                    .readOnly()
+                    .persist()
+                    .backup(false)
+                    .annotate(TESSER_META(
+                        ui("advanced")
+                        .doc("The CRC-32 of the last part uploaded to content, 0 for none: whether the node has a "
+                             "part, without sending it")));
     o.value("loop", loop_)
         .annotate(TESSER_META(
             label("Loop")
@@ -285,6 +369,12 @@ void Timeline::start() {
     // Admin, as the Sequencer's client: the part's writes run with full
     // access — a part may set anything its author could.
     client_.reset(new tesser::LocalClient(dev_.api()));
+    // Its file is gone (the filesystem erased): so is what it was.
+    if (crc_ && dev_.files()) {
+        struct stat st;
+        std::string path = dev_.files()->path(file_);
+        if (path.empty() || stat(path.c_str(), &st) != 0) crc_ = 0;
+    }
     // The play is its writer's: when that device is lost, the application
     // calls writerLost() (§5.27), which releases what the part wrote, and
     // ends the part here so nothing is written after.

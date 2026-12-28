@@ -1513,6 +1513,8 @@ A node's own part, played on network time (2026-11-13, ballet-photophonique's DE
 ```
 /part
   file *(p)             path on Files (§5.12), "/timelines/part.tl"
+  content               file, admin: the part itself, uploaded (replacing it once whole) or downloaded
+  crc *(p)              integer, read-only, not in backups: the CRC-32 of the last part uploaded to content, 0 none
   loop *(p)             boolean: again from the start at its end
   resume *(p)           boolean (default false): a part that was playing goes on after a restart
   play                  action {at: network µs (0: now), from: ms}
@@ -1532,7 +1534,9 @@ A node's own part, played on network time (2026-11-13, ballet-photophonique's DE
   A fault — no such file, a line's own error, a clock not synchronized — sets `error` and the state error, until the next play; a play before the clock is synchronized is refused.
 - **Network time jumps** (its reference restarted, or another one took over): a part that waits or plays goes on at the same moment, its times moved to the new network time, rather than wait for hours until it catches up, or leap to its end.
   A step of more than 2 s counts as a jump; smaller corrections are the clock's own and the part follows them.
-- **The file:** one write per line, `<ms> <path> <json>` (`120 /outputs/3 {"on":true,"duty":78}`), sorted by time (the same time allowed), uploaded through Files (`/sys/files`) by the master, which renders each node's part (the rendering is the application's).
+- **The file:** one write per line, `<ms> <path> <json>` (`120 /outputs/3 {"on":true,"duty":78}`), sorted by time (the same time allowed), uploaded by the master, which renders each node's part (the rendering is the application's).
+  It goes to `content`, over any transport (TesserAPI's `Upload`, NowTP too), which makes the directory and is refused while the part plays or waits; with no room for the old file and the new, the old one goes first.
+  `crc` then says which part the node has, across restarts, so a master sends only what changed; a file put in its place through `/sys/files` doesn't change it, and another `file`, or one that is gone at boot, makes it 0.
   The reader (`TimelineReader`, host-tested) takes a line at a time from stdio into a fixed 256-byte buffer, never the whole file, and hands out its time, path and JSON value in that buffer, without copies (each value is parsed once to check it, in a document's worth of heap).
   A fault stops the read until the part is closed or reopened, and `error()` names it with its line number: `line N: empty`, `line N: not a time`, `line N: missing path`, `line N: missing json`, `line N: too long` (a line, text and newline, longer than the buffer), `line N: time goes back` (a time less than the one before) or `line N: not JSON`; an unreadable file is `no such file`.
   The part's length is its last line's time, known once it is read through to the end.
