@@ -251,11 +251,28 @@ struct NetworkClock::Impl {
         return Status::Ok;
     }
 
+    // Forgets the writes waiting for one local client (Client::local).
+    size_t drop(uint32_t client) {
+        tesser::MutexGuard g(mutex);
+        size_t kept = 0;
+        for (size_t i = 0; i < queue.size(); i++) {
+            if (queue[i].write.client.local == client) {
+                bytes -= queue[i].bytes;
+                continue;
+            }
+            if (kept != i) queue[kept] = std::move(queue[i]);
+            kept++;
+        }
+        size_t dropped = queue.size() - kept;
+        queue.erase(queue.begin() + static_cast<std::ptrdiff_t>(kept), queue.end());
+        stats.queued = static_cast<uint32_t>(kept);
+        return dropped;  // the alarm may ring for nothing: fire() sets the next
+    }
+
     // Applies the writes whose time has come, in the alarm's task (or the
     // device's, without one), and sets the alarm for the next.
     void fire() {
         for (;;) {
-            Entry e{0, 0, tesser::TimedWrite()};
             {
                 tesser::MutexGuard g(mutex);
                 if (queue.empty()) return;
@@ -263,6 +280,14 @@ struct NetworkClock::Impl {
                     if (alarm) alarm->at(queue.front().localUs);
                     return;
                 }
+            }
+            // The API lock before the write leaves the queue: one dropped
+            // while this waited for the lock must not be applied after.
+            tesser::Lock lock(dev.api());
+            Entry e{0, 0, tesser::TimedWrite()};
+            {
+                tesser::MutexGuard g(mutex);
+                if (queue.empty() || queue.front().localUs > micros() + kEarlyUs) continue;
                 e = std::move(queue.front());
                 queue.erase(queue.begin());
                 bytes -= e.bytes;
@@ -270,7 +295,7 @@ struct NetworkClock::Impl {
             }
             uint64_t now = micros();
             uint64_t lateness = now > e.localUs ? now - e.localUs : 0;
-            Status s = dev.api().applyTimed(e.write);  // takes the API lock
+            Status s = dev.api().applyTimed(e.write);
             tesser::MutexGuard g(mutex);
             if (s == Status::Ok) {
                 stats.applied++;
@@ -320,6 +345,8 @@ int64_t NetworkClock::localTimeUs(uint64_t networkUs) const {
 }
 
 bool NetworkClock::timeSynced() const { return impl_ && impl_->synced(); }
+
+size_t NetworkClock::drop(uint32_t client) { return impl_ && client ? impl_->drop(client) : 0; }
 
 NetworkClock::Writes NetworkClock::writes() const {
     if (!impl_) return Writes();

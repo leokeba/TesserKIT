@@ -393,6 +393,14 @@ extern "C" void app_main() {
 
     dev.cors("https://leokeba.github.io");  // the launcher, reaching the device by its address
     // Hold console log output out of a streaming serial reply before
+#if CONFIG_FULL_PEERS && CONFIG_FULL_TIMELINE
+    // A part another node started stops when that node is gone for good
+    // (/sys/peers/grace); an application's own nodes, tracked with
+    // api.trackWriter(), are released by the same call.
+    peers.onDeviceLost([](const tesser::PeerAddress& device, tesser::PeerLoss reason) {
+        dev.api().writerLost(device, reason);
+    });
+#endif
     // dev.begin(): the Log service installs its own vprintf hook there,
     // and it chains to this one, so /sys/log keeps capturing lines.
     // (serialApi.begin() alone would leave that hook alone.)

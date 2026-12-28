@@ -307,6 +307,47 @@ TEST(clock_refuses_writes_far_ahead) {
     CHECK_EQ(r.clock.writes().queued, 1u);
 }
 
+// A write whose time has come while its task waits for the API lock, dropped
+// meanwhile: not applied once the lock is free.
+struct ManualAlarm : tesserkit::Alarm {
+    const uint64_t& nowMs;
+    std::function<void()> fire;
+    explicit ManualAlarm(const uint64_t& now) : nowMs(now) {}
+    uint64_t nowUs() override { return nowMs * 1000; }
+    bool begin(std::function<void()> fn) override {
+        fire = std::move(fn);
+        return true;
+    }
+    void at(uint64_t) override {}
+};
+
+TEST(clock_a_dropped_write_is_not_applied) {
+    TimedRig r;
+    ManualAlarm alarm(r.fake.core.now);
+    r.dev.platform().alarm = &alarm;
+    r.begin();
+    tesser::LocalClient player(r.dev.api());
+    tesser::Query q;
+    q.at = r.clock.networkTimeUs() + 50000;
+    player.set("/lamp/on", "true", nullptr, q);
+    CHECK_EQ(r.timedSet("/lamp/label", "\"kept\"", q.at + 1), Status::Ok);
+    CHECK_EQ(r.clock.drop(0), 0u);  // every transport's: none
+    CHECK_EQ(r.clock.writes().queued, 2u);
+    r.fake.core.now += 60;
+    std::thread task;
+    {
+        tesser::Lock lock(r.dev.api());
+        task = std::thread([&] { alarm.fire(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));  // it waits for the lock
+        CHECK_EQ(r.clock.drop(player.id()), 1u);
+    }
+    task.join();
+    CHECK(!r.lamp);
+    CHECK_EQ(r.label, "kept");
+    CHECK_EQ(r.clock.writes().queued, 0u);
+    CHECK_EQ(r.clock.writes().applied, 1u);
+}
+
 TEST(clock_refuses_timed_writes_unsynchronized_or_full) {
     TimedRig r;
     r.clock.reference("aa:bb:cc:dd:ee:ff");  // a reference that never answers

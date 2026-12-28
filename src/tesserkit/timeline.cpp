@@ -1,8 +1,13 @@
 #include "tesserkit/timeline.h"
 
+#include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
+
+#include "tesser/budget.h"
 #include "tesser/json_writer.h"
 #include "tesser/platform.h"
 #include "tesserkit/files.h"
@@ -187,6 +192,30 @@ void describe(tesser::Object& o, TimelineCue& c) {
     o.value("ms", c.ms).unit("ms").doc("The position to move to");
 }
 
+namespace {
+
+// One path is the other or below it.
+bool overlaps(const std::string& a, const std::string& b) {
+    const std::string& s = a.size() < b.size() ? a : b;
+    const std::string& l = a.size() < b.size() ? b : a;
+    return l.compare(0, s.size(), s) == 0 && (l.size() == s.size() || l[s.size()] == '/' || s == "/");
+}
+
+// Objects merge, anything else replaces, as TesserAPI's streams do.
+void merge(JsonVariant dst, JsonVariantConst patch) {
+    if (!patch.is<JsonObjectConst>() || !dst.is<JsonObject>()) {
+        dst.set(patch);
+        return;
+    }
+    for (JsonPairConst kv : patch.as<JsonObjectConst>()) {
+        JsonVariant child = dst[kv.key()];
+        if (child.isNull()) child = dst[kv.key()].to<JsonVariant>();
+        merge(child, kv.value());
+    }
+}
+
+}  // namespace
+
 void Timeline::attach(tesser::Object& sys) {
     (void)sys;  // the application's: at the root, beside its own tree
     describe(dev_.api().object(name()));
@@ -204,16 +233,21 @@ void Timeline::describe(tesser::Object& o) {
         .persist();
     o.value("loop", loop_)
         .label("Loop")
-        .doc("Play the part again from its start when it ends (looping on network time is later)")
+        .doc("Play the part again from its start when it ends, at its last line's time")
         .writeAccess(tesser::Access::Admin)
         .persist();
-    o.action("play", [this](const TimelinePlay& a) { return requestPlay(a); })
-        .label("Play")
-        .doc("Play the part from a network time (0: now) and a position")
-        .writeAccess(tesser::Access::User);
+    o.value("resume", resume_)
+        .label("Resume after a restart")
+        .doc("A part that was playing when this node restarted goes on, where network time has it by then")
+        .writeAccess(tesser::Access::Admin)
+        .persist();
+    playNode_ = &o.action("play", [this](const TimelinePlay& a) { return requestPlay(a); })
+                     .label("Play")
+                     .doc("Play the part from a network time (0: now) and a position")
+                     .writeAccess(tesser::Access::User);
     o.action("stop", [this] { return requestStop(); })
         .label("Stop")
-        .doc("Stop the part; what the clock holds goes on until its time")
+        .doc("Stop the part, and drop its writes that wait for their time")
         .writeAccess(tesser::Access::User);
     o.action("cue", [this](const TimelineCue& c) { return requestCue(c); })
         .label("Cue")
@@ -228,75 +262,127 @@ void Timeline::describe(tesser::Object& o) {
     o.value("startedAt", [this] { return startedAt_; })
         .unit("µs")
         .label("Started at")
-        .doc("The network time the part began");
+        .doc("The network time the part began, or was last moved by a cue");
     o.value("missed", [this] { return missed_; })
         .label("Missed")
-        .doc("Lines the clock dropped as late")
+        .doc("Lines not applied at their time: only the last value of each path was, afterwards")
         .watch();
     o.value("error", [this] { return error_; }).label("Error").watch();
+    // What a restart goes on from: the start, the position there and the
+    // device that asked for it. This node's own: not in its backups.
+    sessionNode_ = &o.value("session", session_)
+                        .readOnly()
+                        .persist()
+                        .backup(false)
+                        .readAccess(tesser::Access::Admin)
+                        .ui("hidden");
 }
 
 void Timeline::start() {
     // Admin, as the Sequencer's client: the part's writes run with full
     // access — a part may set anything its author could.
     client_.reset(new tesser::LocalClient(dev_.api()));
+    // The play is its writer's: when that device is lost, the application
+    // calls writerLost() (§5.27), which releases what the part wrote, and
+    // ends the part here so nothing is written after.
+    dev_.api().trackWriter(*playNode_, [this](tesser::Node&, tesser::PeerLoss reason) {
+        if (!playPending_ && !active()) return;
+        tesser::logWarning("tesserkit: %s: stopped, the device that started it is gone (%s)", name(),
+                           tesser::toString(reason));
+        requestStop();
+    });
+    resumePending_ = resume_ && !session_.empty();
+    resumeSinceMs_ = dev_.loopMs();
+    resumeSeen_ = resume_;
+}
+
+uint64_t Timeline::networkNow() const {
+    NetworkClock* clock = dev_.networkClock();
+    return clock ? clock->networkTimeUs() : dev_.core().uptimeMs() * 1000;
 }
 
 void Timeline::tick(uint32_t nowMs) {
     NetworkClock* clock = dev_.networkClock();
-    nowUs_ = clock ? clock->networkTimeUs() : (uint64_t)nowMs * 1000;
+    nowUs_ = networkNow();
 
     int64_t offset = clock ? (int64_t)nowUs_ - clock->localTimeUs(nowUs_) : 0;
     int64_t step = offset - offsetUs_;
     offsetUs_ = offset;
-    if (step > kTimeStepUs || step < -kTimeStepUs) timeStepped(step);
+    if (step > kTimeStepUs || step < -kTimeStepUs) {
+        timeStepped(step);
+        resumeCheck_ = true;
+    }
 
-    // Requests from the actions, in order: a stop cancels what is pending
-    // and ends a part; a play takes over; a cue moves a playing part.
+    if (resumePending_ && (!clock || clock->timeSynced())) resumeSession(nowMs);
+
+    // Requests from the actions. A stop dropped the plays and cues before it
+    // when it was made: those here came after.
     if (stopPending_) {
         stopPending_ = false;
-        playPending_ = false;
-        cuePending_ = false;
         endPart();
     }
     if (playPending_) {
         playPending_ = false;
-        beginPlay(playAtUs_, playFromMs_);
+        cuePending_ = false;
+        beginPlay();
     }
     if (cuePending_) {
         cuePending_ = false;
         if (mode_ == Mode::Playing) {
-            baseAtUs_ = nowUs_;
+            baseAtUs_ = cueAtUs_;
             baseMs_ = cueMs_;
-            positionMs_ = cueMs_;
+            startedAt_ = cueAtUs_;
+            startedFromMs_ = cueMs_;
             reader_.seek(cueMs_);
             haveHeld_ = false;  // the line held is behind the cue
             atEnd_ = false;
-            lengthMs_ = 0;  // read through again from there
+            joining_ = true;
+            clearFold();
+            saveSession();
         }
+    }
+    if (resume_ != resumeSeen_) {
+        resumeSeen_ = resume_;
+        saveSession();
     }
     // Replies that came after their write was sent: a remote path's (§5.19).
     if (client_) client_->process();
-    if (mode_ == Mode::Waiting) {
-        // The window fills before the start, so the first lines are queued
-        // ahead of their time, not at it.
+    if (!active()) return;
+
+    // The window fills before the start too, so the first lines are queued
+    // ahead of their time, not at it.
+    if (joining_) {
+        join();
+    } else {
         advance();
-        if (mode_ != Mode::Waiting) return;  // a fault took over
-        if (nowUs_ >= baseAtUs_) mode_ = Mode::Playing;
+        // Late lines (the device's task was held): caught up with at once.
+        if (joining_ && active()) join();
     }
-    if (mode_ == Mode::Playing) {
-        advance();
-        if (mode_ != Mode::Playing) return;  // a fault took over
-        uint64_t elapsed = nowUs_ >= baseAtUs_ ? (nowUs_ - baseAtUs_) / 1000 : 0;
-        uint64_t pos = (uint64_t)baseMs_ + elapsed;
+    if (!active()) return;  // a fault took over
+    if (mode_ == Mode::Waiting && nowUs_ >= startedAt_) mode_ = Mode::Playing;
+    if (mode_ != Mode::Playing || joining_) return;
+    positionMs_ = positionNow();
+    if (atEnd_ && nowUs_ >= endUs_) {
+        reader_.close();
+        mode_ = Mode::Ended;
+        positionMs_ = lengthMs_;
+        saveSession();
+    }
+}
+
+uint32_t Timeline::positionNow() const {
+    uint64_t pos;
+    if (nowUs_ >= baseAtUs_) {
+        pos = (uint64_t)baseMs_ + (nowUs_ - baseAtUs_) / 1000;
         if (atEnd_ && pos > lengthMs_) pos = lengthMs_;
-        positionMs_ = pos > UINT32_MAX ? UINT32_MAX : (uint32_t)pos;
-        if (atEnd_ && nowUs_ >= endUs_) {
-            reader_.close();
-            mode_ = Mode::Ended;
-            positionMs_ = lengthMs_;
-        }
+    } else if (lengthMs_ && baseMs_ == 0) {
+        // The reading is a pass of the loop ahead, or several of a short one.
+        uint64_t left = (baseAtUs_ - nowUs_ + 999) / 1000 % lengthMs_;
+        pos = left ? lengthMs_ - left : 0;
+    } else {
+        pos = baseMs_;
     }
+    return pos > UINT32_MAX ? UINT32_MAX : (uint32_t)pos;
 }
 
 tesser::Check Timeline::requestPlay(const TimelinePlay& p) {
@@ -311,66 +397,85 @@ tesser::Check Timeline::requestPlay(const TimelinePlay& p) {
     if (at == 0) {
         // Now: the clock's network time plus the window's lead, so the
         // first line is queued ahead of the clock and is not late.
-        at = (clock ? clock->networkTimeUs() : 0) + (uint64_t)kWindowLeadMs * 1000;
+        at = networkNow() + (uint64_t)kWindowLeadMs * 1000;
     }
     playAtUs_ = at;
     playFromMs_ = p.from;
+    // The part is the asking device's until another one plays it, or this
+    // node's own when it has none (its page, its serial line).
+    playDevice_ = tesser::PeerAddress();
+    if (const tesser::Client* c = dev_.api().currentClient()) {
+        playDevice_ = tesser::PeerAddress::fromBytes(c->device, c->deviceLength);
+    }
+    dev_.api().wrote(*playNode_);
     playPending_ = true;
+    resumePending_ = false;
     return tesser::Check::ok();
 }
 
 tesser::Check Timeline::requestStop() {
+    // Its writes now, rather than at the next period: none is applied once
+    // the stop is answered.
+    dropQueued();
+    playPending_ = false;
+    cuePending_ = false;
+    resumePending_ = false;
     stopPending_ = true;
     return tesser::Check::ok();
 }
 
 tesser::Check Timeline::requestCue(const TimelineCue& c) {
     if (mode_ != Mode::Playing) return tesser::Check::fail(tesser::Status::NotAllowed, "not playing");
+    dropQueued();
+    // The time it was asked at, not the period's that applies it: nodes cued
+    // together by a timed write stay together.
+    cueAtUs_ = networkNow();
     cueMs_ = c.ms;
     cuePending_ = true;
     return tesser::Check::ok();
 }
 
-bool Timeline::beginPlay(uint64_t at, uint32_t from) {
+void Timeline::dropQueued() {
+    NetworkClock* clock = dev_.networkClock();
+    if (clock && client_) clock->drop(client_->id());
+    pendingCount_ = 0;
+}
+
+void Timeline::beginPlay() {
+    dropQueued();  // of the part it takes over from
     // A path on Files, below its root; without Files, the path as it is.
     std::string path = file_;
     if (Files* files = dev_.files()) path = files->root() + file_;
     if (!reader_.open(path.c_str())) {
         failed(reader_.error());
-        return false;
+        return;
     }
-    uint64_t startAt = at;
-    uint32_t startMs = from;
-    if (at > nowUs_) {
-        // Waits for its start: the part begins at `at`, from `from`.
-        mode_ = Mode::Waiting;
-        startedAt_ = at;
-    } else {
-        // At now or past: it starts from the position network time gives.
-        // Folding the lines behind it into their last value is later.
-        startAt = nowUs_;
-        uint64_t pos = (uint64_t)from + (nowUs_ - at) / 1000;
-        startMs = pos > UINT32_MAX ? UINT32_MAX : (uint32_t)pos;
-        mode_ = Mode::Playing;
-        startedAt_ = nowUs_;
-    }
-    baseAtUs_ = startAt;
-    baseMs_ = startMs;
-    positionMs_ = startMs;
-    reader_.seek(startMs);
+    client_->setDevice(playDevice_);
+    mode_ = playAtUs_ > nowUs_ ? Mode::Waiting : Mode::Playing;
+    startedAt_ = playAtUs_;
+    startedFromMs_ = playFromMs_;
+    baseAtUs_ = playAtUs_;
+    baseMs_ = playFromMs_;
+    positionMs_ = playFromMs_;
+    reader_.seek(playFromMs_);
     lengthMs_ = 0;
     atEnd_ = false;
     haveHeld_ = false;
     missed_ = 0;
     error_.clear();
-    return true;
+    joining_ = true;  // a start that is past: caught up with
+    clearFold();
+    saveSession();
 }
 
 void Timeline::endPart() {
-    mode_ = Mode::Idle;
+    if (active() || mode_ == Mode::Ended) mode_ = Mode::Idle;
     reader_.close();
     atEnd_ = false;
     haveHeld_ = false;
+    joining_ = false;
+    clearFold();
+    saveSession();
 }
 
 void Timeline::failed(const std::string& error) {
@@ -378,11 +483,13 @@ void Timeline::failed(const std::string& error) {
     mode_ = Mode::Error;
     reader_.close();  // LittleFS refuses to replace a file that is open
     haveHeld_ = false;
+    joining_ = false;
+    saveSession();
     tesser::logWarning("tesserkit: %s: %s", name(), error_.c_str());
 }
 
 void Timeline::timeStepped(int64_t stepUs) {
-    if (mode_ != Mode::Waiting && mode_ != Mode::Playing) return;
+    if (!active()) return;
     // The writes the clock holds are at the device's own times: they stay
     // right, and so does the window's count.
     for (size_t i = 0; i < pendingCount_; i++) pending_[i] += (uint64_t)stepUs;
@@ -396,19 +503,118 @@ void Timeline::timeStepped(int64_t stepUs) {
     }
     baseAtUs_ += (uint64_t)stepUs;
     endUs_ += (uint64_t)stepUs;
-    int64_t started = (int64_t)startedAt_ + stepUs;
-    startedAt_ = started > 0 ? (uint64_t)started : 0;
+    if (mode_ == Mode::Playing) {
+        startedAt_ = nowUs_;
+        startedFromMs_ = positionNow();
+    } else {
+        int64_t started = (int64_t)startedAt_ + stepUs;
+        startedAt_ = started > 0 ? (uint64_t)started : 0;
+    }
+    saveSession();
 }
 
+// ---- after a restart --------------------------------------------------------
+
+void Timeline::saveSession() {
+    std::string s;
+    if (resume_ && active()) {
+        char text[64];
+        snprintf(text, sizeof text, "%" PRIu64 " %" PRIu32 " ", startedAt_, startedFromMs_);
+        s = text;
+        for (uint8_t i = 0; i < playDevice_.length; i++) {
+            snprintf(text, sizeof text, "%02x", static_cast<unsigned>(playDevice_.bytes[i]));
+            s += text;
+        }
+    }
+    if (s == session_) return;
+    session_ = std::move(s);
+    sessionNode_->changed();
+}
+
+void Timeline::resumeSession(uint32_t nowMs) {
+    if (!resumeCheck_) {
+        if (nowMs - resumeSinceMs_ < kResumeWaitMs) return;
+        resumePending_ = false;
+        tesser::logWarning("tesserkit: %s: not resumed, network time has begun again", name());
+        saveSession();
+        return;
+    }
+    resumeCheck_ = false;
+    char* end = nullptr;
+    TimelinePlay p;
+    p.at = strtoull(session_.c_str(), &end, 10);
+    p.from = static_cast<uint32_t>(strtoul(end, &end, 10));
+    // A start still to come is another network time's. This node may be on
+    // its own time until it hears the others (it elects itself meanwhile):
+    // looked at again when network time changes, for a while. Never when it
+    // merely gets there: after a power cut, with network time begun again
+    // from 0, that would start the part by itself.
+    if (p.at == 0 || p.at > nowUs_) return;
+    resumePending_ = false;
+    // Played for the device that had asked for it, as it did.
+    tesser::PeerAddress device;
+    while (*end == ' ') end++;
+    if (strlen(end) == 2 * sizeof device.bytes) {
+        for (uint8_t& b : device.bytes) {
+            const char hex[3] = {end[0], end[1], '\0'};
+            b = static_cast<uint8_t>(strtoul(hex, nullptr, 16));
+            end += 2;
+        }
+        device.length = sizeof device.bytes;
+    }
+    char body[64];
+    snprintf(body, sizeof body, "{\"at\":%" PRIu64 ",\"from\":%" PRIu32 "}", p.at, p.from);
+    client_->setDevice(device);
+    client_->set(std::string("/") + name() + "/play", body);
+}
+
+// ---- reading on -------------------------------------------------------------
+
 uint64_t Timeline::lineAtUs(uint32_t ms) const {
-    int64_t rest = (int64_t)ms - (int64_t)baseMs_;
-    return rest >= 0 ? baseAtUs_ + (uint64_t)rest * 1000 : baseAtUs_ - (uint64_t)(-rest) * 1000;
+    int64_t at = (int64_t)baseAtUs_ + ((int64_t)ms - (int64_t)baseMs_) * 1000;
+    return at > 0 ? (uint64_t)at : 0;
+}
+
+bool Timeline::readHeld() {
+    while (!haveHeld_) {
+        if (atEnd_) return false;
+        if (reader_.next(held_)) {
+            haveHeld_ = true;
+            break;
+        }
+        if (!reader_.error().empty()) {
+            failed(reader_.error());
+            return false;
+        }
+        endOfPass();
+    }
+    return true;
+}
+
+void Timeline::endOfPass() {
+    lengthMs_ = reader_.length();
+    // Its last line's time; a start or a cue beyond it ends there and then.
+    uint64_t end = lengthMs_ > baseMs_ ? lineAtUs(lengthMs_) : baseAtUs_;
+    if (!loop_ || lengthMs_ == 0) {
+        atEnd_ = true;
+        endUs_ = end;
+        return;
+    }
+    // Again from 0 at that time, on network time: no loop adds its own delay
+    // to the next. Once a whole pass is folded, those after it change
+    // nothing: a node that joins hours into a loop skips to the last.
+    uint64_t passUs = (uint64_t)lengthMs_ * 1000;
+    uint64_t now = networkNow();
+    if (joining_ && baseMs_ == 0 && now > end) end += (now - end) / passUs * passUs;
+    baseAtUs_ = end;
+    baseMs_ = 0;
+    reader_.seek(0);
 }
 
 void Timeline::advance() {
     // What the clock has passed is no longer ahead of it: those writes are
     // applied or dropped, and free the window's room. The entries are not in
-    // time order after a cue, so all of them are looked at, not just the
+    // time order after a jump, so all of them are looked at, not just the
     // first: the count only ever overestimates what waits, which is safe.
     // One beyond the lead was queued before network time went back (its
     // reference restarted): kept, it would hold the window for as long.
@@ -419,33 +625,107 @@ void Timeline::advance() {
     }
     pendingCount_ = n;
 
-    for (;;) {
-        if (!haveHeld_) {
-            if (!reader_.next(held_)) {
-                if (!reader_.error().empty()) {
-                    failed(reader_.error());
-                    return;
-                }
-                // The end of the part: its length is known from here, and
-                // the last line's network time is when it ends.
-                atEnd_ = true;
-                lengthMs_ = reader_.length();
-                int64_t rest = (int64_t)lengthMs_ - (int64_t)baseMs_;
-                endUs_ = rest > 0 ? baseAtUs_ + (uint64_t)rest * 1000 : baseAtUs_;
-                return;
-            }
-            haveHeld_ = true;
-        }
+    while (readHeld()) {
         uint64_t atUs = lineAtUs(held_.ms);
-        if (atUs > leadUs) return;  // beyond the window
-        if (pendingCount_ >= kWindowWrites) return;                  // the window is full
-        if (!queueHeld()) return;  // the clock's queue is full: next period; or a fault
+        if (atUs > leadUs) return;                   // beyond the window
+        if (pendingCount_ >= kWindowWrites) return;  // the window is full
+        switch (send(held_.path, held_.json, atUs)) {
+            case Sent::Done:
+                pending_[pendingCount_++] = atUs;
+                haveHeld_ = false;
+                break;
+            case Sent::Late:
+                // Its time passed before it was queued: this line and any
+                // others behind are caught up with.
+                joining_ = true;
+                return;
+            case Sent::Busy: return;  // the clock's queue is full: the line waits, held
+            case Sent::Failed: return;
+        }
     }
 }
 
-bool Timeline::queueHeld() {
+void Timeline::join() {
+    const uint64_t since = dev_.core().uptimeMs();
+    while (readHeld()) {
+        if (lineAtUs(held_.ms) > networkNow() + kJoinMarginUs) break;
+        if (!foldHeld()) return;  // a fault
+        haveHeld_ = false;
+        missed_++;
+        // A long part: the rest in the next periods, the device's other
+        // services and the API's clients between them.
+        if (dev_.core().uptimeMs() - since >= kJoinSliceMs) return;
+    }
+    if (!active()) return;  // a line's fault
+    joining_ = false;
+    // The lines ahead first, so none of them passes its time while the
+    // folded ones are applied. The clock can't apply one before those: this
+    // task holds the API lock.
+    nowUs_ = networkNow();
+    advance();
+    applyFold();
+}
+
+bool Timeline::foldHeld() {
+    std::string path = held_.path;
+    JsonDocument body;
+    // The reader checked it; it fails only for want of memory.
+    bool ok = !tesser::parseJson(body, held_.json);
+    size_t bytes = path.size() + strlen(held_.json) + kFoldOverhead;
+    if (fold_.size() >= kFoldPaths || foldBytes_ + bytes > kFoldBytes) {
+        // More than it keeps: those so far, then the rest. Outputs pass
+        // through a few more values, and end the same.
+        applyFold();
+        if (!active()) return false;
+    }
+    tesser::Reservation held = tesser::reserveBytes(bytes + (fold_.size() + 8) * sizeof(Fold), true,
+                                                    tesser::mallocPool(bytes));
+    if (!ok || !held) {
+        failed("not enough memory");
+        return false;
+    }
+    // On top of the path's last value, as a stream merges (objects merge),
+    // and in its last line's place among the others: a "stop" between two
+    // speeds must not end after the second. Not across a write above or
+    // below it, whose order with both matters.
+    for (size_t i = fold_.size(); i-- > 0;) {
+        if (fold_[i].path == path) {
+            const tesser::Node* node = findNode(dev_.api(), path);
+            if (!node || node->type() != tesser::NodeType::Action) {  // an action's argument is whole
+                merge(fold_[i].body.as<JsonVariant>(), body.as<JsonVariantConst>());
+                body = std::move(fold_[i].body);
+            }
+            fold_.erase(fold_.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
+        if (overlaps(fold_[i].path, path)) break;
+    }
+    if (fold_.size() == fold_.capacity()) fold_.reserve(fold_.size() + 8);
+    fold_.push_back(Fold{std::move(path), std::move(body)});
+    foldBytes_ += bytes;
+    return true;
+}
+
+void Timeline::applyFold() {
+    std::vector<Fold> fold;
+    fold.swap(fold_);
+    foldBytes_ = 0;
+    std::string json;
+    for (Fold& f : fold) {
+        json.clear();
+        serializeJson(f.body, json);
+        if (send(f.path.c_str(), json.c_str(), 0) == Sent::Failed) return;
+    }
+}
+
+void Timeline::clearFold() {
+    std::vector<Fold>().swap(fold_);
+    foldBytes_ = 0;
+}
+
+Timeline::Sent Timeline::send(const char* path, const char* json, uint64_t atUs) {
     tesser::Query q;
-    q.at = lineAtUs(held_.ms);
+    q.at = atUs;
     q.persist = false;  // as the Sequencer's steps: the part drives the tree, it doesn't rewrite it
     // The reply usually comes within set() and process() below: the clock
     // decides at once. A remote path's (/peers/...) comes later, in a later
@@ -454,7 +734,7 @@ bool Timeline::queueHeld() {
     // otherwise only counts a late drop.
     const uint32_t gen = ++sendGen_;
     replied_ = false;
-    if (!client_->set(held_.path, held_.json,
+    if (!client_->set(path, json,
                       [this, gen](tesser::Status st, JsonVariantConst body) {
                           if (gen != sendGen_ || replied_) {
                               if (st == tesser::Status::Timeout) missed_++;
@@ -470,41 +750,33 @@ bool Timeline::queueHeld() {
                       },
                       q)) {
         failed("not sent");
-        return false;
+        return Sent::Failed;
     }
     client_->process();
     if (!replied_) {
         // Decided later (a remote path): the line counts as queued, and a
         // late drop is counted when its reply comes.
         sendGen_++;  // its reply is no longer this write's decision
-        pending_[pendingCount_++] = q.at;
-        haveHeld_ = false;
-        return true;
+        return Sent::Done;
     }
     switch (got_) {
-        case tesser::Status::Ok:
-            pending_[pendingCount_++] = q.at;
-            haveHeld_ = false;
-            return true;
-        case tesser::Status::Timeout:
-            // The clock dropped it as late: its time passed before it was
-            // queued, a task held the device up or the window was full.
-            missed_++;
-            haveHeld_ = false;
-            return true;
-        case tesser::Status::Busy:
-            return false;  // the clock's queue is full: the line waits, held
+        case tesser::Status::Ok: return Sent::Done;
+        case tesser::Status::Timeout: return Sent::Late;
+        case tesser::Status::Busy: return Sent::Busy;
         case tesser::Status::NotAllowed:
             // No clock in the firmware, or it is not synchronized: a timed
             // write is refused before it (§5.26).
-            failed("clock not synchronized");
-            return false;
-        default:
-            // The write was refused for its own sake: a path the tree hasn't,
-            // a value it refuses.
-            failed(why_.empty() ? tesser::toString(got_) : why_);
-            return false;
+            if (atUs) {
+                failed("clock not synchronized");
+                return Sent::Failed;
+            }
+            break;
+        default: break;
     }
+    // The write was refused for its own sake: a path the tree hasn't, a
+    // value it refuses.
+    failed(why_.empty() ? tesser::toString(got_) : why_);
+    return Sent::Failed;
 }
 
 std::string Timeline::stateName() const {

@@ -1500,11 +1500,12 @@ Writes applied at a network time rather than when they arrive (2026-11-13, balle
 - **On the node:** NetworkClock is TesserAPI's scheduler (`api.setScheduler()`, TesserAPI 7c85168): a queue ordered by local time, then arrival, bounded (64 writes, 8 KB of paths and values; `busy` beyond), applied through `api.applyTimed()` by a task of its own (the platform's `Alarm`: `tk_clock`, priority 6 above the device's 5, 4 KB of stack (4048 bytes: a timed write runs the node's setter and its notifications — 3024 bytes measured under a timeline of writes to a node whose setter emits a ui.toast event, with WebSocket subscribers connected, the census high-water of 2026-12-09; the task's idle peak is 460), woken by an `esp_timer` at the first write's time), under the API lock, as the client that sent it (its device for TesserAPI's writer tracking, its `persist`).
   The queue grows from the byte budget, and a write it can't hold is refused `busy`.
   Without an alarm (the host), the device's task applies them each period.
-  A write the lock held up past its time is applied all the same, its lateness in `writes/lateMax`: the state must end as written.
+  `NetworkClock::drop(client)` forgets what one of the firmware's own clients (`LocalClient::id()`) has waiting, under the API lock; the task takes that lock before a write leaves the queue, so a dropped one is never applied after.
+  A write the lock held up past its time is applied all the same, its lateness, the wait for the lock included, in `writes/lateMax`: the state must end as written.
   Whatever holds the lock for long delays them all: an application's save (ballet-photophonique's recorder) copies under the lock and writes outside it.
 - **The master's own outputs** go through the same queue (a timed set from a `LocalClient`), so they play with the nodes.
 
-### 5.27 Timelines *(the reader; the part's state; its timed writes)*
+### 5.27 Timelines
 
 A node's own part, played on network time (2026-11-13, ballet-photophonique's DESIGN §5.8 mode 3, and ballet-motophonique's motor speeds): a file of timed writes, started at a network time, played by each node on its own clock, so a lost datagram can't delay a note and no crystal drifts.
 `Timeline part(dev, "part")`, one per subject, as `Sequencer` (§5.13), mounted at `/<name>`:
@@ -1512,18 +1513,22 @@ A node's own part, played on network time (2026-11-13, ballet-photophonique's DE
 ```
 /part
   file *(p)             path on Files (§5.12), "/timelines/part.tl"
-  loop *(p)             boolean (stored, not acted on: looping is later)
+  loop *(p)             boolean: again from the start at its end
+  resume *(p)           boolean (default false): a part that was playing goes on after a restart
   play                  action {at: network µs (0: now), from: ms}
   stop                  action
   cue                   action {ms}: the position; playing goes on from there
   state                 idle, waiting (for its start), playing, ended, error
-  position (ms), length (ms), startedAt (network µs; kept across a restart: later), missed (lines the clock dropped as late)
+  position (ms), length (ms), startedAt (network µs: its start, or its last cue), missed (lines not applied at their time)
   error                 why it can't play: no such file, line 12: not JSON, clock not synchronized
+  session               hidden, admin, not in backups: what a restart goes on from
 ```
 
-- **The state:** `play` waits for the device's next period, then opens the part and seeks: waiting until its `at` (0: now, the clock's network time plus the window's lead), then playing, its position counting from `from` — a past `at` starts from the position network time gives, the lines behind it folded into their last value later — ended at its last line's time, its length then known.
+- **The state:** `play` waits for the device's next period, then opens the part and seeks: waiting until its `at` (0: now, the clock's network time plus the window's lead), then playing, its position counting from `from` — a past `at` starts from the position network time gives, and catches up (below) — ended at its last line's time, its length then known.
   `stop` ends the part where it is: idle, its position kept.
-  `cue` moves a playing part: the position jumps to `ms`, the part goes on from there, the lines behind the cue are skipped; refused when not playing.
+  `cue` moves a playing part: the position jumps to `ms`, the part goes on from there, the lines between the two are skipped; refused when not playing.
+  It counts from when the action ran, not from the period that applies it, so nodes cued by one timed `cue` stay together.
+  Of a stop and a play in the same period, the last one wins.
   A fault — no such file, a line's own error, a clock not synchronized — sets `error` and the state error, until the next play; a play before the clock is synchronized is refused.
 - **Network time jumps** (its reference restarted, or another one took over): a part that waits or plays goes on at the same moment, its times moved to the new network time, rather than wait for hours until it catches up, or leap to its end.
   A step of more than 2 s counts as a jump; smaller corrections are the clock's own and the part follows them.
@@ -1533,16 +1538,34 @@ A node's own part, played on network time (2026-11-13, ballet-photophonique's DE
   The part's length is its last line's time, known once it is read through to the end.
   A seek repositions to the first line at or after its time (the end, if none): before a read-through it scans from the start of the file; after one it starts from the sparse index — the time and offset of every 64th line, built as the lines are read — at the last indexed line before its time, so a long part's seek skips the lines behind its target and still finds every line a shared time spans.
 - **Starting together:** the master sends every node a timed `play` (§5.26: `at` in the envelope), or `play {at}` ahead of time; each starts at T on its own clock.
-  A node that hears it after T, or that comes back while playing (`startedAt` is kept across a restart, and it waits for its clock to synchronize), joins at the position network time gives: the lines it skipped are folded into their last value per path, applied at once (`missed` counts them), so its outputs are as the part has them by then *(later: milestone 3)*.
+- **Catching up:** lines whose time has passed are folded into each path's last value, applied at once, unsaved, and counted in `missed`; the lines ahead are queued first, so none is lost meanwhile.
+  This is one path for a node that hears `play` after its start, a cue that lands on a line, a node back from a restart, and a device's task held past lines' times.
+  Objects to one path merge, as TesserAPI's streams do; an action runs once, with its last argument; the order is that of each path's last line, and writes above or below one another keep theirs.
+  At most 64 paths and 8 KB are kept: beyond, those are applied and the folding goes on, so outputs pass through a few more values and end the same.
+  A long part takes at most 10 ms of each period, with the position unmoved until it has caught up.
 - **Its writes** are timed writes (§5.26): each line is queued as an unsaved set (`persist` false, as the Sequencer's), through the part's own client as its admin, at its network time, and the clock applies it then.
   The read-ahead is a window — 24 writes at most within 300 ms of the part ahead of the clock — refilled each period from the device's task, so a long part holds the window, not the file, in heap.
   It fills while the part waits for its `at` too, so the first lines are queued ahead of their time, not at it.
   A write to a remote path (`/peers/...`) is decided later: it counts as queued, and a late drop is counted in `missed` when its reply comes.
-  A task held past lines' times makes the clock drop them as late: `missed` counts them.
   A full queue (busy) holds the line for the next period rather than dropping it; a clock that is not synchronized sets `error` and stops the part.
-  What the clock already holds is not the part's to drop: `stop` and `cue` leave those writes to their time, for the clock's queue has no drop-by-owner yet, and the part does not work around it.
-  The writes go through the client that started the part, so TesserAPI's writer tracking releases them when that device is lost (`api.writerLost()`), and the timeline stops then too *(later: milestone 4)*; a lost master is one gone longer than Peers' `grace` (§5.19), which on radio covers its drops of a second or two.
-- **Loop:** at the end, from 0 at T plus the length, on network time, so loops don't drift either *(later: milestone 5)*.
+  `stop`, `cue` and a `play` that takes over drop what the clock still holds for the part (`NetworkClock::drop()`), when the action runs: none of those lines is applied after its reply.
+  Lines already sent to another node (`/peers/...`) are that node's to apply.
+- **Whose it is:** the part belongs to the device that asked for the play (writer tracking, TesserAPI §14.4), or to none for this node's page or serial line, and its writes are made as that device's (`LocalClient::setDevice()`).
+  When the application calls `api.writerLost(device, reason)` from `peers.onDeviceLost()`, as for direct writes, what the part turned on is released and the part stops, its queued lines dropped; an application that doesn't call it has parts that play on without their master.
+  A lost master is one gone longer than Peers' `grace` (§5.19), which on radio covers its drops of a second or two.
+  Only a play changes whose it is: a cue, or a setting written from a page, doesn't.
+- **Loop:** at the end, from 0 at the last line's time, on network time, so no pass adds its delay to the next and the nodes don't drift apart.
+  The part's length is its last line's time: a pause before the next pass is a last line that changes nothing.
+  `loop` is looked at when the reading reaches the end, up to 300 ms ahead of the playing.
+  A node that joins late folds one whole pass, then skips to the one network time is in.
+  An empty part, or one whose lines are all at 0, doesn't loop.
+- **After a restart,** with `resume` on: the part's start, its position there and its device are stored while it plays (one record per play or cue, 2 s after it), and once the clock is synchronized the node plays from that start, for that device.
+  Off by default, since the node then moves what it drives as soon as it boots.
+  A start still in the future is not resumed: network time begins again from 0 when its reference restarts, so that start is another network time's, and waiting for it would start the part by itself later.
+  It is looked at again when network time changes, for 60 s after the restart: a node that elects itself while it joins the Wi-Fi is on its own time until it hears the others.
+  So a part whose start was still ahead when the node restarted isn't resumed either: the master sends it again.
+  A start that was made in the first minutes of an earlier network time can't be told from one of this time's: network time carries no number of its own.
+- **On hardware** (2026-12-28, an ESP32-S3 and a classic ESP32 following it over Wi-Fi): a 2 s loop of 21 lines kept its place on both for 20 s, no line missed, the latest applied 0.6 and 1.5 ms after its time; joining 90 s into a part, 4,600 lines behind, took 1.6 s and 4 s; the classic ESP32 was back in the loop 15 s after a restart, and a part it had started on the other stopped when it went.
 
 ### 5.28 Tailscale
 

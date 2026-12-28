@@ -69,6 +69,11 @@ public:
     int64_t localTimeUs(uint64_t networkUs) const;
     bool timeSynced() const;
     Writes writes() const;
+    // Drops the timed writes still waiting that one of the firmware's own
+    // clients made (tesser::LocalClient::id()), and says how many: a player
+    // that is stopped takes back what it queued ahead. Under the API lock;
+    // none of them is applied once it returns.
+    size_t drop(uint32_t client);
 
     // NowTP's TimeSync, which NowTp serves: null without NowTP in the build.
     nowtp::TimeSync* core();

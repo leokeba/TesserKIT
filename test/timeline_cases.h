@@ -620,8 +620,9 @@ TEST(timeline_cue_moves_a_playing_part) {
     CHECK(r.set("/part/cue", "{\"ms\":1500}").done);
     CHECK_EQ(r.value("/part/state"), "\"playing\"");  // the cue waits for the period
     r.step();
-    CHECK_EQ(r.num("/part/position"), 1500u);
-    r.run(480);  // 480 ms past the cue: position 1980, the 2000 line not yet
+    CHECK_EQ(r.num("/part/position"), 1520u);  // from when it was asked, a period ago
+    CHECK_EQ(r.num("/part/startedAt"), t0 + 120000u);
+    r.run(460);  // 480 ms past the cue: position 1980, the 2000 line not yet
     CHECK_EQ(r.value("/part/state"), "\"playing\"");
     CHECK_EQ(r.num("/part/position"), 1980u);
 }
@@ -654,8 +655,8 @@ TEST(timeline_play_from_a_position) {
 }
 
 // A play at a past time starts from the position network time gives: two
-// seconds ago here, the part is at its 2020 ms mark (folding the lines behind
-// it into their last value is later, milestone 3).
+// seconds ago here, the part is at its 2020 ms mark, and the lamp as the lines
+// behind it left it.
 TEST(timeline_a_past_start_begins_where_network_time_puts_it) {
     TimelineRig r;
     r.writePart("part.tl", "0 /lamp/on true\n1000 /lamp/on false\n2000 /lamp/on true\n3000 /lamp/on false\n");
@@ -667,7 +668,9 @@ TEST(timeline_a_past_start_begins_where_network_time_puts_it) {
     r.step();  // 20 ms on: 2020 ms into the part
     CHECK_EQ(r.value("/part/state"), "\"playing\"");
     CHECK_EQ(r.num("/part/position"), 2020u);
-    CHECK_EQ(r.num("/part/startedAt"), t0 + 20000u);  // when it began, not when it was set
+    CHECK_EQ(r.num("/part/startedAt"), t0 - 2000000u);  // the start it was given
+    CHECK(r.lamp);
+    CHECK_EQ(r.num("/part/missed"), 3u);
 }
 
 // A play with no time: now, the clock's network time plus the window's lead,
@@ -726,7 +729,7 @@ TEST(timeline_play_takes_over_a_playing_part) {
     r.step();
     CHECK_EQ(r.value("/part/state"), "\"playing\"");
     CHECK_EQ(r.num("/part/position"), 2020u);
-    CHECK_EQ(r.num("/part/startedAt"), t1 + 20000u);
+    CHECK_EQ(r.num("/part/startedAt"), t1);
 }
 
 // The writes are applied at their time, not before: queued within the lead,
@@ -762,7 +765,7 @@ TEST(timeline_a_play_from_a_position_writes_from_there) {
     uint64_t t0 = r.clock.networkTimeUs();
     r.set("/part/play", "{\"at\":" + std::to_string(t0) + ",\"from\":1000}");
     r.step();  // playing from 1020 ms: the 2000 line queued, the others behind
-    CHECK_EQ(r.num("/part/missed"), 0u);
+    CHECK_EQ(r.num("/part/missed"), 1u);  // the 1000 line, 20 ms late
     r.run(960);  // t0+980: before the 2000 line's time
     CHECK(!r.lamp);
     r.run(40);  // t0+1020: the clock applied it
@@ -772,10 +775,9 @@ TEST(timeline_a_play_from_a_position_writes_from_there) {
     CHECK_EQ(r.num("/part/length"), 2000u);
 }
 
-// Stop mid-part: nothing more is queued. What the clock already holds goes on
-// until its time — the clock's queue cannot drop a write by its owner yet
-// (the report proposes it); the part does not work around it.
-TEST(timeline_stop_leaves_what_the_clock_holds) {
+// Stop mid-part: nothing more is queued, and what the clock holds is dropped,
+// at once: a line due before the device's next period isn't applied either.
+TEST(timeline_stop_drops_what_the_clock_holds) {
     TimelineRig r;
     r.writePart("part.tl",
                 "0 /lamp/on true\n100 /lamp/on false\n200 /lamp/on true\n"
@@ -784,20 +786,44 @@ TEST(timeline_stop_leaves_what_the_clock_holds) {
     r.set("/part/file", "\"/part.tl\"");
     uint64_t t0 = r.clock.networkTimeUs();
     r.set("/part/play", "{\"at\":" + std::to_string(t0) + "}");
-    r.step();  // t0+20: playing from 20 (the 0 line is behind it): the 100, 200
-               // and 300 lines queued (the lead), the 600 held
-    CHECK(!r.lamp);
-    r.run(220);  // t0+240: the 100 and 200 lines applied
+    r.run(240);  // the 100 and 200 lines applied, the 300 queued
     CHECK(r.lamp);
+    // Another client's write is not the part's to drop.
+    tesser::Query q;
+    q.at = t0 + 700000;
+    r.request(r.admin, rig::Op::Set, "/lamp/on", "false", q);
+    uint32_t held = r.clock.writes().queued;
+    CHECK(held > 1);
     r.set("/part/stop", "{}");
-    r.step();  // idle; the clock still holds the 300 line
+    CHECK_EQ(r.clock.writes().queued, 1u);
+    r.step();
     CHECK_EQ(r.value("/part/state"), "\"idle\"");
-    CHECK(r.lamp);  // the 300 line not yet: its time is t0+300
-    r.run(80);  // t0+340: the 300 line's time passed
-    CHECK(!r.lamp);  // what the clock held went on (the gap above)
-    r.run(400);  // past the 600 line's time
-    CHECK(!r.lamp);  // nothing more was queued at the stop
-    CHECK_EQ(r.num("/part/missed"), 0u);
+    r.run(400);  // t0+660: the 300 and 600 lines' times passed
+    CHECK(r.lamp);
+    CHECK_EQ(r.num("/part/missed"), 1u);  // the 0 line, at the start
+    r.run(100);
+    CHECK(!r.lamp);  // the other client's
+}
+
+// A stop and then a play in one period: the play goes on. The other way
+// round, the stop wins.
+TEST(timeline_the_last_of_a_stop_and_a_play_wins) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on true\n1000 /lamp/on false\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    r.set("/part/play", "{}");
+    r.run(400);
+    r.set("/part/stop", "{}");
+    r.set("/part/play", "{}");
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"waiting\"");
+    r.set("/part/play", "{}");
+    r.set("/part/stop", "{}");
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"idle\"");
+    r.run(600);
+    CHECK_EQ(r.value("/part/state"), "\"idle\"");
 }
 
 // Network time goes back (its reference restarted): what the part queued on
@@ -879,23 +905,26 @@ TEST(timeline_goes_on_when_network_time_leaps_ahead) {
 TEST(timeline_a_cue_moves_the_writes_too) {
     TimelineRig r;
     r.writePart("part.tl",
-                "0 /lamp/on true\n100 /lamp/on false\n1000 /lamp/on true\n"
-                "2000 /lamp/on false\n3000 /lamp/on true\n");
+                "0 /lamp/on true\n100 /lamp/on false\n1000 /lamp/on false\n"
+                "2000 /lamp/on true\n3000 /lamp/on false\n");
     r.begin();
     r.set("/part/file", "\"/part.tl\"");
     uint64_t t0 = r.clock.networkTimeUs();
     r.set("/part/play", "{\"at\":" + std::to_string(t0) + "}");
-    r.step();  // playing from 20: the 0 line is behind it; the 100 queued, the
-               // 1000 held
-    r.run(60);  // t0+80: nothing applied yet, the 100 line's time is next
-    CHECK(!r.lamp);
-    r.set("/part/cue", "{\"ms\":1500}");
-    r.step();  // t0+100: the clock applies the 100 line, then the cue rebases
-    CHECK(!r.lamp);
-    r.run(900);  // t0+1000: the 1000 line's time passed — it was behind the cue
-    CHECK(!r.lamp);
-    r.run(600);  // t0+1600: the cued part's last line (3000) applied at its time
+    r.run(80);  // the 0 line applied, the 100 queued
     CHECK(r.lamp);
+    r.set("/part/cue", "{\"ms\":900}");
+    CHECK_EQ(r.clock.writes().queued, 0u);  // the 100 line, dropped
+    r.run(80);  // t0+160: position 980
+    CHECK(r.lamp);
+    r.run(40);  // the 1000 line, 100 ms after the cue
+    CHECK(!r.lamp);
+    // Onto a line: applied then, not dropped as late.
+    r.set("/part/cue", "{\"ms\":2000}");
+    r.step();
+    CHECK(r.lamp);
+    r.run(1020);
+    CHECK(!r.lamp);
     CHECK_EQ(r.value("/part/state"), "\"ended\"");
     CHECK_EQ(r.num("/part/length"), 3000u);
 }
@@ -921,13 +950,12 @@ TEST(timeline_a_long_part_plays_in_a_small_heap) {
     }
     CHECK_EQ(r.value("/part/state"), "\"ended\"");
     CHECK_EQ(r.num("/part/length"), 19990u);
-    CHECK_EQ(r.num("/part/missed"), 0u);
+    CHECK_EQ(r.num("/part/missed"), 3u);  // the period before it started: 0, 10, 20
     CHECK(!r.lamp);  // the last line (false) applied
 }
 
-// A task held up past lines' times: they are queued after their time and the
-// clock drops them as late — missed counts them.
-TEST(timeline_counts_the_lines_the_clock_dropped_as_late) {
+// A task held up past lines' times: caught up with, as a late start is.
+TEST(timeline_catches_up_after_its_task_was_held) {
     TimelineRig r;
     std::string text;
     for (int ms = 0; ms <= 1000; ms += 20) {
@@ -938,13 +966,333 @@ TEST(timeline_counts_the_lines_the_clock_dropped_as_late) {
     r.set("/part/file", "\"/part.tl\"");
     uint64_t t0 = r.clock.networkTimeUs();
     r.set("/part/play", "{\"at\":" + std::to_string(t0) + "}");
-    r.step();  // t0+20: playing from 20; the lines up to 320 queued (the lead)
-    CHECK_EQ(r.num("/part/missed"), 0u);
+    r.step();  // t0+20: the 0 and 20 lines applied, those up to 320 queued
+    CHECK_EQ(r.num("/part/missed"), 2u);
     r.step(450);  // the device's task held up: now t0+470, the 340..460 lines due
-    CHECK_EQ(r.num("/part/missed"), 7u);  // queued after their time: dropped as late
-    r.run(1000);  // the rest plays out
+    CHECK_EQ(r.num("/part/missed"), 9u);
+    CHECK(!r.lamp);  // as the 460 line has it
+    r.run(1000);     // the rest plays out
     CHECK_EQ(r.value("/part/state"), "\"ended\"");
-    CHECK_EQ(r.num("/part/missed"), 7u);
+    CHECK_EQ(r.num("/part/missed"), 9u);
+}
+
+// What a node that starts late applies: each path's last value once, in the
+// order of their last lines, objects merged and actions with their own
+// argument.
+struct FoldRig : TimelineRig {
+    std::vector<std::string> seen;
+    int duty = 0, speed = 0;
+    bool on = false;
+    FoldRig() {
+        auto& out = dev.api().object("out");
+        out.value("duty", [this] { return duty; }, [this](int v) { duty = v; seen.push_back("duty " + std::to_string(v)); });
+        out.value("on", [this] { return on; }, [this](bool v) { on = v; seen.push_back(v ? "on" : "off"); });
+        auto& motor = dev.api().object("motor");
+        motor.value("speed", [this] { return speed; }, [this](int v) { speed = v; seen.push_back("speed " + std::to_string(v)); });
+        motor.action("stop", [this] { speed = 0; seen.push_back("stop"); });
+    }
+    void playLate(const std::string& text, uint32_t lateMs, bool loops = false) {
+        writePart("part.tl", text);
+        begin();
+        run(lateMs);
+        set("/part/file", "\"/part.tl\"");
+        if (loops) set("/part/loop", "true");
+        set("/part/play", "{\"at\":" + std::to_string(clock.networkTimeUs() - uint64_t(lateMs) * 1000) + "}");
+        step();
+    }
+};
+using Seen = std::vector<std::string>;
+
+TEST(timeline_a_late_start_applies_each_paths_last_value) {
+    FoldRig r;
+    r.playLate("0 /out {\"on\":true,\"duty\":10}\n"
+               "100 /motor/speed 5\n"
+               "200 /out {\"duty\":20}\n"
+               "300 /motor/stop null\n"
+               "400 /motor/speed 7\n"
+               "9000 /motor/speed 1\n", 2000);
+    CHECK((r.seen == Seen{"on", "duty 20", "stop", "speed 7"}));
+    CHECK_EQ(r.num("/part/missed"), 5u);
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+}
+
+TEST(timeline_a_late_start_keeps_overlapping_writes_in_order) {
+    FoldRig r;
+    r.playLate("0 /out {\"duty\":10}\n"
+               "100 /out/duty 50\n"
+               "200 /out {\"on\":true}\n"
+               "9000 /out/on false\n", 2000);
+    CHECK((r.seen == Seen{"duty 10", "duty 50", "on"}));
+}
+
+// More paths than it keeps: applied in several goes, nothing lost.
+TEST(timeline_a_late_start_with_many_paths) {
+    constexpr int kPaths = 150;
+    std::vector<std::string> names;  // outlive the tree, which keeps pointers
+    for (int i = 0; i < kPaths; i++) names.push_back(std::to_string(i));
+    TimelineRig r;
+    std::vector<int> values(kPaths, 0);
+    auto& o = r.dev.api().object("n");
+    std::string text;
+    for (int i = 0; i < kPaths; i++) {
+        o.value(names[size_t(i)].c_str(), [&values, i] { return values[size_t(i)]; }, [&values, i](int v) { values[size_t(i)] = v; });
+        text += "0 /n/" + std::to_string(i) + " 1\n";
+    }
+    for (int i = 0; i < kPaths; i++) text += "10 /n/" + std::to_string(i) + " " + std::to_string(i + 2) + "\n";
+    text += "9000 /n/0 0\n";
+    r.writePart("part.tl", text);
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    r.run(1000);
+    r.set("/part/play", "{\"at\":" + std::to_string(r.clock.networkTimeUs() - 500000) + "}");
+    r.step();
+    int wrong = 0;
+    for (int i = 0; i < kPaths; i++) wrong += values[size_t(i)] != i + 2;
+    CHECK_EQ(wrong, 0);
+    CHECK_EQ(r.num("/part/missed"), 300u);
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+}
+
+// A line among those behind that the tree refuses ends the part, as one ahead.
+TEST(timeline_a_late_start_with_a_refused_line) {
+    FoldRig r;
+    r.playLate("0 /nothing 1\n9000 /out/duty 1\n", 1000);
+    CHECK_EQ(r.value("/part/state"), "\"error\"");
+    CHECK(r.value("/part/error").find("not_found") != std::string::npos);
+    CHECK_EQ(r.clock.writes().queued, 0u);
+}
+
+// A start whose end is past too: the part is ended, its outputs as it leaves
+// them.
+TEST(timeline_a_start_after_its_end) {
+    FoldRig r;
+    r.playLate("0 /out/on true\n500 /out/duty 9\n", 2000);
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+    CHECK((r.seen == Seen{"on", "duty 9"}));
+    CHECK_EQ(r.num("/part/position"), 500u);
+}
+
+// ---- loops ------------------------------------------------------------------
+
+// Each pass starts at the time the last one ended, to the period: ten passes
+// later the lines are where network time has them.
+TEST(timeline_loops_on_network_time) {
+    TimelineRig r;
+    std::vector<uint64_t> ons;
+    r.dev.api().object("tick").action("go", [&] { ons.push_back(r.clock.networkTimeUs()); });
+    r.writePart("part.tl", "0 /tick/go null\n70 /lamp/on true\n1010 /lamp/on false\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    r.set("/part/loop", "true");
+    uint64_t at = r.clock.networkTimeUs() + 100000;
+    r.set("/part/play", "{\"at\":" + std::to_string(at) + "}");
+    r.run(100 + 10 * 1010 + 200);
+    CHECK_EQ(ons.size(), 11u);
+    int wrong = 0;
+    for (size_t i = 0; i < ons.size(); i++) {
+        uint64_t due = at + i * 1010000;
+        wrong += ons[i] < due || ons[i] >= due + 20000;
+    }
+    CHECK_EQ(wrong, 0);
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK_EQ(r.num("/part/position"), 200u);
+    CHECK_EQ(r.num("/part/length"), 1010u);
+    CHECK_EQ(r.num("/part/missed"), 0u);
+    CHECK(r.lamp);
+    // The position while the next pass is being read already.
+    r.run(700);
+    CHECK_EQ(r.num("/part/position"), 900u);
+    // Off: the pass that plays is the last.
+    r.run(300);  // 190 ms into the next
+    r.set("/part/loop", "false");
+    r.run(1100);
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+    CHECK_EQ(ons.size(), 12u);
+    CHECK(!r.lamp);
+}
+
+// A loop shorter than the window ahead; an empty part doesn't loop.
+TEST(timeline_loops_a_short_part) {
+    TimelineRig r;
+    int passes = 0;
+    r.dev.api().object("tick").action("go", [&] { passes++; });
+    r.writePart("part.tl", "0 /tick/go null\n60 /lamp/on true\n");
+    r.writePart("empty.tl", "");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    r.set("/part/loop", "true");
+    r.set("/part/play", "{\"at\":" + std::to_string(r.clock.networkTimeUs() + 100000) + "}");
+    r.run(1020);  // 920 ms: at 0, 60 .. 900
+    CHECK_EQ(passes, 16);
+    CHECK_EQ(r.num("/part/position"), 20u);
+    CHECK_EQ(r.num("/part/missed"), 0u);
+    r.set("/part/file", "\"/empty.tl\"");
+    r.set("/part/play", "{}");
+    r.run(400);
+    CHECK_EQ(r.value("/part/state"), "\"ended\"");
+}
+
+// Joined hours into a loop: one pass's values, then where network time has
+// it, without reading every pass in between.
+TEST(timeline_joins_a_loop_that_has_run_for_hours) {
+    FoldRig r;
+    r.playLate("0 /out/on true\n400 /out/duty 1\n700 /out/duty 2\n1000 /out/on false\n", 7200500, true);
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK_EQ(r.num("/part/position"), 520u);  // a period later
+    CHECK(r.on);
+    CHECK_EQ(r.duty, 1);
+    CHECK(r.num("/part/missed") < 16);
+    CHECK(r.seen.size() <= 2);
+}
+
+// ---- the device that started it ----------------------------------------------
+
+// A part another device started is its writer's: what it sets is released
+// when that device is lost, and the part stops. This node's own is not.
+TEST(timeline_stops_when_the_device_that_started_it_is_lost) {
+    TimelineRig r;
+    r.writePart("part.tl", "0 /lamp/on true\n400 /lamp/on true\n600 /lamp/on true\n5000 /lamp/on true\n");
+    r.begin();
+    r.set("/part/file", "\"/part.tl\"");
+    tesser::Api& api = r.dev.api();
+    api.trackWriter(*api.child("lamp"), [&](tesser::Node&, tesser::PeerLoss) { r.lamp = false; });
+    const uint8_t a[6] = {1, 2, 3, 4, 5, 6}, b[6] = {1, 2, 3, 4, 5, 7};
+    const auto master = tesser::PeerAddress::fromBytes(a, 6), other = tesser::PeerAddress::fromBytes(b, 6);
+    tesser::LocalClient from(api);
+    from.setDevice(master);  // as its request comes over a link
+    from.set("/part/play", "{}");
+    r.run(400);
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK(r.lamp);
+    // Settings changed here meanwhile don't take the part over.
+    r.set("/part/loop", "true");
+    r.set("/part/loop", "false");
+    api.writerLost(other, tesser::PeerLoss::Lost);
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    api.writerLost(master, tesser::PeerLoss::Lost);
+    CHECK(!r.lamp);
+    CHECK_EQ(r.clock.writes().queued, 0u);
+    r.run(1000);
+    CHECK_EQ(r.value("/part/state"), "\"idle\"");
+    CHECK(!r.lamp);
+
+    // Played again from this node: nobody to lose.
+    from.set("/part/play", "{}");
+    r.run(100);
+    r.set("/part/play", "{}");
+    r.run(400);
+    api.writerLost(master, tesser::PeerLoss::Lost);
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK(r.lamp);
+    api.untrackWriter(*api.child("lamp"));
+}
+
+// ---- after a restart ----------------------------------------------------------
+
+// A node that plays, then restarts `afterMs` later with what it saved, its
+// network time `skewMs` from where it was.
+struct Restarted {
+    std::unique_ptr<TimelineRig> r;
+    uint64_t at = 0;
+    static constexpr const char* kPart = "0 /lamp/on true\n1000 /lamp/on false\n60000 /lamp/on true\n";
+    explicit Restarted(bool resume, int64_t skewMs, const char* before = nullptr) {
+        r.reset(new TimelineRig);
+        r->writePart("part.tl", kPart);
+        r->part.resume(resume);
+        r->begin();
+        r->run(20000);
+        r->set("/part/file", "\"/part.tl\"");
+        {
+            tesser::LocalClient from(r->dev.api());
+            const uint8_t a[6] = {1, 2, 3, 4, 5, 6};
+            from.setDevice(tesser::PeerAddress::fromBytes(a, 6));
+            from.set("/part/play", "{}");
+        }
+        r->run(500);
+        if (before) r->set(before, "{}");
+        r->run(4000);  // saved
+        at = r->num("/part/startedAt");
+        auto records = r->storage.records;
+        uint64_t now = r->fake.core.now;
+        r.reset();
+        r.reset(new TimelineRig);
+        r->storage.records = records;
+        r->writePart("part.tl", kPart);
+        r->part.resume(resume);
+        r->fake.core.now = static_cast<uint64_t>(static_cast<int64_t>(now) + skewMs);
+        r->begin();
+    }
+};
+
+TEST(timeline_resumes_after_a_restart) {
+    Restarted n(true, 3000);
+    TimelineRig& r = *n.r;
+    CHECK_EQ(r.value("/part/state"), "\"playing\"");
+    CHECK_EQ(r.num("/part/startedAt"), n.at);
+    CHECK_EQ(r.num("/part/position"), r.clock.networkTimeUs() / 1000 - n.at / 1000);
+    // Still for the device that had started it.
+    const uint8_t a[6] = {1, 2, 3, 4, 5, 6};
+    r.dev.api().writerLost(tesser::PeerAddress::fromBytes(a, 6), tesser::PeerLoss::Lost);
+    r.step();
+    CHECK_EQ(r.value("/part/state"), "\"idle\"");
+}
+
+// Back before it hears the others, a node is its own reference for a while:
+// it resumes when it follows theirs again, and not on its own time.
+TEST(timeline_resumes_when_it_finds_network_time_again) {
+    const std::string text = "0 /light/on true\n1000 /light/on true\n600000 /light/on false\n";
+    decltype(tesser::MemoryStorage::records) records;
+    constexpr uint64_t kAhead = 3000000000ull;  // the reference, up for 50 min more
+    uint64_t at = 0, now = 0;
+    {
+        FollowerRig r;
+        r.part.resume(true);
+        timeline_cases::part(r.fake.fs, "part.tl", text);
+        clock_cases::PeerClock peer(*r.peer, kAhead, r.fake.core.now, nowtp::TimeRole::Reference);
+        r.online();
+        r.runBoth(peer, 15000);
+        r.set("/part/file", "\"/part.tl\"");
+        r.set("/part/play", "{}");
+        r.runBoth(peer, 5000);
+        CHECK_EQ(r.value("/part/state"), "\"playing\"");
+        at = r.num("/part/startedAt");
+        records = r.storage.records;
+        now = r.fake.core.now;
+    }
+    for (bool found : {true, false}) {
+        FollowerRig r;
+        r.part.resume(true);
+        r.storage.records = records;
+        timeline_cases::part(r.fake.fs, "part.tl", text);
+        r.online();
+        r.run(20000);
+        CHECK(r.clock.timeSynced());  // its own time
+        CHECK_EQ(r.value("/part/state"), "\"idle\"");
+        if (found) {
+            clock_cases::PeerClock peer(*r.peer, kAhead + now * 1000, r.fake.core.now, nowtp::TimeRole::Reference);
+            r.runBoth(peer, 20000);
+            CHECK_EQ(r.value("/part/state"), "\"playing\"");
+            CHECK_EQ(r.num("/part/startedAt"), at);
+            CHECK(r.light);
+        } else {
+            r.run(60000);
+            CHECK_EQ(r.value("/part/state"), "\"idle\"");
+            CHECK_EQ(r.value("/part/session"), "\"\"");
+        }
+    }
+}
+
+TEST(timeline_resumes_only_when_it_should) {
+    // Not asked to; stopped before the restart; network time begun again.
+    CHECK_EQ(Restarted(false, 3000).r->value("/part/state"), "\"idle\"");
+    CHECK_EQ(Restarted(true, 3000, "/part/stop").r->value("/part/state"), "\"idle\"");
+    Restarted n(true, -20000);
+    CHECK_EQ(n.r->value("/part/state"), "\"idle\"");
+    n.r->run(70000);  // past the start, on the new time
+    CHECK_EQ(n.r->value("/part/state"), "\"idle\"");
+    CHECK_EQ(n.r->value("/part/session"), "\"\"");
 }
 
 // A play before the clock is synchronized is refused: the reply says why,
