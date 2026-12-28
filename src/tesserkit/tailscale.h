@@ -184,6 +184,7 @@ private:
     // What UdpApi's transport was last told (seek()).
     std::vector<uint32_t> nodes_, sought_;
     uint32_t soughtFrom_ = 0;
+    size_t atOnce_ = 0;  // nodes the engine has sessions for
 
     // Shared.
     tesser::Mutex mutex_{tesser::kRankLeaf, "tailscale"};  // wanted_, report_, taskRunning_

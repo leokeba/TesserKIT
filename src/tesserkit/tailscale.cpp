@@ -263,6 +263,12 @@ bool Tailscale::storeKey(const std::string& key) {
 // The device's settings, for the engine task: a new configuration whenever
 // one of them changed.
 void Tailscale::ask() {
+    bool roomy = dev_.core().freePsram() > 0;
+    TailscaleLimits l = limits_;
+    if (!l.maxSessions) l.maxSessions = roomy ? 24 : 8;
+    if (!l.maxPeers) l.maxPeers = std::max<uint16_t>(roomy ? 64 : 32, l.maxSessions);
+    // Two for whoever visits: a phone, a computer.
+    atOnce_ = l.maxSessions > 2 ? l.maxSessions - 2u : 1;
     {
         tesser::MutexGuard g(mutex_);
         wanted_.on = enabled_;
@@ -270,7 +276,7 @@ void Tailscale::ask() {
         wanted_.config.authKey = key_;
         wanted_.config.tags = tags_;
         wanted_.config.ephemeral = ephemeral_;
-        wanted_.config.limits = limits_;
+        wanted_.config.limits = l;
         wanted_.generation++;
     }
     settings_.seen();
@@ -340,7 +346,7 @@ void Tailscale::seek() {
     if (from == soughtFrom_ && (look ? nodes_ == sought_ : sought_.empty())) return;
     soughtFrom_ = from;
     sought_ = look ? nodes_ : std::vector<uint32_t>();
-    udp->tunnel(from, from ? kTailnetPrefix : 0, kMtu, sought_);
+    udp->tunnel(from, from ? kTailnetPrefix : 0, kMtu, sought_, atOnce_);
 }
 
 void Tailscale::show(const Report& r) {
@@ -351,7 +357,10 @@ void Tailscale::show(const Report& r) {
     }
     if (!st.error.empty() && st.error != error_) tesser::logWarning("tesserkit: Tailscale: %s", st.error.c_str());
     state_ = state;
-    if (!st.error.empty() || r.noMemory) error_ = r.noMemory ? "not enough memory for the engine" : st.error;
+    // Kept while it isn't connected, to say why; connected, only what is
+    // still wrong.
+    if (r.noMemory) error_ = "not enough memory for the engine";
+    else if (!st.error.empty() || st.state == TailscaleState::Running) error_ = st.error;
     addressText_ = ipText(st.ip);
     name_ = st.name;
     relay_ = st.relay;

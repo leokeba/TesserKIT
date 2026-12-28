@@ -1008,9 +1008,11 @@ struct UdpApi : tesserkit::UdpApiTransport {
     uint8_t tunnelPrefix = 0;
     uint16_t tunnelMtu = 0;
     std::vector<uint32_t> seek;
+    size_t atOnce = 0;
     int tunnels = 0;
-    void tunnel(uint32_t ip, uint8_t prefix, uint16_t mtu, const std::vector<uint32_t>& s) override {
+    void tunnel(uint32_t ip, uint8_t prefix, uint16_t mtu, const std::vector<uint32_t>& s, size_t n) override {
         tunnels++;
+        atOnce = n;
         tunnelIp = ip;
         tunnelPrefix = prefix;
         tunnelMtu = mtu;

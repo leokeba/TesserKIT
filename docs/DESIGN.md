@@ -1585,6 +1585,7 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
 - **Tags:** a device that joins with a login link belongs to whoever logged in, and its key expires; with `tags` it is a tagged node, as with a tagged key.
   The tailnet's policy must let whoever logs in, or the auth key, own them (`tagOwners`), else control refuses the registration.
   They are asked for when registering only: a device already in the tailnet logs out and joins again to change them.
+  Until then the engine keeps naming the ones it registered with, stored with its keys (tsesp 9fd2d1f): control expires the key of a device that names others, at once, which in v0.3.77 took the device off the tailnet, for good if the tag wasn't permitted and it had no other way in.
 - **Approval:** in a tailnet that approves its devices, one not yet approved says `waiting for an admin to approve this device` in `status/error`, and asks again by itself, less and less often (tsesp 5da007a; host-tested only, not against the real server).
 - **Finding nodes** (Leo, 2026-12-28): a tailnet carries no broadcast, so UdpApi's advertisements (§5.18) don't cross it.
   With a discovery group set (§5.19) and `findNodes` on, the service lists the tailnet's online peers whose system is `esp32`, as every device on this engine registers, and UdpApi's transport asks each one for the group (TesserAPI §10.7, Seeking).
@@ -1594,8 +1595,13 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   The tailnet's access rules must allow UDP 8484 between the devices.
   A node on the same network is found there too, and reached there: `udp/tunnel` comes after every other route unless the order names it (§5.19).
   Measured with an S3 (`psram` profile) and a CYD (the example) in one tailnet and on one LAN: each found the other within 14 s, and with the order forcing the tunnel, reads took about 100 ms (median) and 45 s of load from three clients made 1033 requests with none lost.
-  Not tested: nodes on different networks, through a relay, and the failover from Wi-Fi to the tunnel.
-  Each node found takes one of the engine's `maxSessions` (8) while they talk, every 5 s: a larger group makes sessions take turns, a handshake each time.
+  From the tunnel to Wi-Fi, when one of them left the tailnet: 3.2 s, one read failed.
+  Not tested: nodes on different networks, through a relay, the failover from Wi-Fi to the tunnel, and more than two real devices.
+  - **Large groups:** each node talked to takes one of the engine's WireGuard sessions (`limits().maxSessions`: 8, or 24 with PSRAM, where the engine's memory is), and beyond them sessions take turns, a handshake at both ends each time (~360 ms on a classic ESP32).
+    So a node also reached on the local network is asked through the tailnet every 5 minutes only, and when those only the tailnet reaches are more than the sessions less two (kept for a phone or a computer), the exchanges are spread to one every 5 s in all (TesserAPI §10.7, Seeking).
+    A node lost there is then noticed later: 15 s after its turn (in a group of twelve without PSRAM: 70 s), or 3 s after a request to it.
+    A device mounts at most 16 others through UDP, so a group is at most 17 devices.
+    The engine knows 32 of the tailnet's devices, 64 with PSRAM (`limits().maxPeers`).
 - **Key expiry:** a node key that expires is replaced by itself, the device staying the same node, with the auth key if control still takes it, else after a login (`status/loginUrl`).
 - **Tunnel:** the engine's address brings the `Tunnel` up (§3.3) as 100.64.0.0/10, the whole tailnet, though the node's own address is a /32, so every peer is routed to it; never the default route, no DHCP or mDNS on it.
   The platform's netif is added with a NULL state: ESP-IDF's global netif callback reads the state as an `esp_netif_t*`, and a pointer to the tunnel's own object panics in `netif_set_addr` (found on the first S3 join, 2026-12-21).

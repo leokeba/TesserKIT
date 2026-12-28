@@ -556,8 +556,8 @@ public:
 // from inside its own calls, on the caller's task; every call to it comes
 // from one task at a time.
 struct TailscaleLimits {
-    uint16_t maxPeers = 32;          // peer records kept from the netmap (~150 B each)
-    uint16_t maxSessions = 8;        // peers with a WireGuard session (~1 KB each)
+    uint16_t maxPeers = 0;           // peer records kept from the netmap (~210 B each); 0: 32, 64 with PSRAM
+    uint16_t maxSessions = 0;        // peers with a WireGuard session (~1 KB each); 0: 8, 24 with PSRAM
     // Access rules (ACLs) that apply to this node, 16 B each: one per rule,
     // plus one per source range and per destination port range. A rule for a
     // group of 50 devices takes about 50. Beyond it, every new connection to
@@ -1011,12 +1011,15 @@ public:
     virtual void onSide(SideFn fn) = 0;
     // A VPN's interface that UDP reaches nodes through (UdpLink::setTunnel();
     // prefix 0: none), and the addresses there to look for the device's group
-    // at (UdpLink::seek()). Any time, kept across begin().
-    virtual void tunnel(uint32_t ip, uint8_t prefix, uint16_t mtu, const std::vector<uint32_t>& seek) {
+    // at, `atOnce` of them without wearing the VPN out (UdpLink::seek()).
+    // Any time, kept across begin().
+    virtual void tunnel(uint32_t ip, uint8_t prefix, uint16_t mtu, const std::vector<uint32_t>& seek,
+                        size_t atOnce) {
         (void)ip;
         (void)prefix;
         (void)mtu;
         (void)seek;
+        (void)atOnce;
     }
 };
 

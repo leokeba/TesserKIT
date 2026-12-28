@@ -37,11 +37,13 @@ public:
     }
     tesser::UdpLink* link() override { return transport_ ? &transport_->link() : nullptr; }
     void onSide(SideFn fn) override { side_ = std::move(fn); }
-    void tunnel(uint32_t ip, uint8_t prefix, uint16_t mtu, const std::vector<uint32_t>& seek) override {
+    void tunnel(uint32_t ip, uint8_t prefix, uint16_t mtu, const std::vector<uint32_t>& seek,
+                size_t atOnce) override {
         tunnelIp_ = ip;
         tunnelPrefix_ = prefix;
         tunnelMtu_ = mtu;
         seek_ = seek;
+        atOnce_ = atOnce;
         applyTunnel();
     }
 
@@ -55,7 +57,7 @@ private:
             at.push_back(tesser::udpAddress(static_cast<uint8_t>(a >> 24), static_cast<uint8_t>(a >> 16),
                                             static_cast<uint8_t>(a >> 8), static_cast<uint8_t>(a), port_));
         }
-        transport_->link().seek(at);
+        transport_->link().seek(at, atOnce_);
     }
 
     SideFn side_;
@@ -63,6 +65,7 @@ private:
     bool polled_ = false;  // no worker task: poll() does its work
     uint16_t port_ = 0;
     uint32_t tunnelIp_ = 0;
+    size_t atOnce_ = 0;
     uint8_t tunnelPrefix_ = 0;
     uint16_t tunnelMtu_ = 0;
     std::vector<uint32_t> seek_;

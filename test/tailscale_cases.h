@@ -232,6 +232,40 @@ TEST(tailscale_counts_packets_the_access_rules_refuse) {
     r.sync();
     CHECK_EQ(r.value("/sys/tailscale/status/state"), "\"connected\"");
     CHECK_EQ(r.value("/sys/tailscale/status/error"), "\"the tailnet's access rules don't fit\"");
+    // Put right: nothing is wrong any more.
+    r.node.st.error = "";
+    r.run(600);
+    r.sync();
+    CHECK_EQ(r.value("/sys/tailscale/status/error"), "\"\"");
+}
+
+// Sessions for a group: as many as the memory allows, two left for visitors.
+TEST(tailscale_sizes_itself_to_the_memory) {
+    for (uint32_t psram : {0u, 8000000u}) {
+        TsRig r;
+        r.fake.core.psram = psram;
+        tesserkit::UdpApi udp{r.dev};
+        r.node.peerList = {{0x64400A06, true, "esp32"}};
+        r.node.onTick = [&](uint32_t) {
+            if (r.node.st.state == TailscaleState::Running) return;
+            r.node.state(TailscaleState::Running);
+            r.node.address(kTailnet);
+            r.node.peersChanged();
+        };
+        r.up();
+        r.sync();
+        CHECK_EQ(r.node.config.limits.maxSessions, psram ? 24 : 8);
+        CHECK_EQ(r.node.config.limits.maxPeers, psram ? 64 : 32);
+        CHECK_EQ(r.fake.udpApi.atOnce, size_t(psram ? 22 : 6));
+    }
+    TsRig r;
+    tesserkit::TailscaleLimits l;
+    l.maxSessions = 40;
+    r.ts.limits(l);
+    r.up();
+    r.sync();
+    CHECK_EQ(r.node.config.limits.maxSessions, 40);
+    CHECK_EQ(r.node.config.limits.maxPeers, 40);
 }
 
 TEST(tailscale_carries_packets_both_ways) {
