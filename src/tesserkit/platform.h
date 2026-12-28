@@ -571,6 +571,7 @@ struct TailscaleLimits {
 struct TailscaleConfig {
     std::string hostname;
     std::string authKey;  // empty: interactive login (TailscaleEvent::LoginUrl)
+    std::string tags;     // "tag:sensor,tag:home" to ask for when registering; empty: none
     bool ephemeral = false;
     uint16_t udpPort = 41641;
     TailscaleLimits limits;

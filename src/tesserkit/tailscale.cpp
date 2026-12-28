@@ -65,6 +65,24 @@ bool same(const TailscaleStatus& a, const TailscaleStatus& b) {
            a.direct == b.direct && a.relayed == b.relayed;
 }
 
+// As the engine takes them (ts_node_config.tags): "tag:", a letter, then
+// letters, digits and dashes, separated by commas.
+Check checkTags(const std::string& v) {
+    auto alpha = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+    bool ok = v.size() <= Tailscale::kMaxTags;
+    for (size_t at = 0; ok && !v.empty();) {
+        size_t end = std::min(v.find(',', at), v.size());
+        ok = end - at >= 5 && v.compare(at, 4, "tag:") == 0 && alpha(v[at + 4]);
+        for (size_t i = at + 5; ok && i < end; i++) ok = alpha(v[i]) || (v[i] >= '0' && v[i] <= '9') || v[i] == '-';
+        if (end == v.size()) break;
+        at = end + 1;
+    }
+    return ok ? Check::ok()
+              : Check::fail(Status::InvalidValue,
+                            "\"tag:\" and a name of letters, digits and '-' for each, separated by commas, 95 "
+                            "characters in all");
+}
+
 }  // namespace
 
 Tailscale::~Tailscale() {
@@ -82,6 +100,12 @@ Tailscale& Tailscale::enable(bool on) {
 
 Tailscale& Tailscale::authKey(const char* key) {
     defaultKey_ = key ? key : "";
+    return *this;
+}
+
+Tailscale& Tailscale::tags(const char* tags) {
+    if (tags && checkTags(tags).isOk()) tags_ = tags;
+    else if (tags) tesser::logError("tesserkit: Tailscale::tags(\"%s\"): not \"tag:name,tag:name\"", tags);
     return *this;
 }
 
@@ -122,6 +146,14 @@ void Tailscale::describe(tesser::Object& o) {
         .label("Auth key")
         .doc("A tagged auth key from the admin console (Settings, Keys). Kept with the device's secrets, never in "
              "a backup; empty: the firmware's own, else a login link");
+    settings_.add(&o.value("tags", tags_)
+                       .validate(checkTags)
+                       .persist()
+                       .label("Tags")
+                       .doc("Asked for when joining (\"tag:sensor\"): a tagged device's key doesn't expire, even "
+                            "joined with a login link. The tailnet's access rules must let you own them "
+                            "(tagOwners). Once joined, log out to change them")
+                       .ui("advanced"));
     settings_.add(&o.value("ephemeral", ephemeral_)
                        .persist()
                        .label("Ephemeral")
@@ -236,6 +268,7 @@ void Tailscale::ask() {
         wanted_.on = enabled_;
         wanted_.config.hostname = dev_.hostname();
         wanted_.config.authKey = key_;
+        wanted_.config.tags = tags_;
         wanted_.config.ephemeral = ephemeral_;
         wanted_.config.limits = limits_;
         wanted_.generation++;

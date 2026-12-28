@@ -65,6 +65,23 @@ TEST(tailscale_starts_the_engine_with_its_settings) {
     CHECK_EQ(r.value("/sys/tailscale/status/memory"), std::to_string(48 * 1024));
 }
 
+TEST(tailscale_asks_for_tags) {
+    TsRig r;
+    r.ts.tags("tag:lamp").tags("lamp");  // the second isn't one: refused, logged
+    r.up();
+    r.sync();
+    CHECK_EQ(r.node.config.tags, "tag:lamp");
+    CHECK_EQ(r.set("/sys/tailscale/tags", "\"tag:sensor,tag:home-2\"").status, Status::Ok);
+    r.run(40);  // the device's task asks again
+    r.sync();
+    CHECK_EQ(r.node.inits, 2);  // fixed when the engine is built
+    CHECK_EQ(r.node.config.tags, "tag:sensor,tag:home-2");
+    for (const char* bad : {"\"sensor\"", "\"tag:\"", "\"tag:1a\"", "\"tag:a,\"", "\"tag:a,,tag:b\"", "\"tag:a b\""})
+        CHECK_EQ(r.set("/sys/tailscale/tags", bad).status, Status::InvalidValue);
+    CHECK_EQ(r.set("/sys/tailscale/tags", "\"tag:" + std::string(92, 'a') + "\"").status, Status::InvalidValue);
+    CHECK_EQ(r.set("/sys/tailscale/tags", "\"\"").status, Status::Ok);
+}
+
 TEST(tailscale_sleeps_until_the_engine_deadline) {
     TsRig r;
     r.up();

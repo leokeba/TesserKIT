@@ -1554,6 +1554,7 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
 /sys/tailscale          label "Tailscale", Admin
   enabled *(p)          boolean (default false, or the firmware's enable())
   authKey               string, secret, write-only, ≤ 127: kept with the secrets (§6.4), not the settings; empty: the firmware's authKey(), else a login link
+  tags *(p)             string, ≤ 95, advanced: "tag:sensor,tag:home", asked for when joining (default none)
   ephemeral *(p)        boolean (default false), advanced
   findNodes *(p)        boolean (default true), advanced: look for this device's groups among the tailnet's ESP32s
   logout                action: leaves the tailnet, forgets the keys, turns enabled off
@@ -1581,6 +1582,9 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   Tailscale's default policy allows everything; a tightened one must allow the device's port 80 (and ICMP), or its page stops answering over the tunnel, though not over Wi-Fi.
   Refused packets are counted in `status/filtered`; replies to what the device sent need no rule.
   Rules beyond `limits().maxFilterEntries` (64) aren't cut short: every new connection is refused, and `status/error` says so while the state stays `connected`.
+- **Tags:** a device that joins with a login link belongs to whoever logged in, and its key expires; with `tags` it is a tagged node, as with a tagged key.
+  The tailnet's policy must let whoever logs in, or the auth key, own them (`tagOwners`), else control refuses the registration.
+  They are asked for when registering only: a device already in the tailnet logs out and joins again to change them.
 - **Approval:** in a tailnet that approves its devices, one not yet approved says `waiting for an admin to approve this device` in `status/error`, and asks again by itself, less and less often (tsesp 5da007a; host-tested only, not against the real server).
 - **Finding nodes** (Leo, 2026-12-28): a tailnet carries no broadcast, so UdpApi's advertisements (§5.18) don't cross it.
   With a discovery group set (§5.19) and `findNodes` on, the service lists the tailnet's online peers whose system is `esp32`, as every device on this engine registers, and UdpApi's transport asks each one for the group (TesserAPI §10.7, Seeking).
@@ -1613,7 +1617,7 @@ tsesp's own session maintains the engine; TesserKIT holds the service and the pl
   `deps.lock` pins tsesp (scripts/pin.sh updates it from `../tsesp`), but only Tailscale builds need it: `tk build` and `tk build --pinned` go on without a checkout unless `-D TAILSCALE=y` asks for it, and then stop asking for the clone; `test/hil.py` fetches the pin like the others and exports `TSESP_PATH`.
    CI checks the pin out beside the repository and waits for its CI before releasing; of the released images only `tesserkit-tailscale-esp32` has Tailscale, with no key in it.
 - **Not yet** *(later)*: MagicDNS answers for other services (an lwIP DNS hook calling `resolve()`), a list of peers in the tree, IPv6, subnet routes, exit nodes, the `classic` profile (only a small set is measured without PSRAM, above), the strict `Host` check accepting `<host>.<tailnet>.ts.net`, a certificate for that name.
-  Ways to join: an OAuth client's secret in place of an auth key (a token exchange over HTTPS), asking for tags with a login link, Tailnet Lock, Headscale (another control server and key, over HTTPS), a gateway handing its key to new nodes, the auth key in the captive portal, the login link as a QR code.
+  Ways to join: an OAuth client's secret in place of an auth key (a token exchange over HTTPS), Tailnet Lock, Headscale (another control server and key, over HTTPS), a gateway handing its key to new nodes, the login link as a QR code.
 
 ### 5.17 Later
 

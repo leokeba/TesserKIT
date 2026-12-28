@@ -52,6 +52,7 @@ public:
     static constexpr uint32_t kMaxWaitMs = 1000;
     // The longest auth key the engine takes.
     static constexpr size_t kMaxAuthKey = 127;
+    static constexpr size_t kMaxTags = 95;
     // Relays at once, at most (TailscaleLimits::maxRelays).
     static constexpr uint8_t kMaxRelays = 4;
     // What the devices on tsesp's engine say they run (its Hostinfo): the
@@ -68,6 +69,9 @@ public:
     // to /sys/tailscale/authKey replaces it.
     Tailscale& authKey(const char* key);
     Tailscale& ephemeral(bool on);
+    // Tags to ask for when joining, "tag:sensor,tag:home": the tailnet's
+    // policy must let whoever logs in, or the key, own them.
+    Tailscale& tags(const char* tags);
     Tailscale& limits(const TailscaleLimits& l);
     // Looks for the nodes of this device's group (/sys/peers/group) among
     // the tailnet's devices, for UdpApi to mount under /peers (default true;
@@ -153,6 +157,7 @@ private:
 
     // Settings.
     bool enabled_ = false;
+    std::string tags_;
     bool ephemeral_ = false;
     bool findNodes_ = true;
     std::string defaultKey_;

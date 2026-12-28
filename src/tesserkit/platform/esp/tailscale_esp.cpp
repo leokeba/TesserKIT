@@ -59,9 +59,11 @@ public:
         // Copied by ts_node_init; held until then.
         hostname_ = config.hostname;
         key_ = config.authKey;
+        tags_ = config.tags;
         ts_node_config c = {};
         c.hostname = hostname_.c_str();
         c.auth_key = key_.empty() ? nullptr : key_.c_str();
+        c.tags = tags_.empty() ? nullptr : tags_.c_str();
         c.ephemeral = config.ephemeral ? 1 : 0;
         c.udp_port = config.udpPort;
         c.limits.max_peers = config.limits.maxPeers;
@@ -258,7 +260,7 @@ private:
     }
 
     TailscaleHost* host_ = nullptr;
-    std::string hostname_, key_;
+    std::string hostname_, key_, tags_;
     void* mem_ = nullptr;
     size_t size_ = 0;
     tesser::Reservation held_;
