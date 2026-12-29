@@ -75,6 +75,7 @@ Run it as scripts/tk.py (uv provides pyserial), or link it into your PATH:
 import argparse
 import base64
 import getpass
+import fnmatch
 import glob
 import hashlib
 import json
@@ -1147,7 +1148,7 @@ def syntax_check(repo):
     std, skip, deps = {
         'TesserKIT': ('gnu++17', (), ('TesserAPI', 'TesserUI', 'NowTP')),
         'TesserAPI': ('gnu++17', (), ()),
-        'TesserUI': ('gnu++17', ('lvgl_ui.cpp',), ('TesserAPI',)),
+        'TesserUI': ('gnu++17', ('lvgl_*.cpp',), ('TesserAPI',)),
         'NowTP': ('c++11', ('espnow_transport.cpp',), ()),
     }[name]
     incs = ['-Isrc'] + [f'-I{sibling(d, path)}/src' for d in deps]
@@ -1168,7 +1169,7 @@ def syntax_check(repo):
             return 0
         incs += ['-isystem', aj[0]]
     files = [f for f in sorted(glob.glob(os.path.join(path, MARKERS[name], '*.cpp')))
-             if os.path.basename(f) not in skip]
+             if not any(fnmatch.fnmatch(os.path.basename(f), s) for s in skip)]
     say(f'--- Xtensa syntax check ({len(files)} files)')
     bad = 0
     for f in files:
