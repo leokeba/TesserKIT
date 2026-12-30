@@ -91,7 +91,12 @@ public:
         // TesserAPI's byte budget, so it doesn't take the heap's floor.
         mem_ = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!mem_) {
-            held_ = tesser::reserveBytes(size, true);
+            // Above the heap's floor, but not `contiguous`: that asks for 1 KB
+            // more in the largest block, for buffers whose allocation can't
+            // fail without an abort. This one can, and enabled again after a
+            // disable it finds little more than the block it freed (54,272
+            // bytes for 53,936), which was refused for good.
+            held_ = tesser::reserveBytes(size);
             if (held_) mem_ = heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
             if (mem_) {
                 held_.settle();
